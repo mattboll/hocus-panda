@@ -125,7 +125,12 @@ sessions).
   token it pulses and the focus stays. Each request is a line of the
   session's log (`activation asked`): the application, the window, the
   token (valid, stale, not from input, unknown), what allowed it, what
-  was done.
+  was done, and where the token comes from: the application and surface
+  that asked it, its serial and which input of the user's that is (or
+  none), how long before; a token made from the user's input is a line
+  too, used or not. A link opened by a program inside a terminal
+  that takes the mouse (a multiplexer) comes with no token: the browser
+  asks with tokens of its own, made from no input, and pulses.
 - **While what was opened is slow to show** (#966): from a valid token
   made from the user's input, or a program the desktop starts for the
   user (the launcher's applications, addresses and files, the terminal's

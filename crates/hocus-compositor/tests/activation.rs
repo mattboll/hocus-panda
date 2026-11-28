@@ -23,6 +23,7 @@ use hocus_compositor::{
 
 const CHAT: &str = "test.chat";
 const BROWSER: &str = "test.browser";
+const TERMINAL: &str = "test.terminal";
 const SECOND: &str = "HEADLESS-2";
 
 /// A window's desktop (from 0) and whether it shows.
@@ -52,19 +53,36 @@ fn chat(hp: &mut Headless) -> anyhow::Result<ClientHandle> {
     Ok(handle)
 }
 
-/// A click on the chat's link, where no other window covers it: the
-/// token it got for it.
-fn click_a_link(hp: &mut Headless, events: &Receiver<Event>) -> anyhow::Result<String> {
+/// The terminal's window, where a link opens at the click's release.
+fn terminal(hp: &mut Headless) -> anyhow::Result<ClientHandle> {
+    let (_, handle) = open_showing(
+        hp,
+        TERMINAL,
+        Shows::Terminal {
+            app_id: TERMINAL,
+            size: (600, 400),
+        },
+    )?;
+    Ok(handle)
+}
+
+/// A click on a link in `app`'s window, where no other window covers
+/// it: the token it got for it.
+fn click_a_link_in(
+    hp: &mut Headless,
+    app: &str,
+    events: &Receiver<Event>,
+) -> anyhow::Result<String> {
     let windows = hp.windows();
     let rect = windows
         .iter()
-        .find(|w| w.app_id.as_deref() == Some(CHAT))
+        .find(|w| w.app_id.as_deref() == Some(app))
         .map(|w| w.rect)
         .ok_or_else(|| anyhow::anyhow!("no chat: {windows:?}"))?;
     let covered = |(x, y): (i32, i32)| {
         windows.iter().any(|w| {
             let r = w.rect;
-            w.app_id.as_deref() != Some(CHAT)
+            w.app_id.as_deref() != Some(app)
                 && x >= r.x
                 && x < r.x + r.width
                 && y >= r.y
@@ -95,6 +113,11 @@ fn click_a_link(hp: &mut Headless, events: &Receiver<Event>) -> anyhow::Result<S
         }
     }
     anyhow::bail!("no token for the click")
+}
+
+/// A click on the chat's link.
+fn click_a_link(hp: &mut Headless, events: &Receiver<Event>) -> anyhow::Result<String> {
+    click_a_link_in(hp, CHAT, events)
 }
 
 /// The browser, already open on the first screen's second desktop; the
@@ -171,6 +194,39 @@ fn a_click_brings_the_browser_from_another_screen() -> anyhow::Result<()> {
         .find(|(name, ..)| name == SECOND)
         .map(|(_, _, current)| current);
     assert_eq!(second, Some(1), "{:?}", hp.strips());
+    Ok(())
+}
+
+/// The path a link clicked in kitty takes (#966): kitty asks for a token
+/// at the click's release, with the serial of its last input, and hands
+/// it to `xdg-open` (`XDG_ACTIVATION_TOKEN`), which starts the browser;
+/// the new Firefox hands it to the running one in its remote command
+/// line. That one first asks with a token of its own, made from no input
+/// of the user's (GTK's `gtk_window_present`), then with the one it was
+/// handed: the first pulses, the second brings it.
+#[test]
+fn a_link_in_a_terminal_brings_the_browser_as_firefox_asks() -> anyhow::Result<()> {
+    let mut hp = Headless::start(HeadlessConfig::default())?;
+    hp.pointer_move(960.0, 540.0);
+    chord(&mut hp, &[KEY_LEFTMETA, KEY_2]);
+    let (_, browser) = open_with(&mut hp, BROWSER, (800, 600), false)?;
+    chord(&mut hp, &[KEY_LEFTMETA, KEY_1]);
+    let terminal = terminal(&mut hp)?;
+    anyhow::ensure!(
+        where_is(&hp, BROWSER) == Some((1, false)),
+        "{:?}",
+        hp.all_windows()
+    );
+    let token = click_a_link_in(&mut hp, TERMINAL, &terminal.events)?;
+    let _ = browser.commands.send(Command::Activate(None));
+    let pulsed = hp.dispatch_until(WAIT, |hp| hp.pulse(BROWSER).is_some())?;
+    anyhow::ensure!(pulsed, "no pulse: {:?}", hp.all_windows());
+    anyhow::ensure!(has_keyboard(&hp, TERMINAL), "{:?}", hp.windows());
+    let _ = browser.commands.send(Command::Activate(Some(token)));
+    let came = hp.dispatch_until(WAIT, |hp| has_keyboard(hp, BROWSER))?;
+    anyhow::ensure!(came, "{:?} {:?}", hp.all_windows(), hp.windows());
+    assert_eq!(where_is(&hp, BROWSER), Some((1, true)));
+    assert_eq!(hp.desktop().0, 1);
     Ok(())
 }
 

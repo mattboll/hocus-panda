@@ -44,6 +44,18 @@ pub struct Pointer {
     /// entering after it: the press's serial is the user's input to that
     /// client (its activation tokens, #966).
     pub focusing_press: Option<(Serial, Serial)>,
+    /// The serial of the user's last press, release or key, and which:
+    /// what an activation token's serial is of, in the session's log
+    /// (#966).
+    pub last_input: Option<(Serial, UserInput)>,
+}
+
+/// An input of the user's that has a serial.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UserInput {
+    Press,
+    Release,
+    Key,
 }
 
 #[derive(Debug)]
@@ -112,6 +124,7 @@ impl Pointer {
             cursor_images,
             busy: crate::busy::Busy::Idle,
             focusing_press: None,
+            last_input: None,
         }
     }
 }

@@ -239,6 +239,7 @@ impl State {
             return;
         };
         let serial = SERIAL_COUNTER.next_serial();
+        self.pointer.last_input = Some((serial, crate::state::UserInput::Key));
         let kept =
             keyboard.input::<Kept, _>(self, code, state, serial, time, |this, mods, keysym| {
                 this.filter_key(code, state, mods, &keysym)
@@ -970,6 +971,11 @@ impl State {
             return;
         }
         let serial = SERIAL_COUNTER.next_serial();
+        let input = match state {
+            ButtonState::Pressed => crate::state::UserInput::Press,
+            ButtonState::Released => crate::state::UserInput::Release,
+        };
+        self.pointer.last_input = Some((serial, input));
         let at = pointer.current_location();
         if state == ButtonState::Released && self.pointer.kept_buttons.remove(&button) {
             return;

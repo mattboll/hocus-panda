@@ -37,10 +37,10 @@ mod protocols;
 mod windows;
 
 pub use frames::{Frames, Graphics, XWayland};
-pub use input::{Coming, Gestures, Keyboard, Pointer};
+pub use input::{Coming, Gestures, Keyboard, Pointer, UserInput};
 pub use menus::{RadialMenu, Switching};
 pub use protocols::Protocols;
-pub use windows::{Arrivals, Departures, Snap};
+pub use windows::{Arrivals, Departures, Snap, TokenFrom, TokenMade};
 
 use crate::{
     App, Config,

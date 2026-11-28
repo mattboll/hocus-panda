@@ -483,7 +483,7 @@ impl State {
     }
 
     /// A surface's application, as a person reads it.
-    fn surface_app(&self, surface: &WlSurface) -> String {
+    pub(crate) fn surface_app(&self, surface: &WlSurface) -> String {
         let root = self.root_surface(surface);
         let window = self
             .window_of_surface(&root)
