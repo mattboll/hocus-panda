@@ -3122,15 +3122,17 @@ fn a_terminal_that_started_herdr_after_its_clients_were_listed_comes_back_attach
     let bin = home.join("bin");
     let folder = places.folder.canonicalize()?;
     // herdr's client: a program named herdr that waits on its terminal,
-    // its command line `herdr` alone.
-    let cat = ["/usr/bin/cat", "/bin/cat"]
+    // its command line `herdr` alone: the shell, reading its terminal.
+    // Not `cat`: where coreutils is one program for all of them (uutils,
+    // on CI's Ubuntu), named herdr it knows not which to be and exits.
+    let sh = ["/bin/sh", "/usr/bin/sh"]
         .into_iter()
         .map(Path::new)
         .find(|p| p.exists())
-        .unwrap_or_else(|| common::missing("cat"));
+        .unwrap_or_else(|| common::missing("sh"));
     let client = home.join("client/herdr");
     std::fs::create_dir_all(client.parent().context("its folder")?)?;
-    std::os::unix::fs::symlink(cat, &client)?;
+    std::os::unix::fs::symlink(sh, &client)?;
     let wrapper = terminal_wrapper(&places, Some(&client.display().to_string()), None)?;
     fake_herdr_program(&places, &bin)?;
     herdr_session(
