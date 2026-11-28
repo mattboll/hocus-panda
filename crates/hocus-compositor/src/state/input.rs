@@ -48,6 +48,9 @@ pub struct Pointer {
     /// what an activation token's serial is of, in the session's log
     /// (#966).
     pub last_input: Option<(Serial, UserInput)>,
+    /// When it was, in monotonic time: within 2 s, a program started
+    /// through the session's `xdg-open` relay is the user's (#966).
+    pub last_input_at: Option<Duration>,
 }
 
 /// An input of the user's that has a serial.
@@ -125,6 +128,7 @@ impl Pointer {
             busy: crate::busy::Busy::Idle,
             focusing_press: None,
             last_input: None,
+            last_input_at: None,
         }
     }
 }

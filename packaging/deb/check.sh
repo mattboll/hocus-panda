@@ -24,6 +24,7 @@ cat > "$work/expected" <<LIST
 -rwxr-xr-x ./usr/bin/hocuspanda-session
 -rwxr-xr-x ./usr/bin/hocuspanda-shell
 -rwxr-xr-x ./usr/libexec/hocuspanda/charge-limit
+lrwxrwxrwx ./usr/libexec/hocuspanda/relay/xdg-open
 -rw-r--r-- ./usr/share/applications/hocus-settings.desktop
 -rw-r--r-- ./usr/share/doc/hocuspanda/config.toml
 -rw-r--r-- ./usr/share/doc/hocuspanda/copyright

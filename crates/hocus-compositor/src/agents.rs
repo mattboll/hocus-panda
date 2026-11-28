@@ -61,7 +61,7 @@ mod running;
 use std::{
     collections::{BTreeMap, HashMap},
     io::{BufRead, BufReader, Write},
-    os::unix::net::UnixListener,
+    os::unix::net::{UnixListener, UnixStream},
     path::PathBuf,
     sync::Arc,
     time::Duration,
@@ -131,6 +131,9 @@ pub enum Heard {
     /// What is asked of the shell's program (`hocus msg shell restart`),
     /// answered the same way.
     Program(hocus_agents::ProgramAsk, std::sync::mpsc::Sender<String>),
+    /// The `xdg-open` relay's line (#966): a token for the program it
+    /// starts, from the user's process `pid`, answered the same way.
+    RelayToken(Option<u32>, std::sync::mpsc::Sender<String>),
     /// A Settings' line (`msg screens`, 6.9).
     Screens(crate::displays::FromSettings),
     /// A connection that follows the mice and touchpads (`hocus msg
@@ -576,6 +579,10 @@ fn listen(
                 }
                 break;
             }
+            if line == hocus_agents::ACTIVATION_TOKEN {
+                relay_token(&stream, sender);
+                break;
+            }
             if Question::of(&line) == Some(Question::InputDevices { follow: true }) {
                 // The loop keeps it, and writes without waiting.
                 if let Ok(kept) = stream.try_clone()
@@ -670,6 +677,37 @@ fn listen(
     }
 }
 
+/// The `xdg-open` relay's line (#966): answered to the session's user's
+/// own processes only (the socket is in their runtime directory; this
+/// says so of each connection), by the loop, which makes the token.
+fn relay_token(stream: &UnixStream, sender: &channel::Sender<Heard>) {
+    let _ = stream.set_write_timeout(Some(READ));
+    let peer = match rustix::net::sockopt::socket_peercred(stream) {
+        Ok(peer) => peer,
+        Err(err) => {
+            tracing::debug!(%err, "the xdg-open relay's credentials could not be read");
+            return;
+        }
+    };
+    if peer.uid != rustix::process::getuid() {
+        tracing::info!(
+            uid = peer.uid.as_raw(),
+            "an activation token refused to another user"
+        );
+        let refusal = format!("{}not the session's user\n", hocus_agents::REFUSED);
+        let _ = (&*stream).write_all(refusal.as_bytes());
+        return;
+    }
+    let pid = u32::try_from(peer.pid.as_raw_nonzero().get()).ok();
+    let (reply, answer) = std::sync::mpsc::channel();
+    if sender.send(Heard::RelayToken(pid, reply)).is_err() {
+        return;
+    }
+    if let Ok(text) = answer.recv_timeout(ANSWER) {
+        let _ = (&*stream).write_all(text.as_bytes());
+    }
+}
+
 /// What a control line asks.
 enum Asked {
     Question(Question),
@@ -681,6 +719,10 @@ impl Compositor {
         match heard {
             Heard::Program(ask, reply) => {
                 let _ = reply.send(self.program_asked(ask));
+                return;
+            }
+            Heard::RelayToken(pid, reply) => {
+                let _ = reply.send(self.relay_token(pid));
                 return;
             }
             Heard::Report(report, ancestry, program, title) => {

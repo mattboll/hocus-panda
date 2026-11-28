@@ -60,6 +60,10 @@
 //!   configuration's `[[agents.mcp]]` reads and arranges the desktop
 //!   (docs/design/mcp.md).
 //!
+//! - Run as `xdg-open` (the session's relay, #966): the real `xdg-open`
+//!   further on `PATH`, with an activation token when the user clicked or
+//!   typed in the last 2 s ([`xdg_open`]).
+//!
 //! The line goes to the compositor's control socket: `--socket`, else
 //! `$HOCUS_SOCKET`, else beside `$WAYLAND_DISPLAY`'s socket.
 
@@ -77,6 +81,7 @@ use hocus_agents::{ProgramAsk, Question, Report, Restart, Source, State, Supervi
 mod day;
 mod mcp;
 mod perf;
+mod xdg_open;
 
 /// `hocus-settings`, in `PATH` or beside this program, which it becomes.
 fn settings(section: Option<&str>, join: Option<&str>) -> ExitCode {
@@ -315,6 +320,10 @@ enum DayCommand {
 fn main() -> ExitCode {
     // `hocus` has no log: a panic is said on stderr, as by default.
     hocus_panic::install();
+    let mut called = std::env::args_os();
+    if xdg_open::called_as(called.next().as_deref()) {
+        return xdg_open::relay(called.collect());
+    }
     let args = Args::parse();
     match args.command {
         Command::Settings { section, join } => settings(section.as_deref(), join.as_deref()),

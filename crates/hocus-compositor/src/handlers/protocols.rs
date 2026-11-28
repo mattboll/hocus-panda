@@ -287,8 +287,58 @@ impl State {
         self.keep_token(token.clone(), true, from);
         token
     }
+
+    /// The session's `xdg-open` relay asks for a token for the program it
+    /// starts (#966): a link opened by a program that has none to give (a
+    /// terminal multiplexer that takes the mouse). Given only within
+    /// [`RELAYED_WITHIN`] of the user's last click or key, and taken for
+    /// theirs: the pointer is busy until what it opens shows. The answer
+    /// is the token's line, or a refusal.
+    pub fn relay_token(&mut self, pid: Option<u32>) -> String {
+        let now: std::time::Duration = self.clock.now().into();
+        let ago = self.pointer.last_input_at.map(|at| now.saturating_sub(at));
+        let what = match self.pointer.last_input {
+            Some((_, UserInput::Press)) => "the user's last press",
+            Some((_, UserInput::Release)) => "the user's last release",
+            Some((_, UserInput::Key)) => "the user's last key",
+            None => "no input of the user's",
+        };
+        let Some(ago) = ago.filter(|ago| *ago < RELAYED_WITHIN) else {
+            tracing::info!(
+                ?pid,
+                input = what,
+                ms_ago = ?ago.map(|a| a.as_millis()),
+                "no activation token for xdg-open: no click or key in the last 2 s"
+            );
+            return format!(
+                "{}no click or key of the user's in the last 2 s\n",
+                hocus_agents::REFUSED
+            );
+        };
+        let (token, _) = self.protocols.activation_state.create_external_token(None);
+        let token = token.to_string();
+        let from = TokenFrom {
+            app: "xdg-open".to_owned(),
+            pid,
+            surface: "none".to_owned(),
+            serial: self.pointer.last_input.map(|(s, _)| u32::from(s)),
+            input: format!("{what}, {} ms before, through xdg-open", ago.as_millis()),
+        };
+        tracing::info!(
+            ?pid,
+            input = from.input,
+            "an activation token made for xdg-open from the user's input"
+        );
+        self.keep_token(token.clone(), true, from);
+        self.opening("xdg-open's token");
+        format!("{token}\n")
+    }
 }
 delegate_xdg_activation!(State);
+
+/// How long after the user's last click or key a program started through
+/// the session's `xdg-open` relay is taken for theirs (#966).
+const RELAYED_WITHIN: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// A process's name, read from procfs (memory, not the disk).
 fn process_name(pid: u32) -> Option<String> {

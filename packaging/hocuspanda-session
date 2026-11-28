@@ -23,6 +23,17 @@ if [ -z "${HOCUSPANDA_SESSION_LOGIN:-}" ] && [ -n "${SHELL:-}" ] && [ -x "$SHELL
 fi
 unset HOCUSPANDA_SESSION_LOGIN
 
+# The xdg-open relay (#966) first on PATH: a link opened by a program
+# with no activation token to give (a terminal multiplexer that takes the
+# mouse) gets one when the user clicked or typed in the last 2 s; the
+# relay runs the real xdg-open, further on PATH, in every case.
+relay="$(dirname "$0")/../libexec/hocuspanda/relay"
+if [ -x "$relay/xdg-open" ]; then
+    relay=$(cd "$relay" && pwd -P)
+    export PATH="$relay:$PATH"
+fi
+unset relay
+
 export XDG_SESSION_TYPE=wayland
 export XDG_CURRENT_DESKTOP=Hocuspanda
 export XDG_SESSION_DESKTOP="${XDG_SESSION_DESKTOP:-hocuspanda}"
