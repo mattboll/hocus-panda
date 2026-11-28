@@ -200,7 +200,9 @@ Project desktops (docs/design/projects.md) are kept in
 `$XDG_STATE_HOME/hocuspanda/projects` by the compositor as soon as one is
 made: next to a live session, give the nested compositor a fresh
 `XDG_STATE_HOME` (or `HOME`). Tests make them on the Settings' line
-(`project-make SCREEN DESKTOP NAME FOLDER`).
+(`project-make SCREEN DESKTOP NAME FOLDER`). A closing logs each browser
+window's tabs (`a browser window's tabs as its project closes`: how many,
+from where, or why none; the session's end likewise).
 
 ## Screen captures
 

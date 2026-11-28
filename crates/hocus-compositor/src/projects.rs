@@ -169,13 +169,15 @@ pub(crate) enum Job {
     /// What `windows` are (§8): their desktop entries, the terminals'
     /// folders and programs, for `serial`, in the project of folder
     /// `within`; and, `browsers` given, the browsers' tabs (§8.3), their
-    /// `others` windows matched with them.
+    /// `others` windows matched with them, those the project `came_back`
+    /// with kept by a window its browser had not written yet (#976).
     Read {
         serial: u64,
         windows: Vec<Seen>,
         others: Vec<Seen>,
         within: PathBuf,
         browsers: Option<crate::browsers::Places>,
+        came_back: Vec<crate::browsers::SavedBrowser>,
     },
     /// Project `id`'s contents' file written, or taken out (none).
     Contents { id: String, text: Option<String> },
@@ -238,7 +240,8 @@ impl std::fmt::Debug for Seen {
 
 /// A window as the thread read it: its desktop entry and the name it
 /// gives the application; a terminal's folder and program; a browser's
-/// tabs (none for a private window, or when they are not read).
+/// tabs (none for a private window, or when they are not read), and where
+/// they come from or why none.
 #[derive(Debug, Clone)]
 pub(crate) struct Found {
     pub id: WindowId,
@@ -246,6 +249,7 @@ pub(crate) struct Found {
     pub name: String,
     pub terminal: Option<crate::terminals::Found>,
     pub browser: Option<crate::browsers::SavedBrowser>,
+    pub tabs_from: Option<crate::browsers::Source>,
 }
 
 /// What it answers.
@@ -279,6 +283,10 @@ pub struct Projects {
     pub not_back: Option<(String, String)>,
     /// The last project that found no free desktop (the tests).
     pub no_room: Option<String>,
+    /// The browser windows each open project came back with, by its id:
+    /// those a window keeps as its project closes before its browser
+    /// wrote it (#976).
+    pub(crate) came_back: std::collections::HashMap<String, Vec<crate::browsers::SavedBrowser>>,
 }
 
 impl std::fmt::Debug for Job {
@@ -400,19 +408,20 @@ fn read_windows(
     (windows, others): (&[Seen], &[Seen]),
     within: &Path,
     browsers: Option<&crate::browsers::Places>,
+    came_back: &[crate::browsers::SavedBrowser],
 ) -> Vec<Found> {
     let asked: Vec<(WindowId, crate::browsers::Asked)> = windows
         .iter()
         .filter_map(|seen| Some((seen.id, asked_of(seen)?)))
         .collect();
-    let tabs: Vec<(WindowId, Option<crate::browsers::SavedBrowser>)> = match browsers {
+    let tabs: Vec<(WindowId, crate::browsers::Read)> = match browsers {
         Some(places) => {
             let only: Vec<crate::browsers::Asked> = asked.iter().map(|(_, a)| a.clone()).collect();
             let others: Vec<crate::browsers::Asked> = others.iter().filter_map(asked_of).collect();
             asked
                 .iter()
                 .map(|(id, _)| *id)
-                .zip(reader.read(places, &only, &others))
+                .zip(reader.read(places, &only, &others, came_back))
                 .collect()
         }
         None => Vec::new(),
@@ -434,6 +443,7 @@ fn read_windows(
                 crate::session::restore::terminal_of(&window, entry, shared, Some(within))
                     .and_then(Result::ok)
             });
+            let read = tabs.iter().find(|(id, _)| *id == seen.id).map(|(_, r)| r);
             Found {
                 id: seen.id,
                 name: entry
@@ -441,10 +451,8 @@ fn read_windows(
                     .map_or_else(|| seen.app_id.clone(), |e| e.name.clone()),
                 entry: entry.map(|e| e.id),
                 terminal,
-                browser: tabs
-                    .iter()
-                    .find(|(id, _)| *id == seen.id)
-                    .and_then(|(_, b)| b.clone()),
+                browser: read.and_then(|r| r.browser.clone()),
+                tabs_from: read.map(|r| r.from),
             }
         })
         .collect()
@@ -485,6 +493,7 @@ fn work(
                 others,
                 within,
                 browsers,
+                came_back,
             } => {
                 let found = read_windows(
                     &mut entries,
@@ -492,6 +501,7 @@ fn work(
                     (&windows, &others),
                     &within,
                     browsers.as_ref(),
+                    &came_back,
                 );
                 if done.send(Done::Read { serial, found }).is_err() {
                     return;
