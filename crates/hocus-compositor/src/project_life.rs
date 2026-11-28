@@ -681,6 +681,7 @@ impl State {
     /// Project `id`'s windows were read as it closes: each is asked to
     /// close, and the project waits for them, [`CLOSE_PATIENCE`] at most.
     fn project_closing_read(&mut self, id: &str, found: Vec<Found>) {
+        let herdr = self.herdr_agents();
         let Some(closing) = self.projects.closing.iter_mut().find(|c| c.id == id) else {
             return;
         };
@@ -694,6 +695,11 @@ impl State {
                     .map(|t| SavedTerminal {
                         folder: t.folder.clone(),
                     });
+                // Running herdr as it was read: attached to its session
+                // again, as the session's end does (#967).
+                if let Some(t) = &f.terminal {
+                    crate::session::restore::herdr_read(saved, t, &herdr);
+                }
                 saved.browser.clone_from(&f.browser);
             }
         }

@@ -1024,7 +1024,10 @@ log out. The maintainer's choice replaces §13 E for this case.
   window's `[window.herdr]`: `session`, and `[[window.herdr.agents]]`, the
   conversations of its agents that hooks told (each as `[window.agent]`
   says it), for the fallback. No `[window.agent]` for them: one terminal,
-  not one per agent. Closing the project closes the terminal, which only
+  not one per agent. A terminal whose shell runs herdr's client in its
+  foreground as it is read then is saved with the session that client
+  shows, whether or not herdr's follower listed it (#967, windows.md §14
+  "Terminals"). Closing the project closes the terminal, which only
   detaches herdr's client: the agents go on in herdr's server.
 - **Brought back** (as the project reopens, at log in): the terminal at
   the window's place, in its folder, running `$SHELL -c 'herdr session

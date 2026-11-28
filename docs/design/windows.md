@@ -1629,7 +1629,13 @@ page, "Rouvrir les applications de la dernière session", settings.md).
   conversation), it starts attached to that herdr session, or running
   `claude --resume ID` (`codex resume ID`) in the agent's folder, `exec
   $SHELL` after; with the same checks and the same notification when it
-  cannot. The saves of every 3 s keep it a plain terminal in its folder.
+  cannot. herdr's session is read then, from its client in the shell's
+  foreground (its command line: `herdr` alone shows the default
+  session), never only from the clients herdr's follower last listed,
+  which a client attached since is not among. The journal says what each
+  terminal's reading found (its program's name, folder, herdr session or
+  agent's conversation), or why it found nothing. The saves of every 3 s
+  keep it a plain terminal in its folder.
 - Until they come back, the saved windows waiting stay in what is saved:
   a log out meanwhile loses none.
 - **Browsers** (2026-11-19, projects.md "Log out keeps every window"):

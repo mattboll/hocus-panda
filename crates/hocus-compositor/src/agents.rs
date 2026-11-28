@@ -972,43 +972,72 @@ impl Compositor {
             .list
             .iter()
             .filter_map(|agent| {
+                let (saved, session) = self.agent_conversation(agent, followed)?;
                 let own = Self::agent_own_window(agent, &windows);
-                let session = self
-                    .agents
-                    .herdr
-                    .iter()
-                    .filter(|_| followed)
-                    .find(|(_, h)| {
-                        h.agents
-                            .iter()
-                            .any(|(pane, _)| pane.pids.iter().any(|p| agent.pids.contains(p)))
-                    })
-                    .map(|(name, _)| name.clone());
                 let window = own.or_else(|| {
                     session
                         .as_deref()
                         .and_then(|name| self.herdr_window(name, &windows).0)
                 })?;
-                let (source, key) = agent
-                    .keys
-                    .iter()
-                    .find(|(s, _)| matches!(s, Source::ClaudeCode | Source::Codex))?;
-                let c = &agent.conversation;
                 Some(Conversation {
                     window,
-                    agent: crate::resume::SavedAgent {
-                        tool: source.name().to_owned(),
-                        session: key.clone(),
-                        folder: c.cwd.clone()?.into(),
-                        transcript: c.transcript.clone().unwrap_or_default().into(),
-                        first_prompt: c.prompt.clone().unwrap_or_default(),
-                        program: agent.program.clone(),
-                    },
+                    agent: saved,
                     state: agent.state.name().to_owned(),
                     herdr: session.filter(|_| own.is_none()),
                 })
             })
             .collect()
+    }
+
+    /// The conversations of the agents in herdr's panes, by their
+    /// session's name, whatever window shows it (#967: a terminal read
+    /// as the session ends shows a session herdr's follower may not know
+    /// it does).
+    pub(crate) fn herdr_agents(&self) -> Vec<(String, crate::resume::SavedAgent)> {
+        let followed = self.herdr_followed();
+        self.agents
+            .list
+            .iter()
+            .filter_map(|agent| {
+                let (saved, session) = self.agent_conversation(agent, followed)?;
+                Some((session?, saved))
+            })
+            .collect()
+    }
+
+    /// Agent `agent`'s conversation, of Claude Code or Codex, as a project
+    /// keeps it; the herdr session whose pane it runs in, herdr
+    /// `followed`.
+    fn agent_conversation(
+        &self,
+        agent: &Agent,
+        followed: bool,
+    ) -> Option<(crate::resume::SavedAgent, Option<String>)> {
+        let session = self
+            .agents
+            .herdr
+            .iter()
+            .filter(|_| followed)
+            .find(|(_, h)| {
+                h.agents
+                    .iter()
+                    .any(|(pane, _)| pane.pids.iter().any(|p| agent.pids.contains(p)))
+            })
+            .map(|(name, _)| name.clone());
+        let (source, key) = agent
+            .keys
+            .iter()
+            .find(|(s, _)| matches!(s, Source::ClaudeCode | Source::Codex))?;
+        let c = &agent.conversation;
+        let saved = crate::resume::SavedAgent {
+            tool: source.name().to_owned(),
+            session: key.clone(),
+            folder: c.cwd.clone()?.into(),
+            transcript: c.transcript.clone().unwrap_or_default().into(),
+            first_prompt: c.prompt.clone().unwrap_or_default(),
+            program: agent.program.clone(),
+        };
+        Some((saved, session))
     }
 
     /// The window of each herdr session followed that has one, and its
