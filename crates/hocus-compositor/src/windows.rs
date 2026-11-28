@@ -715,9 +715,9 @@ impl State {
         let now = self.now();
         // An X11 program the desktop started names its token.
         if let Some(token) = window.x11_surface().and_then(|x| x.startup_id())
-            && let Some((made, valid)) = self.arrivals.activation_tokens.remove(&token)
-            && valid
-            && now.saturating_sub(made) < SPAWN_FOCUS
+            && let Some(made) = self.arrivals.activation_tokens.remove(&token)
+            && made.valid
+            && now.saturating_sub(made.at) < SPAWN_FOCUS
         {
             return true;
         }

@@ -495,6 +495,13 @@ pub enum Shows {
         app_id: &'static str,
         size: (u32, u32),
     },
+    /// An xdg toplevel of this size where a link opens on a click's
+    /// release: it asks for its token then, with the serial of its last
+    /// input (the release), as kitty does (#966).
+    Terminal {
+        app_id: &'static str,
+        size: (u32, u32),
+    },
     /// An xdg toplevel of this size that takes the pointer and the
     /// keyboard and says what they get ([`Event::Pointer`],
     /// [`Event::Key`]), as any application does.
@@ -790,7 +797,7 @@ fn run_client(
         popup_on_press: false,
         hiding: false,
         pointing: false,
-        linking: false,
+        linking: None,
         acted: None,
         moving: None,
         dragging: None,
@@ -899,7 +906,11 @@ fn run_client(
             client.window = Some(window);
             client.pointing = true;
         }
-        Some(Shows::Linking { app_id, size }) => {
+        Some(linking @ (Shows::Linking { app_id, size } | Shows::Terminal { app_id, size })) => {
+            let on = match linking {
+                Shows::Terminal { .. } => LinkOn::Release,
+                _ => LinkOn::Press,
+            };
             let xdg = client.xdg.as_ref().context("no xdg_wm_base")?;
             let surface = client.compositor.create_surface(&qh);
             let window = xdg.create_window(surface, WindowDecorations::RequestServer, &qh);
@@ -907,7 +918,7 @@ fn run_client(
             window.commit();
             client.size = size;
             client.window = Some(window);
-            client.linking = true;
+            client.linking = Some(on);
         }
         Some(Shows::Listening { app_id, size }) => {
             let xdg = client.xdg.as_ref().context("no xdg_wm_base")?;
@@ -1314,8 +1325,9 @@ struct Client {
     hiding: bool,
     /// Says what its pointer gets ([`Shows::Pointing`]).
     pointing: bool,
-    /// Asks for a token at each left press ([`Shows::Linking`]).
-    linking: bool,
+    /// Asks for a token at each left press ([`Shows::Linking`]) or
+    /// release ([`Shows::Terminal`]).
+    linking: Option<LinkOn>,
     /// An acted client's, and whether its text inputs take a password
     /// ([`Shows::Acted`]).
     acted: Option<bool>,
@@ -1703,7 +1715,7 @@ impl SeatHandler for Client {
             && (self.popup_on_press
                 || self.hiding
                 || self.pointing
-                || self.linking
+                || self.linking.is_some()
                 || self.moving.is_some()
                 || self.dragging.is_some())
         {
@@ -1792,16 +1804,27 @@ impl PointerHandler for Client {
                     _ => {}
                 }
             }
-            if let (
-                true,
-                PointerEventKind::Press {
-                    button: BTN_LEFT,
-                    serial,
-                    ..
-                },
-                Some(activation),
-                Some(seat),
-            ) = (self.linking, &event.kind, &self.activation, &self.seat)
+            let link = match (self.linking, &event.kind) {
+                (
+                    Some(LinkOn::Press),
+                    PointerEventKind::Press {
+                        button: BTN_LEFT,
+                        serial,
+                        ..
+                    },
+                )
+                | (
+                    Some(LinkOn::Release),
+                    PointerEventKind::Release {
+                        button: BTN_LEFT,
+                        serial,
+                        ..
+                    },
+                ) => Some(serial),
+                _ => None,
+            };
+            if let (Some(serial), Some(activation), Some(seat)) =
+                (link, &self.activation, &self.seat)
             {
                 activation.request_token(
                     qh,
@@ -1925,12 +1948,20 @@ impl ActivationHandler for Client {
     /// The token it asked for: a linking client's is for another program
     /// ([`Event::Token`]); otherwise its window asks for the focus with it.
     fn new_token(&mut self, token: String, data: &RequestData) {
-        if self.linking {
+        if self.linking.is_some() {
             let _ = self.events.send(Event::Token(token));
         } else if let (Some(activation), Some(surface)) = (&self.activation, &data.surface) {
             activation.activate::<Client>(surface, token);
         }
     }
+}
+
+/// When a linking client asks for its token: at a click's press, or at
+/// its release.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LinkOn {
+    Press,
+    Release,
 }
 
 /// A typing client's keyboard: its modifiers' group.

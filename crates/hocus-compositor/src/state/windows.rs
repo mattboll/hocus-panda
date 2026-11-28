@@ -14,13 +14,41 @@ use crate::{
     windows::{Leaving, Preview},
 };
 
+/// An activation token handed out.
+#[derive(Debug, Clone)]
+pub struct TokenMade {
+    /// When.
+    pub at: Duration,
+    /// Whether it may focus a window: made from the user's input, or by
+    /// the desktop.
+    pub valid: bool,
+    /// Who asked for it, and from which input.
+    pub from: TokenFrom,
+}
+
+/// Where a token comes from, as the session's log says it when a window
+/// asks for the focus with it: the request may come from another
+/// application than the one the user clicked in (a link handed to the
+/// browser), and the log is how a token lost on its way is found (#966).
+#[derive(Debug, Clone, Default)]
+pub struct TokenFrom {
+    /// The application that asked (its surface's, the app id it named, or
+    /// its process's name); empty: the desktop.
+    pub app: String,
+    pub pid: Option<u32>,
+    /// The surface it named: a window, a layer, or none.
+    pub surface: String,
+    /// The serial it named, of which input of the user's (or none).
+    pub serial: Option<u32>,
+    pub input: String,
+}
+
 #[derive(Debug, Default)]
 pub struct Arrivals {
     /// Toplevels whose first buffer has not come: mapped once it does.
     pub unmapped: Vec<Window>,
-    /// Activation tokens handed out, when, and whether they may focus a
-    /// window (made from the user's input, or by the desktop).
-    pub activation_tokens: HashMap<String, (Duration, bool)>,
+    /// Activation tokens handed out (#966).
+    pub activation_tokens: HashMap<String, TokenMade>,
     /// The user started a program through the desktop then: its window
     /// takes the focus.
     pub spawned_at: Option<Duration>,

@@ -24,7 +24,11 @@ use smithay::{
     },
 };
 
-use crate::{State, windows::Activated};
+use crate::{
+    State,
+    state::{TokenFrom, TokenMade, UserInput},
+    windows::Activated,
+};
 
 /// How long a token is kept when no window uses it, and how long it lets
 /// a window take the focus.
@@ -41,17 +45,32 @@ impl XdgActivationHandler for State {
     /// user's click or key, it is for something the user opens (a link, a
     /// file): the pointer is busy until that shows (#966).
     fn token_created(&mut self, token: XdgActivationToken, data: XdgActivationTokenData) -> bool {
-        let valid = data
-            .serial
-            .as_ref()
-            .is_some_and(|(serial, seat)| self.serial_of_the_users_input(*serial, seat));
-        tracing::debug!(
-            valid,
-            from_input = data.serial.is_some(),
-            app = data.app_id.as_deref().unwrap_or_default(),
-            "an activation token made"
-        );
-        self.keep_token(token.to_string(), valid);
+        let (valid, input) = match &data.serial {
+            Some((serial, seat)) => self.input_of(*serial, seat),
+            None => (false, "none: no serial".to_owned()),
+        };
+        let from = self.token_from(&data, input);
+        // One made from the user's input is said even when no window uses
+        // it: a token lost on its way shows so (#966).
+        if valid {
+            tracing::info!(
+                app = from.app,
+                pid = ?from.pid,
+                surface = from.surface,
+                serial = from.serial,
+                input = from.input,
+                "an activation token made from the user's input"
+            );
+        } else {
+            tracing::debug!(
+                app = from.app,
+                surface = from.surface,
+                serial = from.serial,
+                input = from.input,
+                "an activation token made from no input of the user's"
+            );
+        }
+        self.keep_token(token.to_string(), valid, from);
         if valid {
             self.opening("an application's token");
         }
@@ -73,9 +92,10 @@ impl XdgActivationHandler for State {
         surface: WlSurface,
     ) {
         let now: std::time::Duration = self.clock.now().into();
-        let said = match self.arrivals.activation_tokens.remove(token.as_str()) {
-            Some((_, false)) => TokenSaid::NotFromInput,
-            Some((made, true)) if now.saturating_sub(made) >= TOKEN_FOCUSES => TokenSaid::Stale,
+        let made = self.arrivals.activation_tokens.remove(token.as_str());
+        let said = match &made {
+            Some(m) if !m.valid => TokenSaid::NotFromInput,
+            Some(m) if now.saturating_sub(m.at) >= TOKEN_FOCUSES => TokenSaid::Stale,
             Some(_) => TokenSaid::Valid,
             None => TokenSaid::Unknown,
         };
@@ -109,6 +129,9 @@ impl XdgActivationHandler for State {
             None if mapped.is_some() => "opens behind",
             None => "refused: no window",
         };
+        // Where the token comes from: the application, surface and input
+        // it was asked with, and how long before (#966).
+        let from = made.as_ref().map(|m| &m.from);
         tracing::info!(
             app = app.as_deref().unwrap_or_default(),
             ?pid,
@@ -116,6 +139,12 @@ impl XdgActivationHandler for State {
             token = said.says(),
             by = allowed.unwrap_or("nothing"),
             done,
+            made_by = from.map_or("", |f| f.app.as_str()),
+            made_pid = ?from.and_then(|f| f.pid),
+            made_on = from.map_or("", |f| f.surface.as_str()),
+            serial = ?from.and_then(|f| f.serial),
+            input = from.map_or("", |f| f.input.as_str()),
+            made_ms_ago = ?made.as_ref().map(|m| now.saturating_sub(m.at).as_millis()),
             "activation asked"
         );
     }
@@ -149,28 +178,97 @@ impl State {
     /// Whether `serial` is of the user's input to the client with the
     /// keyboard: no older than the keyboard's entering it, or the press
     /// that gave it the keyboard, which comes just before (a link clicked
-    /// in a window without the focus).
-    fn serial_of_the_users_input(&self, serial: Serial, seat: &WlSeat) -> bool {
-        let Some(keyboard) = Seat::<State>::from_resource(seat).and_then(|s| s.get_keyboard())
-        else {
-            return false;
+    /// in a window without the focus). And which input it is, for the
+    /// session's log.
+    fn input_of(&self, serial: Serial, seat: &WlSeat) -> (bool, String) {
+        let Some(seat) = Seat::<State>::from_resource(seat) else {
+            return (false, "none: a seat gone".to_owned());
         };
+        let Some(keyboard) = seat.get_keyboard() else {
+            return (false, "none: a seat without a keyboard".to_owned());
+        };
+        let users = seat == self.seat;
+        let what = match self.pointer.last_input {
+            _ if !users => "an agent's input",
+            Some((s, UserInput::Press)) if s == serial => "the user's last press",
+            Some((s, UserInput::Release)) if s == serial => "the user's last release",
+            Some((s, UserInput::Key)) if s == serial => "the user's last key",
+            _ if keyboard.last_enter() == Some(serial) => "the keyboard's entering",
+            Some((s, _)) if serial.is_no_older_than(&s) => "a pointer's entering or a focus",
+            _ => "an earlier input",
+        };
+        let holder = keyboard
+            .current_focus()
+            .and_then(|f| f.wl_surface().map(|s| self.surface_app(&s)))
+            .unwrap_or_default();
         let Some(entered) = keyboard.last_enter() else {
-            return false;
+            return (false, format!("{what}, nothing had the keyboard"));
         };
         let since = match self.pointer.focusing_press {
-            Some((press, enter)) if enter == entered => press,
+            Some((press, enter)) if users && enter == entered => press,
             _ => entered,
         };
-        serial.is_no_older_than(&since)
+        if serial.is_no_older_than(&since) {
+            let how = if serial.is_no_older_than(&entered) {
+                "since the keyboard entered"
+            } else {
+                "before the keyboard entered, from the press that gave it to"
+            };
+            (true, format!("{what}, {how} {holder}"))
+        } else {
+            (
+                false,
+                format!("{what}, older than the keyboard's entering {holder}"),
+            )
+        }
     }
 
-    fn keep_token(&mut self, token: String, valid: bool) {
+    /// Who asked for a token: the application, its process, the surface
+    /// it named, and the serial and input that serial is of.
+    fn token_from(&self, data: &XdgActivationTokenData, input: String) -> TokenFrom {
+        let pid = data.client_id.clone().and_then(|id| {
+            let credentials = self
+                .display_handle
+                .backend_handle()
+                .get_client_credentials(id);
+            credentials.ok().and_then(|c| u32::try_from(c.pid).ok())
+        });
+        let surface = match &data.surface {
+            Some(surface) => match self.window_of_surface(&self.root_surface(surface)) {
+                Some(id) => format!("window {}", id.0),
+                None => format!("a surface of {}", self.surface_app(surface)),
+            },
+            None => "none".to_owned(),
+        };
+        let app = data
+            .surface
+            .as_ref()
+            .map(|s| self.surface_app(s))
+            .or_else(|| data.app_id.clone())
+            .or_else(|| pid.and_then(process_name))
+            .unwrap_or_default();
+        TokenFrom {
+            app,
+            pid,
+            surface,
+            serial: data.serial.as_ref().map(|(s, _)| u32::from(*s)),
+            input,
+        }
+    }
+
+    fn keep_token(&mut self, token: String, valid: bool, from: TokenFrom) {
         let now = self.clock.now().into();
         self.arrivals
             .activation_tokens
-            .retain(|_, (made, _): &mut (std::time::Duration, bool)| now - *made < TOKEN_KEPT);
-        self.arrivals.activation_tokens.insert(token, (now, valid));
+            .retain(|_, made| now - made.at < TOKEN_KEPT);
+        self.arrivals.activation_tokens.insert(
+            token,
+            TokenMade {
+                at: now,
+                valid,
+                from,
+            },
+        );
         let kept = &self.arrivals.activation_tokens;
         self.protocols
             .activation_state
@@ -182,11 +280,21 @@ impl State {
     pub fn activation_token(&mut self) -> String {
         let (token, _) = self.protocols.activation_state.create_external_token(None);
         let token = token.to_string();
-        self.keep_token(token.clone(), true);
+        let from = TokenFrom {
+            input: "the desktop's".to_owned(),
+            ..TokenFrom::default()
+        };
+        self.keep_token(token.clone(), true, from);
         token
     }
 }
 delegate_xdg_activation!(State);
+
+/// A process's name, read from procfs (memory, not the disk).
+fn process_name(pid: u32) -> Option<String> {
+    let name = std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()?;
+    Some(name.trim_end().to_owned())
+}
 
 impl FractionalScaleHandler for State {
     /// The largest scale of the outputs the window is on (§12, #419), or
