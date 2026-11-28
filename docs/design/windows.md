@@ -128,9 +128,27 @@ sessions).
   was done, and where the token comes from: the application and surface
   that asked it, its serial and which input of the user's that is (or
   none), how long before; a token made from the user's input is a line
-  too, used or not. A link opened by a program inside a terminal
-  that takes the mouse (a multiplexer) comes with no token: the browser
-  asks with tokens of its own, made from no input, and pulses.
+  too, used or not.
+- **A link opened through `xdg-open` with no token** (#966, the
+  maintainer's decision of 2026-11-28): a program inside a terminal that
+  takes the mouse (a multiplexer such as herdr) starts `xdg-open` itself,
+  with no token to give. The session puts a relay first on `PATH`
+  (`/usr/libexec/hocuspanda/relay/xdg-open`, `hocus` under that name):
+  started within 2 s of the user's last click or key (a press, a release
+  or a key), it asks the desktop for a token (`msg activation-token`,
+  docs/api.md) and hands it on as `XDG_ACTIVATION_TOKEN` to the real
+  `xdg-open`, the next one on `PATH` that is not itself; the browser then
+  comes forward as above, and the pointer is busy until it does. Only
+  what goes through `xdg-open` gets one: no general trust after a click.
+  Later than 2 s, with a token already given (kitty's own), or with no
+  desktop to answer, the relay runs the real `xdg-open` unchanged, at
+  once, with the same arguments; the browser's own tokens, made from no
+  input, then pulse. Each token given, or refused, is a line of the
+  session's log (`an activation token made for xdg-open`, `no activation
+  token for xdg-open`), and its `activation asked` line says
+  `made_by=xdg-open`. A program that keeps the `PATH` it was started with
+  (herdr's server, started before the session) gets the relay once it is
+  started again in this session.
 - **While what was opened is slow to show** (#966): from a valid token
   made from the user's input, or a program the desktop starts for the
   user (the launcher's applications, addresses and files, the terminal's

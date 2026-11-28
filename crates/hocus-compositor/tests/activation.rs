@@ -4,7 +4,9 @@
 //! it comes forward even on another desktop or another screen, its
 //! desktop switched to; without one, its rim pulses and the focus stays.
 //! While what the click opened has not shown, the pointer is busy: until
-//! a window appears or comes forward, 5 s at most.
+//! a window appears or comes forward, 5 s at most. A link opened through
+//! the session's `xdg-open` relay with no token of its own gets one within
+//! 2 s of the user's click or key, and none later.
 
 use crate::common;
 
@@ -277,5 +279,161 @@ fn the_pointer_is_busy_5_s_at_most() -> anyhow::Result<()> {
         (Duration::from_millis(4500)..Duration::from_secs(7)).contains(&after),
         "cleared after {after:?}"
     );
+    Ok(())
+}
+
+/// The session's `xdg-open` relay (#966): `hocus` under that name, first
+/// on `PATH`, and a stand-in for the real `xdg-open` further on, which
+/// writes what it was given (its token, its arguments) to `said`.
+struct Relay {
+    _dir: tempfile::TempDir,
+    relay: std::path::PathBuf,
+    path: std::ffi::OsString,
+    said: std::path::PathBuf,
+}
+
+impl Relay {
+    fn new() -> anyhow::Result<Self> {
+        let hocus = common::hocus_program();
+        if !hocus.exists() {
+            common::missing("hocus, built beside the tests (cargo programs)");
+        }
+        let dir = tempfile::tempdir()?;
+        let relays = dir.path().join("relay");
+        let real = dir.path().join("real");
+        std::fs::create_dir_all(&relays)?;
+        std::fs::create_dir_all(&real)?;
+        let relay = relays.join("xdg-open");
+        std::os::unix::fs::symlink(&hocus, &relay)?;
+        let said = dir.path().join("said");
+        let script = format!(
+            "#!/bin/sh\n{{ printf 'token=%s\\n' \"${{XDG_ACTIVATION_TOKEN:-}}\"; \
+             for a in \"$@\"; do printf 'arg=%s\\n' \"$a\"; done; }} > '{0}.part' \
+             && mv '{0}.part' '{0}'\n",
+            said.display()
+        );
+        let stand_in = real.join("xdg-open");
+        std::fs::write(&stand_in, script)?;
+        std::fs::set_permissions(
+            &stand_in,
+            std::os::unix::fs::PermissionsExt::from_mode(0o755),
+        )?;
+        let path = std::env::join_paths([relays, real, "/usr/bin".into(), "/bin".into()])?;
+        Ok(Self {
+            _dir: dir,
+            relay,
+            path,
+            said,
+        })
+    }
+
+    /// Opens `link` through the relay as a program with no token would,
+    /// the desktop running meanwhile: the token the real `xdg-open` got
+    /// (empty: none), and how long the relay took.
+    fn open(&self, hp: &mut Headless, link: &str) -> anyhow::Result<(String, Duration)> {
+        let socket = hp
+            .control_socket()
+            .ok_or_else(|| anyhow::anyhow!("no control socket"))?
+            .to_path_buf();
+        let started = Instant::now();
+        let mut child = std::process::Command::new(&self.relay)
+            .arg(link)
+            .env("PATH", &self.path)
+            .env("HOCUS_SOCKET", socket)
+            .env_remove("XDG_ACTIVATION_TOKEN")
+            .spawn()?;
+        let status = loop {
+            hp.dispatch(Duration::from_millis(5))?;
+            if let Some(status) = child.try_wait()? {
+                break status;
+            }
+            anyhow::ensure!(started.elapsed() < WAIT, "the relay did not end");
+        };
+        let took = started.elapsed();
+        anyhow::ensure!(status.success(), "the relay: {status}");
+        let said = std::fs::read_to_string(&self.said)?;
+        assert_eq!(
+            said.lines()
+                .filter(|l| l.starts_with("arg="))
+                .collect::<Vec<_>>(),
+            [format!("arg={link}")],
+            "not the same arguments"
+        );
+        let token = said
+            .lines()
+            .find_map(|l| l.strip_prefix("token="))
+            .unwrap_or_default()
+            .to_owned();
+        Ok((token, took))
+    }
+}
+
+/// A click in a window that hands no token on (a terminal running herdr).
+fn click_in(hp: &mut Headless, app: &str) -> anyhow::Result<()> {
+    let rect = hp
+        .windows()
+        .iter()
+        .find(|w| w.app_id.as_deref() == Some(app))
+        .map(|w| w.rect)
+        .ok_or_else(|| anyhow::anyhow!("no {app}: {:?}", hp.windows()))?;
+    hp.pointer_move(
+        f64::from(rect.x + rect.width / 2),
+        f64::from(rect.y + rect.height / 2),
+    );
+    hp.button(BTN_LEFT, true);
+    hp.button(BTN_LEFT, false);
+    hp.dispatch(Duration::from_millis(20))?;
+    Ok(())
+}
+
+/// A link clicked in herdr, which starts `xdg-open` itself with no token
+/// (#966): the relay gets one, and the browser comes forward from another
+/// desktop; the pointer is busy until it does.
+#[test]
+fn xdg_open_within_2_s_of_a_click_brings_the_browser() -> anyhow::Result<()> {
+    let relay = Relay::new()?;
+    let mut hp = Headless::start(HeadlessConfig::default())?;
+    hp.pointer_move(960.0, 540.0);
+    chord(&mut hp, &[KEY_LEFTMETA, KEY_2]);
+    let (_, browser) = open_with(&mut hp, BROWSER, (800, 600), false)?;
+    chord(&mut hp, &[KEY_LEFTMETA, KEY_1]);
+    let _herdr = open_with(&mut hp, "test.herdr", (600, 400), false)?;
+    anyhow::ensure!(
+        where_is(&hp, BROWSER) == Some((1, false)),
+        "{:?}",
+        hp.all_windows()
+    );
+    click_in(&mut hp, "test.herdr")?;
+    let (token, _) = relay.open(&mut hp, "https://example.org/a page?q=1&r=2")?;
+    anyhow::ensure!(!token.is_empty(), "no token through the relay");
+    assert!(hp.busy_cursor(), "not busy after xdg-open");
+    let _ = browser.commands.send(Command::Activate(Some(token)));
+    let came = hp.dispatch_until(WAIT, |hp| has_keyboard(hp, BROWSER))?;
+    anyhow::ensure!(came, "{:?} {:?}", hp.all_windows(), hp.windows());
+    assert_eq!(where_is(&hp, BROWSER), Some((1, true)));
+    assert_eq!(hp.desktop().0, 1);
+    assert!(!hp.busy_cursor(), "still busy with the browser come");
+    Ok(())
+}
+
+/// Later than 2 s after the user's last click or key, the relay runs the
+/// real `xdg-open` at once, with no token: the browser pulses.
+#[test]
+fn xdg_open_2_s_after_a_click_gives_no_token() -> anyhow::Result<()> {
+    let relay = Relay::new()?;
+    let mut hp = Headless::start(HeadlessConfig::default())?;
+    hp.pointer_move(960.0, 540.0);
+    let (_, browser) = open_with(&mut hp, BROWSER, (800, 600), false)?;
+    let _herdr = open_with(&mut hp, "test.herdr", (600, 400), false)?;
+    click_in(&mut hp, "test.herdr")?;
+    hp.dispatch_until(Duration::from_millis(2100), |_| false)?;
+    let (token, took) = relay.open(&mut hp, "https://example.org")?;
+    assert_eq!(token, "", "a token 2 s after the click");
+    assert!(took < Duration::from_secs(1), "the relay took {took:?}");
+    assert!(!hp.busy_cursor(), "busy with no token given");
+    let _ = browser.commands.send(Command::Activate(None));
+    let pulsed = hp.dispatch_until(WAIT, |hp| hp.pulse(BROWSER).is_some())?;
+    anyhow::ensure!(pulsed, "no pulse: {:?}", hp.windows());
+    assert!(has_keyboard(&hp, "test.herdr"), "{:?}", hp.windows());
     Ok(())
 }

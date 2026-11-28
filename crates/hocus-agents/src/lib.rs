@@ -151,6 +151,11 @@ pub enum ProgramAsk {
 /// How a refusal's answer starts: `hocus msg` then fails.
 pub const REFUSED: &str = "refused: ";
 
+/// The line of the session's `xdg-open` relay (#966, docs/api.md "Not
+/// part of the interface"): an activation token, made only within 2 s of
+/// the user's last click or key, else a refusal.
+pub const ACTIVATION_TOKEN: &str = "msg activation-token";
+
 impl ProgramAsk {
     /// Its line, without the line break.
     pub fn line(&self) -> String {
