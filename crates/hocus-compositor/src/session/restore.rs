@@ -2182,10 +2182,17 @@ fn save_jobs(dir: &Path, applications: &[PathBuf], jobs: &mpsc::Receiver<Job>) {
                 })
                 .collect();
             let only: Vec<crate::browsers::Asked> = asked.iter().map(|(_, a)| a.clone()).collect();
-            let read = reader.read(places, &only, &[]);
+            let read = reader.read(places, &only, &[], &[]);
             for ((i, _), found) in asked.iter().zip(read) {
                 if let Some(w) = windows.get_mut(*i) {
-                    w.browser = found;
+                    // How many tabs, never which (#976).
+                    tracing::info!(
+                        app = w.app_id,
+                        tabs = found.browser.as_ref().map_or(0, |b| b.tabs.len()),
+                        from = %found.from,
+                        "a browser window's tabs as the session ends"
+                    );
+                    w.browser = found.browser;
                 }
             }
         }

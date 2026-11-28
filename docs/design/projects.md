@@ -432,8 +432,16 @@ which it keeps for its crash recovery.
   size. Those left (a Chromium's titles missing, a title changed since
   the last write) by elimination: the browser's windows wherever they
   are, when as many are left as the file's open ones, the order they
-  opened in against the file's. A window not matched comes back without
-  its tabs (a new window), and the notification says so.
+  opened in against the file's. A window its project came back with
+  and not in the file (closed again before its browser wrote it: Firefox
+  writes at most every 15 s, #976) keeps the tabs it came back with, if
+  it shows one of them, that one selected. A window not matched otherwise
+  comes back without its tabs (a new window), and the notification says
+  so. The journal says, for each browser window a closing reads, how
+  many tabs and from where (the file, by title or by elimination; the
+  tabs it came back with), or why none (a private window, no profile, no
+  file, not among the file's open windows: how many it has, written how
+  long before); never an address or a title.
 - **What is not read**: private and incognito windows (neither browser
   writes them), a page's form data, history, cookies. A tab's history is
   not kept, only its address.

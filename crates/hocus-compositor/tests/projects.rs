@@ -1412,6 +1412,17 @@ fn a_project_follows_its_windows_to_another_screen_and_back() -> anyhow::Result<
 /// wrapper writing its arguments into `marks/APP`, a line each start,
 /// then running [`app_program`].
 fn browser_wrapper(places: &Places, app: &str, name: &str) -> anyhow::Result<PathBuf> {
+    browser_wrapper_titled(places, app, name, "")
+}
+
+/// [`browser_wrapper`], its window titled `title` when its starter gives
+/// none (the session starting it).
+fn browser_wrapper_titled(
+    places: &Places,
+    app: &str,
+    name: &str,
+    title: &str,
+) -> anyhow::Result<PathBuf> {
     use std::os::unix::fs::PermissionsExt;
     let exe = std::env::current_exe()?;
     let dir = places.root.join("applications");
@@ -1422,6 +1433,8 @@ fn browser_wrapper(places: &Places, app: &str, name: &str) -> anyhow::Result<Pat
         &wrapper,
         format!(
             "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\n\
+             {TERMINAL_TITLE}=\"${{{TERMINAL_TITLE}:-{title}}}\"\n\
+             [ -n \"${TERMINAL_TITLE}\" ] && export {TERMINAL_TITLE}\n\
              exec env {APP_ID}={app} '{}' --exact projects::app_program --nocapture\n",
             places.root.join("marks").join(app).display(),
             exe.display()
@@ -1712,6 +1725,95 @@ fn a_browser_window_keeps_its_open_tabs_never_an_earlier_closed_copys() -> anyho
                 .to_vec()
             ))
         )]
+    );
+    Ok(())
+}
+
+/// #976: Firefox runs with windows on other desktops; a project's window
+/// reopened with its tabs is closed again before Firefox wrote it in its
+/// file (it writes at most every 15 s): the project keeps the tabs it came
+/// back with, the one it shows selected, never none.
+#[test]
+fn a_window_closed_before_its_browser_wrote_it_keeps_the_tabs_it_came_back_with()
+-> anyhow::Result<()> {
+    let places = places()?;
+    let home = places.root.join("home");
+    let tab = |url: &str, title: &str| {
+        format!(r#"{{"entries":[{{"url":"{url}","title":"{title}"}}],"index":1}}"#)
+    };
+    let mail = format!(
+        r#"{{"tabs":[{}],"selected":1,"width":500,"height":400}}"#,
+        tab("https://mail.example/", "Mail")
+    );
+    let board = format!(
+        r#"{{"tabs":[{},{},{}],"selected":2,"width":500,"height":400}}"#,
+        tab("https://a.example/", "A"),
+        tab("https://board.example/", "chapito · board"),
+        tab("https://c.example/", "C")
+    );
+    firefox_session(
+        &home,
+        &format!(r#"{{"windows":[{mail},{board}],"_closedWindows":[]}}"#),
+    )?;
+    // Reopened, Firefox shows its first address's page.
+    let firefox = browser_wrapper_titled(&places, "firefox", "Firefox", "A — Mozilla Firefox")?;
+    let mut hp = alone_with(Config {
+        home: Some(home.clone()),
+        ..config_with_apps(&places)
+    })?;
+    let mut line = Line::open(&mut hp)?;
+    line.make(&mut hp, 1, "chapito", &places.folder)?
+        .map_err(|why| anyhow::anyhow!("refused: {why}"))?;
+    let mut board_window = browser_window(&mut hp, &firefox, "chapito · board — Mozilla Firefox")?;
+    chord(&mut hp, &[KEY_LEFTMETA, KEY_2]);
+    on(&mut hp, 1)?;
+    let mut mail_window = browser_window(&mut hp, &firefox, "Mail — Mozilla Firefox")?;
+    wait(&mut hp, Duration::from_millis(300))?;
+    let urls = [
+        "https://a.example/",
+        "https://board.example/",
+        "https://c.example/",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+
+    hp.project_close("chapito")
+        .map_err(|why| anyhow::anyhow!("{why}"))?;
+    let done = closed(&mut hp, "chapito");
+    if done.is_err() {
+        board_window.kill()?;
+    }
+    board_window.wait()?;
+    done?;
+    assert_eq!(
+        hp.project_tabs("chapito"),
+        [("firefox".to_owned(), Some((2, urls.clone())))]
+    );
+    // Firefox wrote it closed, then the project came back: its window, a
+    // new one, not in the file until Firefox writes again.
+    std::fs::write(
+        home.join(".mozilla/firefox/t1.default-release/sessionstore-backups/recovery.jsonlz4"),
+        mozlz4(format!(r#"{{"windows":[{mail}],"_closedWindows":[{board}]}}"#).as_bytes()),
+    )?;
+    let started = browser_marks(&places, "firefox").len();
+    hp.project_open("chapito", SCREEN)
+        .map_err(|why| anyhow::anyhow!("{why}"))?;
+    let back = hp.dispatch_until(WAIT, |hp| !hp.project_coming_back("chapito"))?;
+    anyhow::ensure!(back, "not back: {:?}", hp.all_windows());
+    assert_eq!(
+        browser_marks(&places, "firefox").split_off(started),
+        [urls.join(" ")]
+    );
+
+    hp.project_close("chapito")
+        .map_err(|why| anyhow::anyhow!("{why}"))?;
+    let done = closed(&mut hp, "chapito");
+    mail_window.kill()?;
+    mail_window.wait()?;
+    done?;
+    assert_eq!(
+        hp.project_tabs("chapito"),
+        [("firefox".to_owned(), Some((1, urls)))]
     );
     Ok(())
 }
