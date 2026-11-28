@@ -432,6 +432,7 @@ fn read_windows(
                     ..Default::default()
                 };
                 crate::session::restore::terminal_of(&window, entry, shared, Some(within))
+                    .and_then(Result::ok)
             });
             Found {
                 id: seen.id,

@@ -2675,16 +2675,16 @@ fn herdr_session(
     let held: common::herdr::Herdr = std::sync::Arc::new(std::sync::Mutex::new(
         common::herdr::FakeHerdr::with(label, &["1"], None),
     ));
-    // Its thread waits on its socket for the test's life.
-    let _thread = common::herdr::fake_herdr(
-        &home
-            .join(".config/herdr/sessions")
+    // The default session's socket is herdr's own.
+    let socket = if name == hocus_agents::herdr::DEFAULT {
+        home.join(".config/herdr/herdr.sock")
+    } else {
+        home.join(".config/herdr/sessions")
             .join(name)
-            .join("herdr.sock"),
-        pane,
-        held,
-        heard.clone(),
-    )?;
+            .join("herdr.sock")
+    };
+    // Its thread waits on its socket for the test's life.
+    let _thread = common::herdr::fake_herdr(&socket, pane, held, heard.clone())?;
     Ok(heard)
 }
 
@@ -3105,6 +3105,90 @@ fn a_terminal_off_a_project_comes_back_running_its_herdr_or_its_agent() -> anyho
         hp.session_not_back().is_empty(),
         "{:?}",
         hp.session_not_back()
+    );
+    Ok(())
+}
+
+/// #967, as the maintainer saw it: herdr's server runs on its own, its
+/// default session followed, and a terminal's shell starts `herdr` with no
+/// arguments after the desktop listed herdr's clients, which it is not
+/// among. Log out reads the terminal's foreground: it is saved with
+/// herdr's default session, and log in starts it attached to it again.
+#[test]
+fn a_terminal_that_started_herdr_after_its_clients_were_listed_comes_back_attached()
+-> anyhow::Result<()> {
+    let places = places()?;
+    let home = places.root.join("home");
+    let bin = home.join("bin");
+    let folder = places.folder.canonicalize()?;
+    // herdr's client: a program named herdr that waits on its terminal,
+    // its command line `herdr` alone.
+    let cat = ["/usr/bin/cat", "/bin/cat"]
+        .into_iter()
+        .map(Path::new)
+        .find(|p| p.exists())
+        .unwrap_or_else(|| common::missing("cat"));
+    let client = home.join("client/herdr");
+    std::fs::create_dir_all(client.parent().context("its folder")?)?;
+    std::os::unix::fs::symlink(cat, &client)?;
+    let wrapper = terminal_wrapper(&places, Some(&client.display().to_string()), None)?;
+    fake_herdr_program(&places, &bin)?;
+    herdr_session(
+        &home,
+        hocus_agents::herdr::DEFAULT,
+        "site",
+        (ALPHA_SERVER, ALPHA_PANE),
+    )?;
+    let config = Config {
+        home: Some(home.clone()),
+        agent_places: Some(herdr_places(&home, &bin)),
+        ..config_with_apps(&places)
+    };
+    let mut hp = alone_with(config.clone())?;
+    hp.restore_session();
+    let mut started = std::process::Command::new("sh")
+        .arg(&wrapper)
+        .current_dir(&folder)
+        .env("WAYLAND_DISPLAY", hp.socket())
+        .spawn()?;
+    window_of(&mut hp, "foot")?;
+    let file = places.root.join("state/hocuspanda/session");
+    let wanted = "[window.herdr]\nsession = \"default\"";
+    // Its client takes a moment to be in its shell's foreground.
+    let mut saved = String::new();
+    for _ in 0..50 {
+        hp.end_session();
+        saved = std::fs::read_to_string(&file).unwrap_or_default();
+        if saved.contains(wanted) {
+            break;
+        }
+        wait(&mut hp, Duration::from_millis(100))?;
+    }
+    assert!(saved.contains(wanted), "{saved}");
+    drop(hp);
+    let _ = started.wait();
+
+    // Log in: the terminal runs `herdr` again, in its folder.
+    agent_terminal(&places, &bin, &home)?;
+    let mut hp = alone_with(config)?;
+    hp.restore_session();
+    let bar = common::client(hp.socket(), Some(common::Shows::ClearBar))?;
+    std::mem::forget(bar);
+    let back = hp.dispatch_until(WAIT, |hp| !hp.session_restoring())?;
+    anyhow::ensure!(back, "not back: {:?}", hp.all_windows());
+    let attached = hp.dispatch_until(WAIT, |_| places.root.join("marks/herdr").exists())?;
+    anyhow::ensure!(
+        attached,
+        "herdr never started: {:?}",
+        marks_of(&places, "foot")
+    );
+    assert_eq!(
+        std::fs::read_to_string(places.root.join("marks/herdr"))?,
+        "\n"
+    );
+    assert_eq!(
+        marks_of(&places, "foot").last().map(|(_, dir)| dir),
+        Some(&folder)
     );
     Ok(())
 }

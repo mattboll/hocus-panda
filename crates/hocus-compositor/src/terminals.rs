@@ -198,19 +198,42 @@ pub fn parse_stat(line: &str) -> Option<Stat> {
 }
 
 /// A shell of a terminal: its process, the folder of what runs in its
-/// foreground (the program, else itself), that program.
+/// foreground (the program, else itself), that program, and the herdr
+/// session it shows when it is one of herdr's clients.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Shell {
     pub stat: Stat,
     pub folder: PathBuf,
     pub program: Option<String>,
+    pub herdr: Option<String>,
 }
 
-/// What a terminal window is: its folder, and the program it runs.
+/// What a terminal window is: its folder, the program it runs, and the
+/// herdr session that program shows (#967).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Found {
     pub folder: PathBuf,
     pub program: Option<String>,
+    pub herdr: Option<String>,
+}
+
+/// Why a terminal window was not read: what the session's end says of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unread {
+    /// Its client's process is not known.
+    NoProcess,
+    /// Its process has no shell on a terminal of its own.
+    NoShell,
+}
+
+impl Unread {
+    /// What the journal says.
+    pub fn says(self) -> &'static str {
+        match self {
+            Self::NoProcess => "its process is not known",
+            Self::NoShell => "no shell of its own on a terminal",
+        }
+    }
 }
 
 /// The shell whose folder a window of a terminal takes, among `shells` (in
@@ -287,6 +310,12 @@ pub fn shells(root: &Path, pid: u32) -> Vec<Shell> {
         .filter_map(|stat| {
             let foreground = (stat.tpgid > 0 && stat.tpgid != stat.pgrp).then_some(stat.tpgid);
             let program = foreground.and_then(|pid| command_line(root, pid));
+            // herdr's client in its foreground: the session it shows,
+            // read now rather than from what herdr's follower last
+            // listed, which a client attached since is not in (#967).
+            let herdr = foreground
+                .and_then(|pid| u32::try_from(pid).ok())
+                .and_then(|pid| hocus_agents::herdr::client_session_in(root, pid));
             let folder = foreground
                 .and_then(|pid| cwd(&pid))
                 .or_else(|| cwd(&stat.pid))?;
@@ -294,6 +323,7 @@ pub fn shells(root: &Path, pid: u32) -> Vec<Shell> {
                 stat,
                 folder,
                 program,
+                herdr,
             })
         })
         .collect()
@@ -301,19 +331,25 @@ pub fn shells(root: &Path, pid: u32) -> Vec<Shell> {
 
 /// What the window of terminal process `pid` is, it serving `windows`
 /// windows, in a project of folder `within` (if it is in one): read off
-/// the loop. None when its shells cannot be read; the project's folder
+/// the loop. Why not when its shells cannot be read; the project's folder
 /// when none of them is in it.
-pub fn read(pid: u32, windows: usize, within: Option<&Path>) -> Option<Found> {
+pub fn read(pid: u32, windows: usize, within: Option<&Path>) -> Result<Found, Unread> {
     let root = Path::new("/proc");
     let shells = shells(root, pid);
+    if shells.is_empty() {
+        return Err(Unread::NoShell);
+    }
+    // None picked is only of a project's, none of whose shells is in it.
     match pick(&shells, windows, within) {
-        Some(shell) => Some(Found {
+        Some(shell) => Ok(Found {
             folder: shell.folder.clone(),
             program: shell.program.clone(),
+            herdr: shell.herdr.clone(),
         }),
-        None => within.filter(|_| !shells.is_empty()).map(|w| Found {
+        None => within.ok_or(Unread::NoShell).map(|w| Found {
             folder: w.to_path_buf(),
             program: None,
+            herdr: None,
         }),
     }
 }
@@ -335,6 +371,7 @@ mod tests {
             },
             folder: folder.into(),
             program: None,
+            herdr: None,
         }
     }
 
@@ -455,7 +492,9 @@ mod tests {
 
     /// #967: kitty's `kitten` helpers, on its own terminal in the folder it
     /// started in, are not its shells; a shell that changed folder and
-    /// started herdr there is read in herdr's folder, herdr its program.
+    /// started herdr there is read in herdr's folder, herdr its program and
+    /// the session it shows read off its command line (`herdr` alone: the
+    /// default one).
     #[test]
     fn a_shell_is_read_in_its_foreground_programs_folder() -> std::io::Result<()> {
         let dir = tempfile::tempdir()?;
@@ -474,11 +513,22 @@ mod tests {
             (34816, 103, 40),
             ("herdr", &sub),
         )?;
-        let found: Vec<(u32, PathBuf, Option<String>)> = shells(root, 100)
+        let found: Vec<(u32, PathBuf, Option<String>, Option<String>)> = shells(root, 100)
             .into_iter()
-            .map(|s| (s.stat.pid, s.folder, s.program))
+            .map(|s| (s.stat.pid, s.folder, s.program, s.herdr))
             .collect();
-        assert_eq!(found, [(102, sub.clone(), Some("herdr".to_owned()))]);
+        assert_eq!(
+            found,
+            [(
+                102,
+                sub.clone(),
+                Some("herdr".to_owned()),
+                Some("default".to_owned())
+            )]
+        );
+        std::fs::write(root.join("103/cmdline"), "herdr\0session\0attach\0site\0")?;
+        let herdr: Vec<Option<String>> = shells(root, 100).into_iter().map(|s| s.herdr).collect();
+        assert_eq!(herdr, [Some("site".to_owned())]);
         // herdr left: the shell's own folder.
         std::fs::remove_dir_all(root.join("103"))?;
         let found: Vec<PathBuf> = shells(root, 100).into_iter().map(|s| s.folder).collect();
@@ -490,6 +540,9 @@ mod tests {
     fn this_process_shells_are_read_from_proc() {
         // This test's process has no shell child: none.
         assert!(shells(Path::new("/proc"), std::process::id()).is_empty());
-        assert_eq!(read(std::process::id(), 1, Some(Path::new("/srv"))), None);
+        assert_eq!(
+            read(std::process::id(), 1, Some(Path::new("/srv"))),
+            Err(Unread::NoShell)
+        );
     }
 }

@@ -1065,21 +1065,37 @@ pub fn terminal_processes(proc: &Path) -> Vec<Client> {
         let Some(process) = crate::process::read_in(proc, pid) else {
             continue;
         };
-        let role = if process.name == "herdr" {
-            std::fs::read(entry.path().join("cmdline")).map_or(Role::Command, |raw| {
-                let args: Vec<&[u8]> = raw
-                    .split(|b| *b == 0)
-                    .skip(1)
-                    .filter(|a| !a.is_empty())
-                    .collect();
-                role(&args)
-            })
-        } else {
-            Role::Command
-        };
+        let role = role_in(proc, pid, &process);
         table.insert(pid, (process, role));
     }
     ancestors_of_clients(&table)
+}
+
+/// Process `pid`'s role, `process` as `proc` (a `/proc`) shows it: by its
+/// command line when it is herdr.
+fn role_in(proc: &Path, pid: u32, process: &crate::process::Process) -> Role {
+    if process.name != "herdr" {
+        return Role::Command;
+    }
+    std::fs::read(proc.join(pid.to_string()).join("cmdline")).map_or(Role::Command, |raw| {
+        let args: Vec<&[u8]> = raw
+            .split(|b| *b == 0)
+            .skip(1)
+            .filter(|a| !a.is_empty())
+            .collect();
+        role(&args)
+    })
+}
+
+/// The session process `pid` shows when it is one of herdr's clients, as
+/// `proc` (a `/proc`) shows it: `herdr` alone shows the default one
+/// (#967: a terminal's foreground, read as the session ends).
+pub fn client_session_in(proc: &Path, pid: u32) -> Option<String> {
+    let process = crate::process::read_in(proc, pid)?;
+    match role_in(proc, pid, &process) {
+        Role::Client(session) => Some(session),
+        Role::Server | Role::Command => None,
+    }
 }
 
 #[cfg(test)]
