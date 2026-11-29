@@ -203,6 +203,8 @@ struct Ui {
     failed: Option<Vec<u8>>,
     /// The last attempt reacted to.
     seen: u64,
+    /// What a reaction left for iced's thread to do.
+    owed: Owed,
     focus: Option<Target>,
     /// The pointer is over the list.
     over_list: bool,
@@ -221,6 +223,19 @@ enum Paste {
     None,
     /// The text of paste `n` is on its way.
     Awaited(u64),
+}
+
+/// What a reaction to an attempt leaves for iced's thread: the reaction
+/// is taken in wherever the snapshot is read, NetworkManager's thread
+/// too (the height, under the controller's lock), where the controller
+/// cannot be told nor the list scrolled.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum Owed {
+    #[default]
+    Nothing,
+    /// A field unfolded with the keyboard in it: the popover held (one
+    /// opened by hovering stays for the typing), the list scrolled to it.
+    Field,
 }
 
 static UI: Mutex<Option<Ui>> = Mutex::new(None);
@@ -302,13 +317,16 @@ impl Ui {
         self.focus = Some(Target::Field);
     }
 
-    /// What the network's last attempt says, once.
-    fn react(&mut self, network: &Network) -> bool {
+    /// What the network's last attempt says, once: wherever the snapshot
+    /// is read (the height, the view, a message), never only on a message,
+    /// which may not come (#983). What only iced's thread may do is left
+    /// [`Owed`].
+    fn react(&mut self, network: &Network) {
         let Some(attempt) = &network.attempt else {
-            return false;
+            return;
         };
         if attempt.id <= self.seen || attempt.state == Progress::Connecting {
-            return false;
+            return;
         }
         self.seen = attempt.id;
         let ssid = attempt.ssid.clone();
@@ -319,7 +337,6 @@ impl Ui {
                     self.fold();
                 }
                 self.failed = None;
-                false
             }
             Progress::Failed(Failure::Secret) => {
                 if !mine {
@@ -327,7 +344,7 @@ impl Ui {
                 }
                 self.error = Some(Failure::Secret);
                 self.focus = Some(Target::Field);
-                true
+                self.owed = Owed::Field;
             }
             Progress::Failed(Failure::Other) => {
                 if mine {
@@ -335,9 +352,8 @@ impl Ui {
                 } else {
                     self.failed = Some(ssid);
                 }
-                false
             }
-            Progress::Connecting => false,
+            Progress::Connecting => {}
         }
     }
 
@@ -423,11 +439,14 @@ fn paste() {
 // --- Its height ----------------------------------------------------------------------
 
 /// The popover's height for what it shows now, which the controller asks
-/// before its view is built: as its widgets lay it out (their natural
-/// height, logged beside it at debug).
+/// before its view is built, and as NetworkManager's thread tells a
+/// change: what the last attempt says is taken in here, so that the size
+/// it changes is asked then (#983). As its widgets lay it out (their
+/// natural height, logged beside it at debug).
 pub fn height() -> u32 {
     let network = network::snapshot();
     ui(|ui| {
+        ui.react(&network);
         ui.relist(&network);
         Shape::of(&network, ui, &ui.rows(&network), Instant::now()).height()
     })
@@ -570,12 +589,18 @@ static NATURAL: AtomicU32 = AtomicU32::new(0);
 /// The popover on its surface.
 pub fn view<'a>(panel: &Panel) -> Element<'a, crate::Message> {
     let network = network::snapshot();
+    // What the attempt says, taken in as the snapshot is read: a view
+    // built after NetworkManager told the change finds the surface up to
+    // date, and no message comes to take it in later (#983).
     let content = ui(|ui| {
+        ui.react(&network);
         let rows = ui.rows(&network);
         content(panel, &network, ui, &rows, Instant::now())
     });
     let motion = panel.motion;
     Around::new(panel.id, content, move |m| handle(m, motion), Msg::Stale)
+        // What a reaction owes iced's thread: done on the next draw.
+        .stale_when(|| ui(|ui| ui.owed != Owed::Nothing))
         .keys(|pressed| {
             use iced::keyboard::{Key, key::Named};
             let unfolded = ui(|ui| ui.unfolded.is_some());
@@ -1232,11 +1257,16 @@ fn handle(message: Msg, motion: bool) {
     }
     let now = Instant::now();
     let (hold, reveal) = ui(|ui| {
-        let hold = ui.react(&network);
+        ui.react(&network);
+        // Owed by a reaction here or taken in elsewhere, done once.
+        let owed = std::mem::take(&mut ui.owed);
         ui.relist(&network);
         ui.switch.settle(network.enabled, now);
         let rows = ui.rows(&network);
-        let reveal = if (ui.focus, ui.unfolded.clone()) == before {
+        let hold = owed == Owed::Field;
+        let reveal = if hold {
+            ui.unfolded_row(&rows)
+        } else if (ui.focus, ui.unfolded.clone()) == before {
             None
         } else {
             match ui.focus {
@@ -1442,5 +1472,40 @@ mod tests {
         assert!(ui.password.paste("azerty&1@ê"));
         ui.fold();
         assert!(ui.password.is_empty() && ui.unfolded.is_none());
+    }
+
+    /// #983: a refused password, read first by the height on
+    /// NetworkManager's thread, is taken in there (the field and its error
+    /// line count at once) and once; holding the popover and scrolling to
+    /// the field are left to iced's thread, whatever reads it next.
+    #[test]
+    fn a_refused_password_is_taken_in_once_wherever_it_is_read() {
+        let now = Instant::now();
+        let mut ui = Ui::default();
+        let mut refused = network(&[("a", 80), ("b", 60)]);
+        ui.relist(&refused);
+        let rows = ui.rows(&refused);
+        let folded = Shape::of(&refused, &ui, &rows, now).height();
+        refused.attempt = Some(crate::network::model::Attempt {
+            id: 1,
+            ssid: b"b".to_vec(),
+            state: Progress::Failed(Failure::Secret),
+        });
+        ui.react(&refused);
+        assert_eq!(ui.unfolded.as_deref(), Some(&b"b"[..]));
+        assert_eq!(ui.focus, Some(Target::Field));
+        assert_eq!(ui.owed, Owed::Field);
+        let unfolded = Shape::of(&refused, &ui, &rows, now).height();
+        assert!(
+            unfolded > folded + form_height(0).round() as u32,
+            "{unfolded}: no error line under the field"
+        );
+        // Done once on iced's thread; read again (the view, a message),
+        // the same attempt changes nothing.
+        assert_eq!(std::mem::take(&mut ui.owed), Owed::Field);
+        ui.focus = Some(Target::Eye);
+        ui.react(&refused);
+        assert_eq!(ui.owed, Owed::Nothing);
+        assert_eq!(ui.focus, Some(Target::Eye));
     }
 }
