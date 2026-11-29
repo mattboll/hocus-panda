@@ -78,7 +78,8 @@ jobs:
             libseat-dev libinput-dev libudev-dev libgbm-dev libdrm-dev \
             libxkbcommon-dev libwayland-dev libegl-dev libgles-dev libpixman-1-dev \
             dbus pipewire pipewire-bin wireplumber libpipewire-0.3-dev ffmpeg \
-            mesa-vulkan-drivers libvulkan1
+            mesa-vulkan-drivers libvulkan1 \
+            at-spi2-core libglib2.0-bin python3-gi gir1.2-atspi-2.0
           sudo chown -R "$USER" ~/apt-archives
       - uses: Swatinem/rust-cache@v2
         with:
@@ -209,7 +210,8 @@ jobs:
         # ffmpeg (screen recordings are encoded by it, and their tests
         # decode the files with it), Mesa's Vulkan drivers (lavapipe, on
         # the CPU, for the one test of the shell on wgpu, annotate.rs,
-        # #594), and a font.
+        # #594), a font, and AT-SPI's launcher, gdbus and Python binding
+        # (a screen reader reading the tree, hocus-a11y's atspi.rs).
         run: |
           mkdir -p ~/apt-archives/partial
           sudo apt-get update
@@ -219,7 +221,8 @@ jobs:
             libseat-dev libinput-dev libudev-dev libgbm-dev libdrm-dev \
             libxkbcommon-dev libwayland-dev libegl-dev libgles-dev libpixman-1-dev \
             dbus pipewire pipewire-bin wireplumber libpipewire-0.3-dev ffmpeg \
-            mesa-vulkan-drivers libvulkan1
+            mesa-vulkan-drivers libvulkan1 \
+            at-spi2-core libglib2.0-bin python3-gi gir1.2-atspi-2.0
           sudo chown -R "$USER" ~/apt-archives
       - uses: taiki-e/install-action@v2
         with:
