@@ -184,7 +184,9 @@ test's own, a fake microphone node of the test's playing a tape): the
 microphone it would read said at once; unread, the microphone is not
 read; a call reading "Hocuspanda" reads it, and hears Telle quelle's
 samples exactly (each within 10⁻⁵); a click from the microphone heard by
-the call 16 ms later at most (5 clicks); Sans bruit chosen
+the call one quantum (5.3 ms) later at most, in the graph's time (the
+cycles' times, which a loaded machine's late threads do not move: #982),
+the call reading on PipeWire's real-time thread (5 clicks); Sans bruit chosen
 live: a reading under a white noise 5 dB down, 4.6 dB of
 SI-SNR in, 14.9 dB heard; Panda and Grave: a vowel at 140 Hz
 heard at 210 and 70 Hz; the call gone, the microphone is let go. With the
