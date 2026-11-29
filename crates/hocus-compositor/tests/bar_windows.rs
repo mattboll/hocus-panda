@@ -323,8 +323,6 @@ impl Bed {
         self.last_is(AT_REST, &[&format!("shows={shows} ")])
     }
 
-    /// What the shell logged of its windows and the popovers, to say why a
-    /// test failed.
     /// Waits until the windows' surface commits nothing for half a second.
     fn settle(&mut self) -> anyhow::Result<()> {
         let start = std::time::Instant::now();
@@ -627,9 +625,21 @@ const FIREFOX: (&str, &str) = (
     "Les fenêtres dans la barre · Issue #604 · mattboll/hocus-panda — Mozilla Firefox",
 );
 
+/// [`FOOT`] and [`FIREFOX`] opened, mapped; the bar may not list them yet.
+/// A test that aims at a line starts from [`two_listed`]: the last line at
+/// rest may still be the terminal's alone, its line where the browser's
+/// comes, and a click there lands on the browser (#972).
 fn two(bed: &mut Bed) -> anyhow::Result<()> {
     bed.open(FOOT.0, FOOT.1)?;
     bed.open(FIREFOX.0, FIREFOX.1)
+}
+
+/// [`two`], and the bar listing both at rest, the browser's line first and
+/// focused.
+fn two_listed(bed: &mut Bed) -> anyhow::Result<()> {
+    two(bed)?;
+    bed.shows(&format!("«{}»*; «{}»", FIREFOX.1, FOOT.1))?;
+    Ok(())
 }
 
 /// Three windows, opened in order, the last focused.
@@ -890,8 +900,7 @@ fn a_line_added_or_removed_never_shows_the_group_elsewhere() -> anyhow::Result<(
     let Some(mut bed) = start(&Machine::default())? else {
         return Ok(());
     };
-    two(&mut bed)?;
-    bed.shows(&format!("«{}»*; «{}»", FIREFOX.1, FOOT.1))?;
+    two_listed(&mut bed)?;
     let (_, tiles) = bed.over_the_tiles(2 * LINE)?;
     bed.settle()?;
     bed.hp.record_windows_places();
@@ -1205,7 +1214,7 @@ fn a_hover_draws_the_windows_surface_alone() -> anyhow::Result<()> {
     let Some(mut bed) = start(&Machine::default())? else {
         return Ok(());
     };
-    two(&mut bed)?;
+    two_listed(&mut bed)?;
     let id = bed.id_of(FOOT.0)?;
     let at = bed.item_at(&format!("Window({id})"), SCREEN.0)?;
     common::at_rest(&mut bed.hp)?;
@@ -1254,8 +1263,7 @@ fn a_right_click_on_a_line_opens_its_windows_menu_beside_the_bar() -> anyhow::Re
     let Some(mut bed) = start(&Machine::default())? else {
         return Ok(());
     };
-    two(&mut bed)?;
-    bed.shows(&format!("«{}»*; «{}»", FIREFOX.1, FOOT.1))?;
+    two_listed(&mut bed)?;
     let id = bed.id_of(FOOT.0)?;
     bed.right_click(&format!("Window({id})"))?;
     bed.last_is(
@@ -1295,8 +1303,7 @@ fn low_in_the_bar_the_windows_menu_is_pushed_up_whole() -> anyhow::Result<()> {
     let Some(mut bed) = start(&Machine::default())? else {
         return Ok(());
     };
-    two(&mut bed)?;
-    bed.shows(&format!("«{}»*; «{}»", FIREFOX.1, FOOT.1))?;
+    two_listed(&mut bed)?;
     for app in [FIREFOX.0, FOOT.0] {
         let id = bed.id_of(app)?;
         let item = format!("Window({id})");
@@ -1324,9 +1331,10 @@ fn the_window_menus_switches_and_tiles_act_on_its_window() -> anyhow::Result<()>
     let Some(mut bed) = start(&Machine::default())? else {
         return Ok(());
     };
-    two(&mut bed)?;
+    two_listed(&mut bed)?;
     let id = bed.id_of(FOOT.0)?;
     bed.right_click(&format!("Window({id})"))?;
+    bed.last_is(MENU, &[&format!("window={id} ")])?;
     let above = bed.menu_at("Above")?;
     common::click(&mut bed.hp, above)?;
     let done = bed.hp.dispatch_until(WAIT, |hp| hp.above(WindowId(id)))?;
@@ -1455,7 +1463,7 @@ fn kit_shot() -> anyhow::Result<()> {
     let Some(mut bed) = start(&Machine::default())? else {
         return Ok(());
     };
-    two(&mut bed)?;
+    two_listed(&mut bed)?;
     let id = bed.id_of(FOOT.0)?;
     bed.right_click(&format!("Window({id})"))?;
     bed.last_is(MENU, &[&format!("window={id} ")])?;

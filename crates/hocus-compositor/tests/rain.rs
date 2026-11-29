@@ -296,7 +296,15 @@ fn a_rain_allocates_little_on_the_loop() -> anyhow::Result<()> {
         let machine = hp.renderer();
         common::at_rest(&mut hp)?;
         hp.hold_clock();
-        let (_, _client) = open_with(&mut hp, "test.alloc", (600, 400), false)?;
+        let (_, client) = open_with(&mut hp, "test.alloc", (600, 400), false)?;
+        // Mapped, the window is sent a second configure (focused), which
+        // its client answers drawing again. Waited for here, that commit
+        // is read by the first step's first turn, before its frame, on any
+        // machine; not waited for, a loaded one read it a frame later: the
+        // rain drew its picture twice and the standard took turns of the
+        // loop fewer, 100 allocations apart in their first two frames
+        // (#974).
+        answered(&client, 2)?;
         // The same 22 frames either way, each counted.
         let mut per_frame = Vec::new();
         for _ in 0..22 {
@@ -337,6 +345,21 @@ fn a_rain_allocates_little_on_the_loop() -> anyhow::Result<()> {
     let early = rain[2..6].iter().max().copied().unwrap_or(0);
     let late = rain[16..20].iter().max().copied().unwrap_or(0);
     assert!(late <= early, "{rain:?}");
+    Ok(())
+}
+
+/// Waits, the compositor not running meanwhile, until the client has
+/// answered `configures` configures of its window and sent its commits.
+fn answered(client: &common::ClientHandle, configures: u64) -> anyhow::Result<()> {
+    let until = std::time::Instant::now() + Duration::from_secs(10);
+    while client.answered.load(std::sync::atomic::Ordering::Acquire) < configures {
+        anyhow::ensure!(
+            std::time::Instant::now() < until,
+            "the client answered {} configures, not {configures}",
+            client.answered.load(std::sync::atomic::Ordering::Acquire)
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
     Ok(())
 }
 

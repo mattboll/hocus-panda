@@ -741,6 +741,10 @@ pub struct OfSeat {
 pub struct ClientHandle {
     pub events: mpsc::Receiver<Event>,
     pub commands: mpsc::Sender<Command>,
+    /// The configures of its window it has answered so far, each drawn,
+    /// committed and its commit sent: what the compositor will read the
+    /// next time it reads this client.
+    pub answered: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
 
 /// Starts a client on a thread of its own. It runs until the compositor
@@ -752,10 +756,12 @@ pub fn client(socket: &Path, shows: Option<Shows>) -> anyhow::Result<ClientHandl
     let conn = Connection::from_socket(stream)?;
     let (events, events_rx) = mpsc::channel();
     let (commands_tx, commands) = mpsc::channel();
+    let answered = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let sent = answered.clone();
     std::thread::Builder::new()
         .name("test client".into())
         .spawn(move || {
-            if let Err(err) = run_client(&conn, shows, &events, &commands) {
+            if let Err(err) = run_client(&conn, shows, &events, &commands, &sent) {
                 // The compositor going ends every client.
                 eprintln!("test client: {err:#}");
             }
@@ -763,6 +769,7 @@ pub fn client(socket: &Path, shows: Option<Shows>) -> anyhow::Result<ClientHandl
     Ok(ClientHandle {
         events: events_rx,
         commands: commands_tx,
+        answered,
     })
 }
 
@@ -771,6 +778,7 @@ fn run_client(
     shows: Option<Shows>,
     events: &mpsc::Sender<Event>,
     commands: &mpsc::Receiver<Command>,
+    answered: &std::sync::atomic::AtomicU64,
 ) -> anyhow::Result<()> {
     let (globals, mut queue) = registry_queue_init(conn)?;
     let qh = queue.handle();
@@ -836,6 +844,7 @@ fn run_client(
         kde_decoration: None,
         kept: None,
         idle: None,
+        configures: 0,
     };
     match shows {
         Some(Shows::Window {
@@ -1296,6 +1305,7 @@ fn run_client(
             }
         }
         queue.flush()?;
+        answered.store(client.configures, std::sync::atomic::Ordering::Release);
         if let Some(guard) = queue.prepare_read() {
             match guard.read() {
                 Ok(_) => {}
@@ -1391,6 +1401,8 @@ struct Client {
     kept: Option<smithay_client_toolkit::shm::slot::Buffer>,
     /// Committing nothing new at each frame callback ([`Command::Idle`]).
     idle: Option<(bool, std::sync::Arc<std::sync::atomic::AtomicU64>)>,
+    /// Its window's configures so far, each answered with a commit.
+    configures: u64,
 }
 
 impl Client {
@@ -1630,6 +1642,7 @@ impl WindowHandler for Client {
                 .set_window_geometry(m, m, self.size.0 as i32, self.size.1 as i32);
         }
         self.draw_framed(&surface, self.size, self.margin);
+        self.configures += 1;
     }
 }
 
@@ -2459,6 +2472,49 @@ pub fn at_rest(hp: &mut Headless) -> anyhow::Result<()> {
     let still = hp.dispatch_until(WAIT, Headless::at_rest)?;
     anyhow::ensure!(still, "the compositor never came to rest");
     Ok(())
+}
+
+/// Whether the shell has nothing under way: each of its threads asleep
+/// (`S`), twice, `look` apart, none having run in between. A shell that
+/// has decided what to draw but not drawn it yet, starved of the
+/// processor on a loaded machine or stopped, commits nothing for as long:
+/// a pause in its commits alone does not tell rest from that (#977). It
+/// does not say whether the compositor sent it something not yet read:
+/// ask it once the compositor is at rest ([`at_rest`]), its messages out.
+pub fn shell_idle(hp: &mut Headless, look: Duration) -> anyhow::Result<bool> {
+    let pid = hp.shell_pid().context("no shell")?;
+    // Each thread's id, whether it sleeps, and how long it has run (ns).
+    let threads = || -> anyhow::Result<Vec<(String, bool, u64)>> {
+        let mut out = Vec::new();
+        for entry in std::fs::read_dir(format!("/proc/{pid}/task"))? {
+            let dir = entry?.path();
+            // A thread that ended meanwhile counts as awake: not idle.
+            let (Ok(stat), Ok(ran)) = (
+                std::fs::read_to_string(dir.join("stat")),
+                std::fs::read_to_string(dir.join("schedstat")),
+            ) else {
+                out.push((dir.display().to_string(), false, 0));
+                continue;
+            };
+            // The state follows the command's name, which may hold spaces
+            // and parentheses: after the last `)`.
+            let asleep = stat
+                .rsplit_once(')')
+                .is_some_and(|(_, rest)| rest.trim_start().starts_with('S'));
+            let ran = ran
+                .split_whitespace()
+                .next()
+                .and_then(|ns| ns.parse().ok())
+                .context("a thread's schedstat")?;
+            out.push((dir.display().to_string(), asleep, ran));
+        }
+        out.sort();
+        Ok(out)
+    };
+    let first = threads()?;
+    wait(hp, look)?;
+    let then = threads()?;
+    Ok(first == then && then.iter().all(|t| t.1))
 }
 
 /// What a program logged to the file at `path`, its whole lines alone
