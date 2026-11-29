@@ -52,26 +52,54 @@ impl Ports {
 }
 
 /// Starts reading the source on PipeWire's socket `remote` (else its
-/// default), each quantum's samples (48 kHz, mono) handed to `each`.
+/// default), each quantum's samples (48 kHz, mono) handed to `each`, on
+/// the reader's own loop: a late reader never holds the graph's cycle.
 pub fn start(
     remote: Option<PathBuf>,
-    each: impl FnMut(&[f32]) + Send + 'static,
+    mut each: impl FnMut(&[f32]) + Send + 'static,
 ) -> Option<Listener> {
-    start_as(remote, (VOICE_METER_NODE, "Hocuspanda"), each)
+    spawn(
+        remote,
+        (VOICE_METER_NODE, "Hocuspanda"),
+        Reading::OnItsLoop,
+        move |samples, _| each(samples),
+    )
 }
 
-/// The same as another reader: its node's name and its application's
-/// (the tests' call, which the in-use sign counts).
+/// The same as another reader (the tests' call, which the in-use sign
+/// counts): its node's name and its application's. It reads on
+/// PipeWire's real-time thread, as a call's audio engine does, and hands
+/// each quantum with the graph's time of its cycle (`pw_time.now`,
+/// monotonic nanoseconds): what the source's delay is measured in, not
+/// when a busy machine gets round to the reader's loop.
 pub fn start_as(
     remote: Option<PathBuf>,
     (node, app): (&'static str, &'static str),
-    each: impl FnMut(&[f32]) + Send + 'static,
+    each: impl FnMut(&[f32], i64) + Send + 'static,
+) -> Option<Listener> {
+    spawn(remote, (node, app), Reading::RealTime, each)
+}
+
+/// Where the reader's quanta are handed over.
+#[derive(Clone, Copy)]
+enum Reading {
+    /// On the reader's loop, after the cycle.
+    OnItsLoop,
+    /// In the cycle itself, on PipeWire's real-time thread.
+    RealTime,
+}
+
+fn spawn(
+    remote: Option<PathBuf>,
+    (node, app): (&'static str, &'static str),
+    reading: Reading,
+    each: impl FnMut(&[f32], i64) + Send + 'static,
 ) -> Option<Listener> {
     let (quit, quitting) = pw::channel::channel::<()>();
     let started = std::thread::Builder::new()
         .name("voice listener".to_owned())
         .spawn(move || {
-            if let Err(err) = run(remote, (node, app), quitting, each) {
+            if let Err(err) = run(remote, (node, app), reading, quitting, each) {
                 tracing::warn!(%err, "the Hocuspanda microphone cannot be read");
             }
         });
@@ -87,8 +115,9 @@ pub fn start_as(
 fn run(
     remote: Option<PathBuf>,
     (node, app): (&'static str, &'static str),
+    reading: Reading,
     quitting: pw::channel::Receiver<()>,
-    mut each: impl FnMut(&[f32]) + Send + 'static,
+    mut each: impl FnMut(&[f32], i64) + Send + 'static,
 ) -> Result<(), pw::Error> {
     pw::init();
     let mainloop = pw::main_loop::MainLoopRc::new(None)?;
@@ -170,17 +199,18 @@ fn run(
                 return;
             };
             serve::samples_in(&mut buffer, &mut samples);
-            each(&samples);
+            each(&samples, stream.time().map_or(0, |t| t.now()));
         })
         .register()?;
     let pod = serve::format_pod();
     let pod = Pod::from_bytes(&pod).ok_or(pw::Error::CreationFailed)?;
-    stream.connect(
-        spa::utils::Direction::Input,
-        None,
-        pw::stream::StreamFlags::MAP_BUFFERS,
-        &mut [pod],
-    )?;
+    let flags = match reading {
+        Reading::OnItsLoop => pw::stream::StreamFlags::MAP_BUFFERS,
+        Reading::RealTime => {
+            pw::stream::StreamFlags::MAP_BUFFERS | pw::stream::StreamFlags::RT_PROCESS
+        }
+    };
+    stream.connect(spa::utils::Direction::Input, None, flags, &mut [pod])?;
     let weak = mainloop.downgrade();
     let _quit = quitting.attach(mainloop.loop_(), move |()| {
         if let Some(mainloop) = weak.upgrade() {

@@ -9,7 +9,7 @@
 //! One test, the source's path from end to end: the microphone it would
 //! read said (a meeting's transcription records that one), and read only
 //! while the source is; Telle quelle gives the samples as they are, within
-//! 20 ms; then, changed live, Sans bruit takes the noise out of a noisy
+//! a quantum; then, changed live, Sans bruit takes the noise out of a noisy
 //! reading, Panda and Grave move a vowel's pitch by their ratios. A
 //! quantum the graph loses on the way, on a machine too busy to run it in
 //! time, moves what the call hears after it, and is followed (#880). The
@@ -41,9 +41,10 @@ const MIC: &str = "hocus-test-mic";
 struct Deck {
     tape: Vec<f32>,
     at: usize,
-    /// A click asked: the next quantum starts with one, and when it went.
+    /// A click asked: the next quantum starts with one, and the graph's
+    /// time of the cycle it went in (`pw_time.now`, nanoseconds).
     click: bool,
-    clicked: Option<Instant>,
+    clicked: Option<i64>,
 }
 
 /// The fake microphone: a source node on `remote`, as PipeWire's would be,
@@ -73,7 +74,7 @@ impl FakeMic {
         deck.clicked = None;
     }
 
-    fn clicked(&self) -> Option<Instant> {
+    fn clicked(&self) -> Option<i64> {
         self.deck
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -135,7 +136,7 @@ pub(crate) fn fake_mic(remote: &std::path::Path) -> FakeMic {
                     if first && deck.click {
                         out[0] = 0.9;
                         deck.click = false;
-                        deck.clicked = Some(Instant::now());
+                        deck.clicked = Some(stream.time().map_or(0, |t| t.now()));
                     }
                     first = false;
                 });
@@ -148,7 +149,9 @@ pub(crate) fn fake_mic(remote: &std::path::Path) -> FakeMic {
         stream.connect(
             spa::utils::Direction::Output,
             None,
-            pw::stream::StreamFlags::MAP_BUFFERS,
+            // In the cycle, as a microphone's driver plays: the click goes
+            // out in the cycle whose time it reads, however late the loop.
+            pw::stream::StreamFlags::MAP_BUFFERS | pw::stream::StreamFlags::RT_PROCESS,
             &mut [pod],
         )?;
         let weak = mainloop.downgrade();
@@ -168,11 +171,12 @@ pub(crate) fn fake_mic(remote: &std::path::Path) -> FakeMic {
     }
 }
 
-/// What the call heard, and when it heard a click.
+/// What the call heard, and when it heard a click: the graph's time of
+/// its sample, nanoseconds.
 #[derive(Default)]
 struct Heard {
     samples: Vec<f32>,
-    click: Option<Instant>,
+    click: Option<i64>,
 }
 
 /// The call: a reader of the Hocuspanda source, as an application's.
@@ -188,14 +192,13 @@ impl Call {
         let listener = hocus_voice::listen::start_as(
             Some(remote.to_owned()),
             ("hocus-test-call", "Visio"),
-            move |samples| {
+            move |samples, now| {
                 let mut heard = into.lock().unwrap_or_else(PoisonError::into_inner);
                 if heard.click.is_none()
                     && let Some(at) = samples.iter().position(|s| s.abs() > 0.5)
                 {
-                    // When its sample was: the quantum's start plus its place.
-                    heard.click =
-                        Some(Instant::now() + Duration::from_secs_f64(at as f64 / RATE as f64));
+                    // When its sample was: the cycle's time plus its place.
+                    heard.click = Some(now + (at as i64 * 1_000_000_000) / RATE as i64);
                 }
                 heard.samples.extend_from_slice(samples);
             },
@@ -232,7 +235,7 @@ impl Call {
             .click = None;
     }
 
-    fn click(&self) -> Option<Instant> {
+    fn click(&self) -> Option<i64> {
         self.heard
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -588,9 +591,13 @@ fn the_call_hears_the_microphone_through_the_voice_and_it_is_read_only_meanwhile
     assert!(worst < 1e-5, "Telle quelle changed the samples by {worst}");
     assert!(same >= RATE, "only {same} samples heard as they were");
 
-    // Its delay: a click from the microphone, heard by the call.
+    // Its delay: a click from the microphone, heard by the call, in the
+    // graph's time (the cycles' times), not when a busy machine gets round
+    // to the test's threads (#982): Telle quelle adds nothing, and the
+    // queue between the microphone's quantum and the source's keeps one
+    // quantum at most (docs/design/voice.md, "Each quantum").
     bed.mic.play(Vec::new());
-    let mut worst = Duration::ZERO;
+    let mut worst = 0;
     for _ in 0..5 {
         call.forget_click();
         bed.mic.click();
@@ -600,14 +607,21 @@ fn the_call_hears_the_microphone_through_the_voice_and_it_is_read_only_meanwhile
         let (Some(went), Some(came)) = (bed.mic.clicked(), call.click()) else {
             anyhow::bail!("no click");
         };
-        worst = worst.max(came.saturating_duration_since(went));
+        anyhow::ensure!(came >= went, "the click heard {} ns early", went - came);
+        worst = worst.max(came - went);
         wait(&mut bed.hp, Duration::from_millis(200))?;
     }
     eprintln!(
-        "Telle quelle: {:.1} ms from the microphone to the call",
-        worst.as_secs_f64() * 1e3
+        "Telle quelle: {:.2} ms from the microphone to the call",
+        worst as f64 / 1e6
     );
-    assert!(worst <= Duration::from_millis(20), "{worst:?}");
+    // A quantum: 256 samples (the streams' `node.latency`), within the
+    // nanosecond the cycles' times are rounded to.
+    let quantum = 256 * 1_000_000_000 / RATE as i64;
+    assert!(
+        worst <= quantum + 1,
+        "{worst} ns, over a quantum's {quantum}"
+    );
 
     // Sans bruit, chosen while the call reads: a reading under a white
     // noise 5 dB down comes out with the noise taken out.
