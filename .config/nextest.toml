@@ -47,7 +47,6 @@ retries = 1
 # by name, and run where the programs are (the default profile).
 # Installing them on CI takes them out of this list.
 # And those that fail by chance on CI's runners, until their issue's fix:
-# `bar_windows::the_window_menus_switches_and_tiles_act_on_its_window` (#972), and
 # `today::a_line_opens_its_call_else_the_calendar_on_its_event_and_more_
 # the_calendar` (#973), and `rain::a_rain_allocates_little_on_the_loop` (#974), and
 # `projects::a_project_open_and_shown_draws_and_reads_nothing_at_rest` (#977).
@@ -61,7 +60,6 @@ not (
         | test(=memory::x11_windows_gone_leave_no_surface_behind)
         | test(=unplug_clients::kitty_keeps_running_on_an_unplugged_screen)
         | test(=unplug_clients::foot_keeps_running_on_an_unplugged_screen)
-        | test(=bar_windows::the_window_menus_switches_and_tiles_act_on_its_window)
         | test(=today::a_line_opens_its_call_else_the_calendar_on_its_event_and_more_the_calendar)
         | test(=rain::a_rain_allocates_little_on_the_loop)
         | test(=projects::a_project_open_and_shown_draws_and_reads_nothing_at_rest)
