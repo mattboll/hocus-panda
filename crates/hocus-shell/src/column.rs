@@ -217,7 +217,8 @@ pub fn shared_top(form: Form, part: Part) -> f32 {
 /// its desktops' group's top (the 14 px over it are the last group's);
 /// not known before its desktops are placed, nor before the bar's surface
 /// has its size (until then its height is a default's, taller than a
-/// short screen).
+/// short screen) and its own surfaces were all asked to open (Today's,
+/// opened as it is known, comes in front of them).
 pub fn bottom(bar: &str) -> Option<f32> {
     let under = crate::desktops::draw::top_above_bottom(bar)?;
     let height = crate::popover::with(|c| c.known_height(bar))?;
