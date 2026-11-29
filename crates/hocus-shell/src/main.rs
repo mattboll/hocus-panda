@@ -599,7 +599,12 @@ impl Shell {
                 Task::none()
             }
             Message::Levels => Task::none(),
-            Message::Fit(id) => self.fit(id),
+            Message::Fit(id) => {
+                // Last of its opening: what is placed from its bottom now
+                // opens in front of its own surfaces (#973).
+                popover::with(|c| c.opened(id));
+                self.fit(id)
+            }
             Message::Tray => {
                 let ids: Vec<window::Id> = self.bars.keys().copied().collect();
                 let fitted = Task::batch(ids.into_iter().map(|id| self.fit(id)));

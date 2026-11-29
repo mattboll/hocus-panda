@@ -47,8 +47,6 @@ retries = 1
 # by name, and run where the programs are (the default profile).
 # Installing them on CI takes them out of this list.
 # And those that fail by chance on CI's runners, until their issue's fix:
-# `today::a_line_opens_its_call_else_the_calendar_on_its_event_and_more_
-# the_calendar` (#973), and
 # `projects::a_project_open_and_shown_draws_and_reads_nothing_at_rest` (#977).
 default-filter = """
 not (
@@ -60,7 +58,6 @@ not (
         | test(=memory::x11_windows_gone_leave_no_surface_behind)
         | test(=unplug_clients::kitty_keeps_running_on_an_unplugged_screen)
         | test(=unplug_clients::foot_keeps_running_on_an_unplugged_screen)
-        | test(=today::a_line_opens_its_call_else_the_calendar_on_its_event_and_more_the_calendar)
         | test(=projects::a_project_open_and_shown_draws_and_reads_nothing_at_rest)
     ))
 )

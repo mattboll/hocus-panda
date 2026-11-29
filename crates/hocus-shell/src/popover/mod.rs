@@ -181,6 +181,9 @@ pub struct Controller {
     pub ring: Ring,
     /// The bars' surfaces whose height is known (their first size came).
     sized: std::collections::HashSet<window::Id>,
+    /// The bars' surfaces whose own surfaces were all asked to open (their
+    /// opening ran to its end, `Message::Fit`).
+    opened: std::collections::HashSet<window::Id>,
     /// Popovers move in and out (else they show and go at once).
     pub motion: bool,
 }
@@ -193,6 +196,7 @@ impl Default for Controller {
             bars: HashMap::new(),
             ring: Ring::default(),
             sized: std::collections::HashSet::new(),
+            opened: std::collections::HashSet::new(),
             motion: true,
         }
     }
@@ -313,18 +317,29 @@ impl Controller {
         self.bars.get(bar).map_or(HEIGHT, |p| p.height)
     }
 
-    /// Bar `bar`'s height once its surface has had its size: what is
-    /// placed from the bar's bottom waits for it (#617).
+    /// Bar `bar`'s height once its surface has had its size and its own
+    /// surfaces were all asked to open: what is placed from the bar's
+    /// bottom waits for it (#617). The size can come while they are still
+    /// being asked: Today's surface, opened then by `crate::popover::send`,
+    /// went behind those asked after it, the levels' over its last rows
+    /// (#973), and the windows' place, asked of their surface before it
+    /// was, was lost (#978).
     pub fn known_height(&self, bar: &str) -> Option<f32> {
         self.bars
             .get(bar)
-            .filter(|p| self.sized.contains(&p.surface))
+            .filter(|p| self.sized.contains(&p.surface) && self.opened.contains(&p.surface))
             .map(|p| p.height)
+    }
+
+    /// Bar `surface`'s own surfaces were all asked to open.
+    pub fn opened(&mut self, surface: window::Id) {
+        self.opened.insert(surface);
     }
 
     pub fn forget(&mut self, bar: &str) {
         if let Some(place) = self.bars.get(bar) {
             self.sized.remove(&place.surface);
+            self.opened.remove(&place.surface);
         }
         self.bars.remove(bar);
         self.ring.forget_bar(bar);
