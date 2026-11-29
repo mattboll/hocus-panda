@@ -171,7 +171,9 @@ impl Ui {
             .collect()
     }
 
-    /// What the last attempt says, once.
+    /// What the last attempt says, once: wherever the snapshot is read
+    /// (the height, the view, a message), never only on a message, which
+    /// may not come.
     fn react(&mut self, bt: &Bluetooth) {
         let Some(attempt) = &bt.attempt else {
             return;
@@ -220,10 +222,13 @@ pub fn closing() {
 }
 
 /// The popover's height for what it shows now, which the controller asks
-/// before its view is built.
+/// before its view is built, and as BlueZ's thread tells a change: what
+/// the last attempt says is taken in here, so that the size it changes is
+/// asked then (#981).
 pub fn height() -> u32 {
     let bt = bluetooth::snapshot();
     ui(|ui| {
+        ui.react(&bt);
         ui.relist(&bt);
         Layout::of(&bt, ui, &ui.nearby(&bt)).height()
     })
@@ -393,7 +398,13 @@ static LATER: Later = Later::new();
 /// The popover on its surface.
 pub fn view<'a>(panel: &Panel) -> Element<'a, crate::Message> {
     let bt = bluetooth::snapshot();
-    let content = ui(|ui| content(panel, &bt, ui, Instant::now()));
+    // What the attempt says, taken in as the snapshot is read: a view
+    // built after BlueZ told the change finds the surface up to date, and
+    // no message comes to take it in later (#981).
+    let content = ui(|ui| {
+        ui.react(&bt);
+        content(panel, &bt, ui, Instant::now())
+    });
     let motion = panel.motion;
     Around::new(panel.id, content, move |m| handle(m, motion), Msg::Stale)
         .press(Msg::Pressed)
