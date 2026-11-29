@@ -627,6 +627,10 @@ const FIREFOX: (&str, &str) = (
     "Les fenêtres dans la barre · Issue #604 · mattboll/hocus-panda — Mozilla Firefox",
 );
 
+/// [`FOOT`] and [`FIREFOX`] opened, mapped; the bar may not list them yet.
+/// A test that aims at a line waits for [`Bed::shows`] first: the last line
+/// at rest may still be the terminal's alone, its line where the browser's
+/// comes, and a click there lands on the browser (#972).
 fn two(bed: &mut Bed) -> anyhow::Result<()> {
     bed.open(FOOT.0, FOOT.1)?;
     bed.open(FIREFOX.0, FIREFOX.1)
@@ -1206,6 +1210,7 @@ fn a_hover_draws_the_windows_surface_alone() -> anyhow::Result<()> {
         return Ok(());
     };
     two(&mut bed)?;
+    bed.shows(&format!("«{}»*; «{}»", FIREFOX.1, FOOT.1))?;
     let id = bed.id_of(FOOT.0)?;
     let at = bed.item_at(&format!("Window({id})"), SCREEN.0)?;
     common::at_rest(&mut bed.hp)?;
@@ -1325,8 +1330,10 @@ fn the_window_menus_switches_and_tiles_act_on_its_window() -> anyhow::Result<()>
         return Ok(());
     };
     two(&mut bed)?;
+    bed.shows(&format!("«{}»*; «{}»", FIREFOX.1, FOOT.1))?;
     let id = bed.id_of(FOOT.0)?;
     bed.right_click(&format!("Window({id})"))?;
+    bed.last_is(MENU, &[&format!("window={id} ")])?;
     let above = bed.menu_at("Above")?;
     common::click(&mut bed.hp, above)?;
     let done = bed.hp.dispatch_until(WAIT, |hp| hp.above(WindowId(id)))?;
@@ -1456,6 +1463,7 @@ fn kit_shot() -> anyhow::Result<()> {
         return Ok(());
     };
     two(&mut bed)?;
+    bed.shows(&format!("«{}»*; «{}»", FIREFOX.1, FOOT.1))?;
     let id = bed.id_of(FOOT.0)?;
     bed.right_click(&format!("Window({id})"))?;
     bed.last_is(MENU, &[&format!("window={id} ")])?;
