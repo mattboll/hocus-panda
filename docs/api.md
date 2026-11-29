@@ -270,6 +270,13 @@ without a change of version:
   performance record (docs/performance.md).
 - `mcp NAME`, `hocus mcp`'s line for an agent (design/mcp.md); the
   interface there is the MCP server's tools.
+- `msg activation-token`, the session's `xdg-open` relay's line
+  (`hocus` run as `xdg-open`; design/windows.md §4, #966): an activation
+  token, one line, when the user clicked or typed in the last 2 s, else
+  `refused: no click or key of the user's in the last 2 s`. Answered
+  only to processes of the session's user (the connection's credentials),
+  `refused: not the session's user` otherwise. The token is taken for the
+  user's input: the pointer is busy until a window comes forward.
 
 ## How the examples are read
 

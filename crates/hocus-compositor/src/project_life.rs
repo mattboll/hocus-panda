@@ -358,6 +358,12 @@ impl State {
             return false;
         };
         let within = project.folder.clone();
+        let came_back = self
+            .projects
+            .came_back
+            .get(&project.id)
+            .cloned()
+            .unwrap_or_default();
         let Some(worker) = &self.projects.worker else {
             return false;
         };
@@ -377,6 +383,7 @@ impl State {
                 others,
                 within,
                 browsers,
+                came_back,
             })
             .is_err()
         {
@@ -681,6 +688,7 @@ impl State {
     /// Project `id`'s windows were read as it closes: each is asked to
     /// close, and the project waits for them, [`CLOSE_PATIENCE`] at most.
     fn project_closing_read(&mut self, id: &str, found: Vec<Found>) {
+        let herdr = self.herdr_agents();
         let Some(closing) = self.projects.closing.iter_mut().find(|c| c.id == id) else {
             return;
         };
@@ -694,7 +702,23 @@ impl State {
                     .map(|t| SavedTerminal {
                         folder: t.folder.clone(),
                     });
+                // Running herdr as it was read: attached to its session
+                // again, as the session's end does (#967).
+                if let Some(t) = &f.terminal {
+                    crate::session::restore::herdr_read(saved, t, &herdr);
+                }
                 saved.browser.clone_from(&f.browser);
+                // What was read of each browser window, or why nothing
+                // (#976): how many tabs, never which.
+                if let Some(from) = f.tabs_from {
+                    tracing::info!(
+                        project = id,
+                        app = saved.app_id,
+                        tabs = f.browser.as_ref().map_or(0, |b| b.tabs.len()),
+                        from = %from,
+                        "a browser window's tabs as its project closes"
+                    );
+                }
             }
         }
         let mut left: Vec<WindowId> = closing
@@ -762,6 +786,7 @@ impl State {
             return;
         };
         let closing = self.projects.closing.remove(at);
+        self.projects.came_back.remove(id);
         let left = match closing.phase {
             ClosingPhase::Waiting { left, timer } => {
                 if let Some(timer) = timer {
@@ -957,6 +982,17 @@ impl State {
             windows = windows.len(),
             "a project reopens"
         );
+        // Its browsers' windows come back with their tabs: until their
+        // browser writes them, closing it keeps those (#976).
+        let came_back: Vec<_> = windows
+            .iter()
+            .filter_map(|w| {
+                w.browser
+                    .clone()
+                    .filter(crate::browsers::SavedBrowser::read)
+            })
+            .collect();
+        self.projects.came_back.insert(id.clone(), came_back);
         self.switch_desktop(&output, desktop, None);
         self.projects_changed();
         if windows.is_empty() {

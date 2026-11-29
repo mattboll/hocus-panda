@@ -113,6 +113,50 @@ sessions).
   click on an application's tray icon is the user's too: its application
   may focus one window within 2 s, asking or opening it (bar.md, as
   built, 5.14b).
+- **A window asked to come forward** (xdg-activation; #966, the
+  maintainer's decision): with a valid token from the user's click or
+  key (a link clicked in a chat or a terminal, the browser asked through
+  `xdg-open` with its `XDG_ACTIVATION_TOKEN`; a token made in the last
+  10 s), it comes forward even on another desktop or another screen: that
+  screen switches to its desktop and it takes the focus, as a window gone
+  to from an agent's row does, without the streak. The press that gives
+  a window the keyboard counts as the user's input to it: a link clicked
+  in a window without the focus gives a valid token. Without a valid
+  token it pulses and the focus stays. Each request is a line of the
+  session's log (`activation asked`): the application, the window, the
+  token (valid, stale, not from input, unknown), what allowed it, what
+  was done, and where the token comes from: the application and surface
+  that asked it, its serial and which input of the user's that is (or
+  none), how long before; a token made from the user's input is a line
+  too, used or not.
+- **A link opened through `xdg-open` with no token** (#966, the
+  maintainer's decision of 2026-11-28): a program inside a terminal that
+  takes the mouse (a multiplexer such as herdr) starts `xdg-open` itself,
+  with no token to give. The session puts a relay first on `PATH`
+  (`/usr/libexec/hocuspanda/relay/xdg-open`, `hocus` under that name):
+  started within 2 s of the user's last click or key (a press, a release
+  or a key), it asks the desktop for a token (`msg activation-token`,
+  docs/api.md) and hands it on as `XDG_ACTIVATION_TOKEN` to the real
+  `xdg-open`, the next one on `PATH` that is not itself; the browser then
+  comes forward as above, and the pointer is busy until it does. Only
+  what goes through `xdg-open` gets one: no general trust after a click.
+  Later than 2 s, with a token already given (kitty's own), or with no
+  desktop to answer, the relay runs the real `xdg-open` unchanged, at
+  once, with the same arguments; the browser's own tokens, made from no
+  input, then pulse. Each token given, or refused, is a line of the
+  session's log (`an activation token made for xdg-open`, `no activation
+  token for xdg-open`), and its `activation asked` line says
+  `made_by=xdg-open`. A program that keeps the `PATH` it was started with
+  (herdr's server, started before the session) gets the relay once it is
+  started again in this session.
+- **While what was opened is slow to show** (#966): from a valid token
+  made from the user's input, or a program the desktop starts for the
+  user (the launcher's applications, addresses and files, the terminal's
+  shortcut, a transcript's file), the pointer shows the theme's
+  `progress` shape until a window appears or one comes forward (or
+  pulses), 5 s at most; not where a client hid the pointer, nor over a
+  grab's or a frame's own shape. Nothing else shows (no pulse in the
+  bar, no toast).
 - **Dialogs** (#595): a window that is another's dialog opens just
   above its parent and stays above it when the parent is raised. Its
   parent is its xdg parent (`xdg_toplevel.set_parent`, from its own
@@ -1597,6 +1641,24 @@ page, "Rouvrir les applications de la dernière session", settings.md).
   every application came back or failed, one notification (5.3) names
   those that did not: "Slack et Signal n’ont pas pu être rouvertes." /
   "Slack and Signal could not be reopened."
+- **Terminals** (#967): a terminal comes back in the folder of what ran
+  in its foreground as the session ended (the program in its shell's
+  foreground, herdr or an agent, else the shell; never a helper the
+  terminal keeps on its own terminal, as kitty's `kitten`s, in the folder
+  the terminal started in). One that ran herdr or an agent comes back
+  with it as a project's does, on any desktop (projects.md §8.1, "One
+  herdr session per project"): saved as the session ends as
+  `[window.herdr]` (herdr's session) or `[window.agent]` (the agent's
+  conversation), it starts attached to that herdr session, or running
+  `claude --resume ID` (`codex resume ID`) in the agent's folder, `exec
+  $SHELL` after; with the same checks and the same notification when it
+  cannot. herdr's session is read then, from its client in the shell's
+  foreground (its command line: `herdr` alone shows the default
+  session), never only from the clients herdr's follower last listed,
+  which a client attached since is not among. The journal says what each
+  terminal's reading found (its program's name, folder, herdr session or
+  agent's conversation), or why it found nothing. The saves of every 3 s
+  keep it a plain terminal in its folder.
 - Until they come back, the saved windows waiting stay in what is saved:
   a log out meanwhile loses none.
 - **Browsers** (2026-11-19, projects.md "Log out keeps every window"):

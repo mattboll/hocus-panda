@@ -1412,6 +1412,17 @@ fn a_project_follows_its_windows_to_another_screen_and_back() -> anyhow::Result<
 /// wrapper writing its arguments into `marks/APP`, a line each start,
 /// then running [`app_program`].
 fn browser_wrapper(places: &Places, app: &str, name: &str) -> anyhow::Result<PathBuf> {
+    browser_wrapper_titled(places, app, name, "")
+}
+
+/// [`browser_wrapper`], its window titled `title` when its starter gives
+/// none (the session starting it).
+fn browser_wrapper_titled(
+    places: &Places,
+    app: &str,
+    name: &str,
+    title: &str,
+) -> anyhow::Result<PathBuf> {
     use std::os::unix::fs::PermissionsExt;
     let exe = std::env::current_exe()?;
     let dir = places.root.join("applications");
@@ -1422,6 +1433,8 @@ fn browser_wrapper(places: &Places, app: &str, name: &str) -> anyhow::Result<Pat
         &wrapper,
         format!(
             "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\n\
+             {TERMINAL_TITLE}=\"${{{TERMINAL_TITLE}:-{title}}}\"\n\
+             [ -n \"${TERMINAL_TITLE}\" ] && export {TERMINAL_TITLE}\n\
              exec env {APP_ID}={app} '{}' --exact projects::app_program --nocapture\n",
             places.root.join("marks").join(app).display(),
             exe.display()
@@ -1712,6 +1725,95 @@ fn a_browser_window_keeps_its_open_tabs_never_an_earlier_closed_copys() -> anyho
                 .to_vec()
             ))
         )]
+    );
+    Ok(())
+}
+
+/// #976: Firefox runs with windows on other desktops; a project's window
+/// reopened with its tabs is closed again before Firefox wrote it in its
+/// file (it writes at most every 15 s): the project keeps the tabs it came
+/// back with, the one it shows selected, never none.
+#[test]
+fn a_window_closed_before_its_browser_wrote_it_keeps_the_tabs_it_came_back_with()
+-> anyhow::Result<()> {
+    let places = places()?;
+    let home = places.root.join("home");
+    let tab = |url: &str, title: &str| {
+        format!(r#"{{"entries":[{{"url":"{url}","title":"{title}"}}],"index":1}}"#)
+    };
+    let mail = format!(
+        r#"{{"tabs":[{}],"selected":1,"width":500,"height":400}}"#,
+        tab("https://mail.example/", "Mail")
+    );
+    let board = format!(
+        r#"{{"tabs":[{},{},{}],"selected":2,"width":500,"height":400}}"#,
+        tab("https://a.example/", "A"),
+        tab("https://board.example/", "chapito · board"),
+        tab("https://c.example/", "C")
+    );
+    firefox_session(
+        &home,
+        &format!(r#"{{"windows":[{mail},{board}],"_closedWindows":[]}}"#),
+    )?;
+    // Reopened, Firefox shows its first address's page.
+    let firefox = browser_wrapper_titled(&places, "firefox", "Firefox", "A — Mozilla Firefox")?;
+    let mut hp = alone_with(Config {
+        home: Some(home.clone()),
+        ..config_with_apps(&places)
+    })?;
+    let mut line = Line::open(&mut hp)?;
+    line.make(&mut hp, 1, "chapito", &places.folder)?
+        .map_err(|why| anyhow::anyhow!("refused: {why}"))?;
+    let mut board_window = browser_window(&mut hp, &firefox, "chapito · board — Mozilla Firefox")?;
+    chord(&mut hp, &[KEY_LEFTMETA, KEY_2]);
+    on(&mut hp, 1)?;
+    let mut mail_window = browser_window(&mut hp, &firefox, "Mail — Mozilla Firefox")?;
+    wait(&mut hp, Duration::from_millis(300))?;
+    let urls = [
+        "https://a.example/",
+        "https://board.example/",
+        "https://c.example/",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+
+    hp.project_close("chapito")
+        .map_err(|why| anyhow::anyhow!("{why}"))?;
+    let done = closed(&mut hp, "chapito");
+    if done.is_err() {
+        board_window.kill()?;
+    }
+    board_window.wait()?;
+    done?;
+    assert_eq!(
+        hp.project_tabs("chapito"),
+        [("firefox".to_owned(), Some((2, urls.clone())))]
+    );
+    // Firefox wrote it closed, then the project came back: its window, a
+    // new one, not in the file until Firefox writes again.
+    std::fs::write(
+        home.join(".mozilla/firefox/t1.default-release/sessionstore-backups/recovery.jsonlz4"),
+        mozlz4(format!(r#"{{"windows":[{mail}],"_closedWindows":[{board}]}}"#).as_bytes()),
+    )?;
+    let started = browser_marks(&places, "firefox").len();
+    hp.project_open("chapito", SCREEN)
+        .map_err(|why| anyhow::anyhow!("{why}"))?;
+    let back = hp.dispatch_until(WAIT, |hp| !hp.project_coming_back("chapito"))?;
+    anyhow::ensure!(back, "not back: {:?}", hp.all_windows());
+    assert_eq!(
+        browser_marks(&places, "firefox").split_off(started),
+        [urls.join(" ")]
+    );
+
+    hp.project_close("chapito")
+        .map_err(|why| anyhow::anyhow!("{why}"))?;
+    let done = closed(&mut hp, "chapito");
+    mail_window.kill()?;
+    mail_window.wait()?;
+    done?;
+    assert_eq!(
+        hp.project_tabs("chapito"),
+        [("firefox".to_owned(), Some((1, urls)))]
     );
     Ok(())
 }
@@ -2675,16 +2777,16 @@ fn herdr_session(
     let held: common::herdr::Herdr = std::sync::Arc::new(std::sync::Mutex::new(
         common::herdr::FakeHerdr::with(label, &["1"], None),
     ));
-    // Its thread waits on its socket for the test's life.
-    let _thread = common::herdr::fake_herdr(
-        &home
-            .join(".config/herdr/sessions")
+    // The default session's socket is herdr's own.
+    let socket = if name == hocus_agents::herdr::DEFAULT {
+        home.join(".config/herdr/herdr.sock")
+    } else {
+        home.join(".config/herdr/sessions")
             .join(name)
-            .join("herdr.sock"),
-        pane,
-        held,
-        heard.clone(),
-    )?;
+            .join("herdr.sock")
+    };
+    // Its thread waits on its socket for the test's life.
+    let _thread = common::herdr::fake_herdr(&socket, pane, held, heard.clone())?;
     Ok(heard)
 }
 
@@ -2718,6 +2820,23 @@ fn herdr_terminal(
         .find(|w| !before.contains(w))
         .context("its window")?;
     Ok((terminal, id))
+}
+
+/// A fake `herdr` program in `bin`: it writes its arguments into
+/// `marks/herdr`.
+fn fake_herdr_program(places: &Places, bin: &Path) -> anyhow::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::create_dir_all(bin)?;
+    let program = bin.join("herdr");
+    std::fs::write(
+        &program,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\n",
+            places.root.join("marks/herdr").display()
+        ),
+    )?;
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))?;
+    Ok(())
 }
 
 /// Runs until agent `name`'s window is `window`; its id.
@@ -2809,20 +2928,7 @@ fn a_project_keeps_its_herdr_session_and_attaches_to_it_again() -> anyhow::Resul
     let bin = home.join("bin");
     let folder = places.folder.canonicalize()?;
     agent_terminal(&places, &bin, &home)?;
-    std::fs::create_dir_all(&bin)?;
-    // A fake herdr program: it writes its arguments.
-    let program = bin.join("herdr");
-    std::fs::write(
-        &program,
-        format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\n",
-            places.root.join("marks/herdr").display()
-        ),
-    )?;
-    std::fs::set_permissions(
-        &program,
-        <std::fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o755),
-    )?;
+    fake_herdr_program(&places, &bin)?;
     let transcript = home.join("t.jsonl");
     std::fs::write(&transcript, "{}\n")?;
     herdr_session(&home, "alpha", "site", (ALPHA_SERVER, ALPHA_PANE))?;
@@ -3001,6 +3107,251 @@ fn a_herdr_session_gone_resumes_its_agents_each_in_a_terminal() -> anyhow::Resul
         hp.project_not_back().is_none(),
         "{:?}",
         hp.project_not_back()
+    );
+    Ok(())
+}
+
+// --- Log out and log in, off any project (#967) ------------------------------------------
+
+/// A terminal running herdr and one running Claude Code, on a desktop of
+/// no project, are saved at log out with herdr's session and the agent's
+/// conversation, and come back at log in running them: `herdr session
+/// attach alpha`, `claude --resume ID` in its folder, as a project's.
+#[test]
+fn a_terminal_off_a_project_comes_back_running_its_herdr_or_its_agent() -> anyhow::Result<()> {
+    let places = places()?;
+    let home = places.root.join("home");
+    let bin = home.join("bin");
+    let folder = places.folder.canonicalize()?;
+    let transcript = home.join(format!(".claude/projects/x/{SESSION}.jsonl"));
+    std::fs::create_dir_all(transcript.parent().context("its folder")?)?;
+    std::fs::write(&transcript, "{}\n")?;
+    let wrapper = agent_terminal(&places, &bin, &home)?;
+    fake_herdr_program(&places, &bin)?;
+    herdr_session(&home, "alpha", "site", (ALPHA_SERVER, ALPHA_PANE))?;
+    let config = Config {
+        home: Some(home.clone()),
+        agent_places: Some(herdr_places(&home, &bin)),
+        ..config_with_apps(&places)
+    };
+    let mut hp = alone_with(config.clone())?;
+    hp.restore_session();
+    let socket = hp
+        .control_socket()
+        .context("no control socket")?
+        .to_path_buf();
+    let (mut one, herdr) = herdr_terminal(
+        &mut hp,
+        &home,
+        "herdr session attach alpha",
+        (ALPHA_SHELL, ALPHA_CLIENT),
+        &["herdr", "session", "attach", "alpha"],
+    )?;
+    agent_in(&mut hp, "site", herdr)?;
+    let mut two = std::process::Command::new("sh")
+        .arg(&wrapper)
+        .current_dir(&folder)
+        .env("WAYLAND_DISPLAY", hp.socket())
+        .spawn()?;
+    let said = format!(
+        "agent claude-code {SESSION} working {} hocus-site\tcwd {}\ttranscript {}\n",
+        two.id(),
+        folder.display(),
+        transcript.display()
+    );
+    UnixStream::connect(&socket)?.write_all(said.as_bytes())?;
+    let other = |hp: &Headless| hp.all_windows().iter().map(|w| w.0).find(|w| *w != herdr);
+    let shown = hp.dispatch_until(WAIT, |hp| other(hp).is_some())?;
+    anyhow::ensure!(shown, "no agent's terminal: {:?}", hp.all_windows());
+    let window = other(&hp).context("its window")?;
+    agent_in(&mut hp, "hocus-site", window)?;
+    hp.end_session();
+    let saved = std::fs::read_to_string(places.root.join("state/hocuspanda/session"))?;
+    assert!(
+        saved.contains("[window.herdr]\nsession = \"alpha\""),
+        "{saved}"
+    );
+    assert!(
+        saved.contains(&format!(
+            "[window.agent]\ntool = \"claude-code\"\nsession = \"{SESSION}\""
+        )),
+        "{saved}"
+    );
+    drop(hp);
+    let _ = one.wait();
+    let _ = two.wait();
+
+    // Log in: each terminal running what it ran.
+    let mut hp = alone_with(config)?;
+    hp.restore_session();
+    let socket = hp
+        .control_socket()
+        .context("no control socket")?
+        .to_path_buf();
+    fake_claude(&places, &bin, &socket)?;
+    let bar = common::client(hp.socket(), Some(common::Shows::ClearBar))?;
+    std::mem::forget(bar);
+    let back = hp.dispatch_until(WAIT, |hp| !hp.session_restoring())?;
+    anyhow::ensure!(back, "not back: {:?}", hp.all_windows());
+    assert_eq!(
+        marks_of(&places, "claude"),
+        [(format!("--resume {SESSION}"), folder.clone())]
+    );
+    let attached = hp.dispatch_until(WAIT, |_| places.root.join("marks/herdr").exists())?;
+    anyhow::ensure!(attached, "herdr never started");
+    assert_eq!(
+        std::fs::read_to_string(places.root.join("marks/herdr"))?,
+        "session attach alpha\n"
+    );
+    assert!(
+        hp.session_not_back().is_empty(),
+        "{:?}",
+        hp.session_not_back()
+    );
+    Ok(())
+}
+
+/// #967, as the maintainer saw it: herdr's server runs on its own, its
+/// default session followed, and a terminal's shell starts `herdr` with no
+/// arguments after the desktop listed herdr's clients, which it is not
+/// among. Log out reads the terminal's foreground: it is saved with
+/// herdr's default session, and log in starts it attached to it again.
+#[test]
+fn a_terminal_that_started_herdr_after_its_clients_were_listed_comes_back_attached()
+-> anyhow::Result<()> {
+    let places = places()?;
+    let home = places.root.join("home");
+    let bin = home.join("bin");
+    let folder = places.folder.canonicalize()?;
+    // herdr's client: a program named herdr that waits on its terminal,
+    // its command line `herdr` alone: the shell, reading its terminal.
+    // Not `cat`: where coreutils is one program for all of them (uutils,
+    // on CI's Ubuntu), named herdr it knows not which to be and exits.
+    let sh = ["/bin/sh", "/usr/bin/sh"]
+        .into_iter()
+        .map(Path::new)
+        .find(|p| p.exists())
+        .unwrap_or_else(|| common::missing("sh"));
+    let client = home.join("client/herdr");
+    std::fs::create_dir_all(client.parent().context("its folder")?)?;
+    std::os::unix::fs::symlink(sh, &client)?;
+    let wrapper = terminal_wrapper(&places, Some(&client.display().to_string()), None)?;
+    fake_herdr_program(&places, &bin)?;
+    herdr_session(
+        &home,
+        hocus_agents::herdr::DEFAULT,
+        "site",
+        (ALPHA_SERVER, ALPHA_PANE),
+    )?;
+    let config = Config {
+        home: Some(home.clone()),
+        agent_places: Some(herdr_places(&home, &bin)),
+        ..config_with_apps(&places)
+    };
+    let mut hp = alone_with(config.clone())?;
+    hp.restore_session();
+    let mut started = std::process::Command::new("sh")
+        .arg(&wrapper)
+        .current_dir(&folder)
+        .env("WAYLAND_DISPLAY", hp.socket())
+        .spawn()?;
+    window_of(&mut hp, "foot")?;
+    let file = places.root.join("state/hocuspanda/session");
+    let wanted = "[window.herdr]\nsession = \"default\"";
+    // Its client takes a moment to be in its shell's foreground.
+    let mut saved = String::new();
+    for _ in 0..50 {
+        hp.end_session();
+        saved = std::fs::read_to_string(&file).unwrap_or_default();
+        if saved.contains(wanted) {
+            break;
+        }
+        wait(&mut hp, Duration::from_millis(100))?;
+    }
+    assert!(saved.contains(wanted), "{saved}");
+    drop(hp);
+    let _ = started.wait();
+
+    // Log in: the terminal runs `herdr` again, in its folder.
+    agent_terminal(&places, &bin, &home)?;
+    let mut hp = alone_with(config)?;
+    hp.restore_session();
+    let bar = common::client(hp.socket(), Some(common::Shows::ClearBar))?;
+    std::mem::forget(bar);
+    let back = hp.dispatch_until(WAIT, |hp| !hp.session_restoring())?;
+    anyhow::ensure!(back, "not back: {:?}", hp.all_windows());
+    let attached = hp.dispatch_until(WAIT, |_| places.root.join("marks/herdr").exists())?;
+    anyhow::ensure!(
+        attached,
+        "herdr never started: {:?}",
+        marks_of(&places, "foot")
+    );
+    assert_eq!(
+        std::fs::read_to_string(places.root.join("marks/herdr"))?,
+        "\n"
+    );
+    assert_eq!(
+        marks_of(&places, "foot").last().map(|(_, dir)| dir),
+        Some(&folder)
+    );
+    Ok(())
+}
+
+/// A shell that went into another folder to run a program there (a
+/// subshell: the shell itself stays where it was) is saved at log out in
+/// that program's folder, and its terminal comes back there (#967).
+#[test]
+fn a_terminal_comes_back_in_the_folder_of_the_program_it_ran() -> anyhow::Result<()> {
+    let places = places()?;
+    let folder = places.folder.canonicalize()?;
+    let inside = folder.join("src");
+    std::fs::create_dir_all(&inside)?;
+    let wrapper = terminal_wrapper(
+        &places,
+        Some(&format!("(cd {} && exec sleep 601)", inside.display())),
+        None,
+    )?;
+    let mut hp = alone_with(config_with_apps(&places))?;
+    hp.restore_session();
+    let mut started = std::process::Command::new("sh")
+        .arg(&wrapper)
+        .current_dir(&folder)
+        .env("WAYLAND_DISPLAY", hp.socket())
+        .spawn()?;
+    window_of(&mut hp, "foot")?;
+    let file = places.root.join("state/hocuspanda/session");
+    let wanted = format!(
+        "[window.terminal]\nfolder = {:?}",
+        inside.display().to_string()
+    );
+    // Its program takes a moment to be in its shell's foreground.
+    let mut saved = String::new();
+    for _ in 0..50 {
+        hp.end_session();
+        saved = std::fs::read_to_string(&file).unwrap_or_default();
+        if saved.contains(&wanted) {
+            break;
+        }
+        wait(&mut hp, Duration::from_millis(100))?;
+    }
+    assert!(saved.contains(&wanted), "{saved}");
+    drop(hp);
+    let _ = started.wait();
+
+    let mut hp = alone_with(config_with_apps(&places))?;
+    hp.restore_session();
+    let bar = common::client(hp.socket(), Some(common::Shows::ClearBar))?;
+    std::mem::forget(bar);
+    let back = hp.dispatch_until(WAIT, |hp| !hp.session_restoring())?;
+    anyhow::ensure!(back, "not back: {:?}", hp.all_windows());
+    let marks = terminal_marks(&places);
+    assert_eq!(
+        marks.last(),
+        Some(&(
+            format!("--working-directory={}", inside.display()),
+            inside.clone()
+        )),
+        "{marks:?}"
     );
     Ok(())
 }

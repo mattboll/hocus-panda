@@ -239,6 +239,8 @@ impl State {
             return;
         };
         let serial = SERIAL_COUNTER.next_serial();
+        self.pointer.last_input = Some((serial, crate::state::UserInput::Key));
+        self.pointer.last_input_at = Some(self.clock.now().into());
         let kept =
             keyboard.input::<Kept, _>(self, code, state, serial, time, |this, mods, keysym| {
                 this.filter_key(code, state, mods, &keysym)
@@ -970,6 +972,12 @@ impl State {
             return;
         }
         let serial = SERIAL_COUNTER.next_serial();
+        let input = match state {
+            ButtonState::Pressed => crate::state::UserInput::Press,
+            ButtonState::Released => crate::state::UserInput::Release,
+        };
+        self.pointer.last_input = Some((serial, input));
+        self.pointer.last_input_at = Some(self.clock.now().into());
         let at = pointer.current_location();
         if state == ButtonState::Released && self.pointer.kept_buttons.remove(&button) {
             return;
@@ -1037,7 +1045,17 @@ impl State {
                 self.grip_press(id, button, at, serial);
                 return;
             } else if let Some(id) = self.window_under(at) {
+                let entered = self.seat.get_keyboard().and_then(|k| k.last_enter());
                 self.focus(Some(id));
+                // The press gave its client the keyboard, which entered
+                // after it: a token asked with the press's serial is the
+                // user's still (a link clicked in a window without the
+                // focus, #966).
+                if let Some(enter) = self.seat.get_keyboard().and_then(|k| k.last_enter())
+                    && Some(enter) != entered
+                {
+                    self.pointer.focusing_press = Some((serial, enter));
+                }
                 let modifiers = self.seat.get_keyboard().map(|k| k.modifier_state());
                 if button == BTN_LEFT && modifiers.is_some_and(|m| self.move_modifier(&m)) {
                     self.start_move(id, button, None, serial);

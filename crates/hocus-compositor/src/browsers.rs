@@ -940,24 +940,87 @@ impl Asked {
     }
 }
 
+/// Where a browser window's tabs come from, or why it has none: what the
+/// journal says of it, never an address or a title (§9).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    /// Its browser's file, the window found by its shown tab's title.
+    Title,
+    /// Its browser's file, the window found by elimination ([`matched`]).
+    Elimination,
+    /// Not found in its browser's file: the tabs it came back with, one of
+    /// which it shows (its browser had not written it yet, #976).
+    CameBack,
+    /// A private window, which its browser never writes.
+    Private,
+    /// No profile of its browser.
+    NoProfile,
+    /// Its browser's session file is missing or could not be read.
+    NoFile,
+    /// Not among its browser's file's `open` windows, that file written
+    /// `written` seconds before.
+    NotFound { open: usize, written: Option<u64> },
+}
+
+impl std::fmt::Display for Source {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Title => f.write_str("its browser's file, by its tab's title"),
+            Self::Elimination => f.write_str("its browser's file, by elimination"),
+            Self::CameBack => f.write_str("the tabs it came back with, not in its browser's file"),
+            Self::Private => f.write_str("a private window: none written"),
+            Self::NoProfile => f.write_str("no profile of its browser"),
+            Self::NoFile => f.write_str("its browser's session file missing or unreadable"),
+            Self::NotFound { open, written } => {
+                write!(f, "not among the {open} open windows of its browser's file")?;
+                match written {
+                    Some(s) => write!(f, ", written {s} s before"),
+                    None => Ok(()),
+                }
+            }
+        }
+    }
+}
+
+/// What the reader found of a window: its tabs (none for a private
+/// window, empty when not read), and where from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Read {
+    pub browser: Option<SavedBrowser>,
+    pub from: Source,
+}
+
+/// A browser's file as read: its windows, and how long ago it was written
+/// (seconds).
+struct File {
+    windows: Vec<FileWindow>,
+    written: Option<u64>,
+}
+
 impl Reader {
-    fn windows_of(&mut self, browser: Browser, places: &Places) -> Option<Vec<FileWindow>> {
+    fn windows_of(&mut self, browser: Browser, places: &Places) -> Result<File, Source> {
         let profile = match browser.kind {
             Kind::Firefox => firefox_profile(places),
             Kind::Chromium => Some(chromium_profile(places, browser.folder)),
         }
-        .or_else(|| self.profiles.get(&browser).cloned())?;
+        .or_else(|| self.profiles.get(&browser).cloned())
+        .ok_or(Source::NoProfile)?;
         self.profiles.insert(browser, profile.clone());
-        match browser.kind {
-            Kind::Firefox => firefox_files(&profile).iter().find_map(|f| {
-                let bytes = std::fs::read(f).ok()?;
-                firefox_session(&mozlz4(&bytes)?)
+        let read = match browser.kind {
+            Kind::Firefox => firefox_files(&profile).into_iter().find_map(|f| {
+                let bytes = std::fs::read(&f).ok()?;
+                Some((firefox_session(&mozlz4(&bytes)?)?, f))
             }),
-            Kind::Chromium => {
-                let bytes = std::fs::read(chromium_file(&profile)?).ok()?;
-                snss(&bytes)
-            }
-        }
+            Kind::Chromium => chromium_file(&profile).and_then(|f| {
+                let bytes = std::fs::read(&f).ok()?;
+                Some((snss(&bytes)?, f))
+            }),
+        };
+        let (windows, path) = read.ok_or(Source::NoFile)?;
+        let written = modified(&path)
+            .and_then(|at| std::time::SystemTime::now().duration_since(at).ok())
+            .map(|d| d.as_secs());
+        Ok(File { windows, written })
     }
 
     /// What each of `asked` holds: its tabs, empty when it was not found
@@ -965,24 +1028,28 @@ impl Reader {
     /// are open (#913): a browser writes a window it closed seconds later
     /// (Firefox every 15 s), and its file keeps earlier windows closed.
     /// `others`, its browsers' other windows, are matched too, so that
-    /// those left are told apart by elimination ([`matched`]).
+    /// those left are told apart by elimination ([`matched`]). A window
+    /// not found that shows a tab of one of `came_back` (the windows its
+    /// project came back with, not in the file until its browser writes
+    /// it, #976) keeps those.
     pub fn read(
         &mut self,
         places: &Places,
         asked: &[Asked],
         others: &[Asked],
-    ) -> Vec<Option<SavedBrowser>> {
-        let mut out: Vec<Option<SavedBrowser>> = asked
+        came_back: &[SavedBrowser],
+    ) -> Vec<Read> {
+        let mut out: Vec<Read> = asked
             .iter()
-            .map(|a| {
-                Some(SavedBrowser {
+            .map(|a| Read {
+                browser: Some(SavedBrowser {
                     kind: a.browser.kind,
                     ..SavedBrowser::default()
-                })
+                }),
+                from: Source::NoFile,
             })
             .collect();
         let mut browsers: Vec<Browser> = asked.iter().map(|a| a.browser).collect();
-        browsers.dedup();
         browsers.sort_by_key(|b| (b.kind == Kind::Chromium, b.folder));
         browsers.dedup();
         for browser in browsers {
@@ -995,7 +1062,10 @@ impl Reader {
                     if seen.is_none()
                         && let Some(slot) = out.get_mut(i)
                     {
-                        *slot = None;
+                        *slot = Read {
+                            browser: None,
+                            from: Source::Private,
+                        };
                     }
                     Some((i, seen?))
                 })
@@ -1003,9 +1073,16 @@ impl Reader {
             if theirs.is_empty() {
                 continue;
             }
-            let Some(file) = self.windows_of(browser, places) else {
-                tracing::debug!(kind = ?browser.kind, "no browser session read");
-                continue;
+            let file = match self.windows_of(browser, places) {
+                Ok(file) => file,
+                Err(why) => {
+                    for (i, _) in &theirs {
+                        if let Some(slot) = out.get_mut(*i) {
+                            slot.from = why;
+                        }
+                    }
+                    continue;
+                }
             };
             // Its other windows after them, matched but not answered.
             let theirs_too = others.iter().filter(|a| a.browser == browser);
@@ -1014,18 +1091,82 @@ impl Reader {
                 .map(|(_, s)| s.clone())
                 .chain(theirs_too.filter_map(Asked::seen))
                 .collect();
-            let found = matched(&seen, &file);
-            let mut tabs = 0;
-            for ((i, _), m) in theirs.iter().zip(found) {
-                if let (Some(slot), Some(w)) = (out.get_mut(*i), m.and_then(|m| file.get(m))) {
-                    tabs += w.tabs.len();
-                    *slot = Some(w.saved(browser.kind));
+            let found = matched(&seen, &file.windows);
+            let open = file.windows.iter().filter(|w| !w.closed).count();
+            for ((i, s), m) in theirs.iter().zip(found) {
+                let Some(slot) = out.get_mut(*i) else {
+                    continue;
+                };
+                match m.and_then(|m| file.windows.get(m)) {
+                    Some(w) => {
+                        *slot = Read {
+                            browser: Some(w.saved(browser.kind)),
+                            from: if w.shown_title().trim() == s.title {
+                                Source::Title
+                            } else {
+                                Source::Elimination
+                            },
+                        };
+                    }
+                    None => {
+                        slot.from = Source::NotFound {
+                            open,
+                            written: file.written,
+                        };
+                    }
                 }
             }
-            // How many, never what.
-            tracing::debug!(kind = ?browser.kind, windows = theirs.len(), tabs, "browsers' tabs read");
         }
+        keep_came_back(asked, &mut out, came_back);
         out
+    }
+}
+
+/// Each window of `asked` not read that shows a tab of one of `came_back`,
+/// none of the windows read showing one, takes it, that tab the one shown.
+fn keep_came_back(asked: &[Asked], out: &mut [Read], came_back: &[SavedBrowser]) {
+    let shows = |b: &SavedBrowser, title: &str| {
+        b.tabs
+            .iter()
+            .position(|t| !title.is_empty() && t.title.trim() == title)
+    };
+    let titles: Vec<Option<String>> = asked.iter().map(|a| a.seen().map(|s| s.title)).collect();
+    let mut taken: Vec<bool> = came_back
+        .iter()
+        .map(|b| {
+            !b.read()
+                || out.iter().zip(&titles).any(|(r, t)| {
+                    r.browser.as_ref().is_some_and(SavedBrowser::read)
+                        && t.as_deref().is_some_and(|t| shows(b, t).is_some())
+                })
+        })
+        .collect();
+    for ((slot, a), title) in out.iter_mut().zip(asked).zip(&titles) {
+        let (Some(title), Some(mine)) = (title, slot.browser.as_ref()) else {
+            continue;
+        };
+        if mine.read() {
+            continue;
+        }
+        let pick = came_back.iter().enumerate().find_map(|(k, b)| {
+            let free = !taken.get(k).copied().unwrap_or(true);
+            let at = shows(b, title).filter(|_| free && b.kind == a.browser.kind)?;
+            Some((k, at))
+        });
+        if let Some((k, at)) = pick
+            && let Some(b) = came_back.get(k)
+        {
+            if let Some(t) = taken.get_mut(k) {
+                *t = true;
+            }
+            *slot = Read {
+                browser: Some(SavedBrowser {
+                    selected: at + 1,
+                    ..b.clone()
+                }),
+                from: Source::CameBack,
+            };
+        }
     }
 }
 
@@ -1381,6 +1522,80 @@ pub(crate) mod tests {
                 .flat_map(|w| &w.tabs)
                 .all(|t| t.title.is_empty())
         );
+    }
+
+    /// #976: a project's window its browser has not written yet (it came
+    /// back seconds before) keeps the tabs it came back with, the one it
+    /// shows selected; never a set a window read from the file shows, nor
+    /// one it shows no tab of, nor for a private window.
+    #[test]
+    fn a_window_not_written_yet_keeps_the_tabs_it_came_back_with() {
+        let firefox = of_app("firefox").expect("a browser");
+        let set = |titles: &[&str]| SavedBrowser {
+            kind: Kind::Firefox,
+            selected: 1,
+            tabs: titles
+                .iter()
+                .map(|t| Tab {
+                    url: format!("https://{t}/"),
+                    title: (*t).to_owned(),
+                    pinned: false,
+                })
+                .collect(),
+        };
+        let asked = |title: &str| Asked {
+            browser: firefox,
+            title: format!("{title} — Mozilla Firefox"),
+            size: (800, 600),
+            order: 0,
+        };
+        let unread = || Read {
+            browser: Some(SavedBrowser::default()),
+            from: Source::NotFound {
+                open: 1,
+                written: Some(14),
+            },
+        };
+        let came_back = [set(&["Mail", "Inbox"]), set(&["Merge requests", "Board"])];
+        let asked = [
+            asked("Board"),
+            asked("Elsewhere"),
+            asked("Inbox"),
+            Asked {
+                title: "Secret — Mozilla Firefox Private Browsing".into(),
+                ..asked("x")
+            },
+        ];
+        let mut out = vec![
+            unread(),
+            unread(),
+            Read {
+                browser: Some(set(&["Inbox"])),
+                from: Source::Title,
+            },
+            Read {
+                browser: None,
+                from: Source::Private,
+            },
+        ];
+        keep_came_back(&asked, &mut out, &came_back);
+        assert_eq!(
+            out[0],
+            Read {
+                browser: Some(SavedBrowser {
+                    selected: 2,
+                    ..came_back[1].clone()
+                }),
+                from: Source::CameBack,
+            }
+        );
+        assert_eq!(out[1], unread(), "it shows none of their tabs");
+        assert_eq!(out[2].from, Source::Title);
+        assert_eq!(out[3].browser, None);
+        // The set the window read from the file shows is never another's.
+        let mut out = vec![unread(), out[2].clone()];
+        keep_came_back(&[asked[2].clone(), asked[2].clone()], &mut out, &came_back);
+        assert_eq!(out[0], unread());
     }
 
     /// #915: a window a browser reopened by itself is a closed project's

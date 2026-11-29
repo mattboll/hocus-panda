@@ -24,7 +24,9 @@
 //!   terminal in its folder, #952), and put back: its screen (a screen not there: where it
 //!   waited for it, that screen here, else the same share of the screen
 //!   it opened on, the same-numbered desktop; waiting for its screen as
-//!   one unplugged, §12), its desktop, place and state.
+//!   one unplugged, §12), its desktop, place and state. A terminal that
+//!   ran herdr or an agent as the session ended starts running it again,
+//!   as a project's (projects.md §8.1, #967).
 //!   After [`PATIENCE`], the places not taken are dropped.
 //! - An application that could not start (no entry, its program would not
 //!   run, it ended in error before a window) is skipped; once every
@@ -146,13 +148,15 @@ pub struct SavedWindow {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub browser: Option<crate::browsers::SavedBrowser>,
     /// The conversation of the agent that ran in this terminal (§8.1),
-    /// which it resumes: on a project's desktop only. Its terminal is the
-    /// agent's then, not saved as a plain terminal.
+    /// which it resumes: saved as the session ends or a project closes
+    /// (#967). Its terminal is the agent's then, not saved as a plain
+    /// terminal.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent: Option<crate::resume::SavedAgent>,
-    /// The herdr session this terminal showed (#887), on a project's
-    /// desktop only: it attaches to it again, or, the session gone, its
-    /// agents' conversations resume each in a terminal of its own.
+    /// The herdr session this terminal showed (#887), saved as the
+    /// session ends or a project closes (#967): it attaches to it again,
+    /// or, the session gone, its agents' conversations resume each in a
+    /// terminal of its own.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub herdr: Option<crate::resume::SavedHerdr>,
     /// Its client's process, for its thread to read a terminal's folder;
@@ -619,17 +623,24 @@ impl Back {
 
 /// What the saving thread does, in the order asked.
 enum Job {
-    /// The windows, the projects open, the projects' folders by their
-    /// screens and desktops (from 1), and where the browsers' tabs of the
-    /// windows on a project's desktop are read (log out only).
-    Write(
-        Vec<SavedWindow>,
-        Vec<SessionProject>,
-        Vec<(String, usize, PathBuf)>,
-        Option<crate::browsers::Places>,
-    ),
+    /// The session to write.
+    Write(Box<Write>),
     /// Answers once everything asked before is done.
     Flush(mpsc::Sender<()>),
+}
+
+/// A save of the session, for its thread.
+struct Write {
+    windows: Vec<SavedWindow>,
+    projects: Vec<SessionProject>,
+    /// The projects' folders by their screens and desktops (from 1).
+    folders: Vec<(String, usize, PathBuf)>,
+    /// Where the browsers' tabs are read (log out only).
+    browsers: Option<crate::browsers::Places>,
+    /// The session ends (log out): the conversations of herdr's agents by
+    /// their session's name, for a terminal its foreground shows running
+    /// herdr (#967); each terminal's reading said in the journal.
+    ends: Option<Vec<(String, crate::resume::SavedAgent)>>,
 }
 
 /// What the restoring threads say of start `.0` (its place in the
@@ -1538,8 +1549,8 @@ impl State {
         let Some(saver) = &self.session_restore.saver else {
             return;
         };
-        // At the session's end, the agents on a project's desktop with
-        // their conversations (§8, §9).
+        // At the session's end, the terminals running herdr or an agent
+        // with their session or conversation (projects.md §8.1, #967).
         let snapshot = (self.session_snapshot(again), self.session_projects());
         if !again && self.session_restore.last.as_ref() == Some(&snapshot) {
             return;
@@ -1568,13 +1579,15 @@ impl State {
             .collect();
         // The browsers' tabs at the session's end only (§8).
         let browsers = again.then(|| self.browser_places()).flatten();
+        let ends = again.then(|| self.herdr_agents());
         if saver
-            .send(Job::Write(
-                snapshot.0.clone(),
-                snapshot.1.clone(),
+            .send(Job::Write(Box::new(Write {
+                windows: snapshot.0.clone(),
+                projects: snapshot.1.clone(),
                 folders,
                 browsers,
-            ))
+                ends,
+            })))
             .is_err()
         {
             tracing::warn!("the session's thread is gone: not saved");
@@ -1657,13 +1670,11 @@ impl State {
         } else {
             (Vec::new(), Vec::new())
         };
+        // A terminal running herdr or an agent, on any desktop, comes back
+        // running it, as a project's does (#967).
         for id in self.windows.keys() {
             if let Some(saved) = self.session_window(*id) {
-                if self.project_of(*id).is_some() {
-                    out.extend(with_agents(*id, saved, &conversations, &herdr));
-                } else {
-                    out.push(saved);
-                }
+                out.extend(with_agents(*id, saved, &conversations, &herdr));
             }
         }
         match &self.session_restore.phase {
@@ -2035,21 +2046,99 @@ impl Entries {
     }
 }
 
-/// The folder of terminal window `window` of `entry` (§8.2), its process
+/// What terminal window `window` of `entry` (§8.2) is, its process
 /// serving `windows` windows, in the project of folder `within` if it is
-/// in one: read from `/proc`, off the loop.
+/// in one, or why it was not read: read from `/proc`, off the loop. None
+/// for a window that is not a terminal's.
 pub(crate) fn terminal_of(
     window: &SavedWindow,
     entry: &Entry,
     windows: usize,
     within: Option<&Path>,
-) -> Option<crate::terminals::Found> {
+) -> Option<Result<crate::terminals::Found, crate::terminals::Unread>> {
     if !crate::terminals::is_terminal_entry(entry)
         && !crate::terminals::is_terminal_app(&window.app_id)
     {
         return None;
     }
-    crate::terminals::read(window.pid?, windows, within)
+    Some(
+        window
+            .pid
+            .ok_or(crate::terminals::Unread::NoProcess)
+            .and_then(|pid| crate::terminals::read(pid, windows, within)),
+    )
+}
+
+/// Terminal window `saved`, `found` running herdr's client in its
+/// foreground as it was read: saved with the session that client shows
+/// and its agents' conversations (`agents`, by their session's name), to
+/// attach to it again (#967). What herdr's follower last listed may not
+/// know of a client attached since; a terminal saved as an agent's keeps
+/// its agent.
+pub(crate) fn herdr_read(
+    saved: &mut SavedWindow,
+    found: &crate::terminals::Found,
+    agents: &[(String, crate::resume::SavedAgent)],
+) {
+    let Some(session) = &found.herdr else {
+        return;
+    };
+    if saved.agent.is_some() || saved.herdr.as_ref().is_some_and(|h| h.session == *session) {
+        return;
+    }
+    saved.herdr = Some(crate::resume::SavedHerdr {
+        session: session.clone(),
+        agents: agents
+            .iter()
+            .filter(|(s, _)| s == session)
+            .map(|(_, a)| a.clone())
+            .collect(),
+    });
+}
+
+/// What the session's end read of terminal window `window` (`read`), in
+/// the journal: what it runs, or why it was not read (#967).
+fn say_terminal_read(
+    window: &SavedWindow,
+    read: Option<&Result<crate::terminals::Found, crate::terminals::Unread>>,
+) {
+    let app = window.app_id.as_str();
+    let herdr = window.herdr.as_ref().map(|h| h.session.as_str());
+    let agents = window.herdr.as_ref().map_or(0, |h| h.agents.len());
+    if let Some(agent) = &window.agent {
+        tracing::info!(
+            app,
+            tool = agent.tool,
+            agent = agent.session,
+            folder = %agent.folder.display(),
+            "a terminal read as the session ends: an agent's"
+        );
+        return;
+    }
+    match read {
+        Some(Ok(found)) => tracing::info!(
+            app,
+            // Its program's name alone: its arguments may be the user's
+            // words.
+            program = found
+                .program
+                .as_deref()
+                .and_then(|p| p.split(' ').next())
+                .unwrap_or("its shell"),
+            folder = %found.folder.display(),
+            herdr,
+            agents,
+            "a terminal read as the session ends"
+        ),
+        Some(Err(why)) => tracing::info!(
+            app,
+            herdr,
+            agents,
+            why = why.says(),
+            "a terminal read as the session ends: not read"
+        ),
+        None => {}
+    }
 }
 
 fn save_jobs(dir: &Path, applications: &[PathBuf], jobs: &mpsc::Receiver<Job>) {
@@ -2057,14 +2146,18 @@ fn save_jobs(dir: &Path, applications: &[PathBuf], jobs: &mpsc::Receiver<Job>) {
     let mut reader = crate::browsers::Reader::default();
     let mut written: Option<String> = None;
     while let Ok(job) = jobs.recv() {
-        let (mut windows, projects, folders, browsers) = match job {
+        let Write {
+            mut windows,
+            projects,
+            folders,
+            browsers,
+            ends,
+        } = match job {
             Job::Flush(done) => {
                 let _ = done.send(());
                 continue;
             }
-            Job::Write(windows, projects, folders, browsers) => {
-                (windows, projects, folders, browsers)
-            }
+            Job::Write(write) => *write,
         };
         // The session ends: the tabs of every browser window (§8.3), those
         // still coming back keeping theirs. A browser that reopens its
@@ -2089,10 +2182,17 @@ fn save_jobs(dir: &Path, applications: &[PathBuf], jobs: &mpsc::Receiver<Job>) {
                 })
                 .collect();
             let only: Vec<crate::browsers::Asked> = asked.iter().map(|(_, a)| a.clone()).collect();
-            let read = reader.read(places, &only, &[]);
+            let read = reader.read(places, &only, &[], &[]);
             for ((i, _), found) in asked.iter().zip(read) {
                 if let Some(w) = windows.get_mut(*i) {
-                    w.browser = found;
+                    // How many tabs, never which (#976).
+                    tracing::info!(
+                        app = w.app_id,
+                        tabs = found.browser.as_ref().map_or(0, |b| b.tabs.len()),
+                        from = %found.from,
+                        "a browser window's tabs as the session ends"
+                    );
+                    w.browser = found.browser;
                 }
             }
         }
@@ -2120,7 +2220,9 @@ fn save_jobs(dir: &Path, applications: &[PathBuf], jobs: &mpsc::Receiver<Job>) {
                 entries.by_id(&window.entry)
             };
             // Every terminal comes back in its folder (§13, C); an agent's
-            // in its agent's.
+            // in its agent's; at the session's end, one running herdr
+            // attached to its session.
+            let mut read = None;
             if window.terminal.is_none()
                 && window.agent.is_none()
                 && let Some(entry) = &entry
@@ -2135,10 +2237,18 @@ fn save_jobs(dir: &Path, applications: &[PathBuf], jobs: &mpsc::Receiver<Job>) {
                         *screen == window.screen && *desktop == window.desktop
                     })
                     .map(|(.., f)| f.as_path());
-                window.terminal =
-                    terminal_of(&window, entry, shared, within).map(|found| SavedTerminal {
-                        folder: found.folder,
+                read = terminal_of(&window, entry, shared, within);
+                if let Some(Ok(found)) = &read {
+                    window.terminal = Some(SavedTerminal {
+                        folder: found.folder.clone(),
                     });
+                    if let Some(agents) = &ends {
+                        herdr_read(&mut window, found, agents);
+                    }
+                }
+            }
+            if ends.is_some() {
+                say_terminal_read(&window, read.as_ref());
             }
             saved.windows.push(window);
         }

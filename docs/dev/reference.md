@@ -41,6 +41,14 @@ where it does; on a virtual terminal, each into a journal stream of its
 own: the desktop's under `hocuspanda`, an application under its id or
 program (docs/architecture.md, "Where logs go").
 
+A window asked to come forward is one line, `activation asked`: its
+application, process and window, its token (valid, stale, not from
+input, unknown), what allowed it (`token`, `dialog`, `tray click`,
+`nothing`) and what was done (came forward, its desktop shown; pulsed…);
+`journalctl --user -t hocuspanda -g 'activation asked'` collects the
+cases of a link that opened out of sight (#966). Its test file is
+`activation`.
+
 ## The compositor's configuration
 
 Its configuration is `$XDG_CONFIG_HOME/hocuspanda/config.toml` (or
@@ -192,7 +200,9 @@ Project desktops (docs/design/projects.md) are kept in
 `$XDG_STATE_HOME/hocuspanda/projects` by the compositor as soon as one is
 made: next to a live session, give the nested compositor a fresh
 `XDG_STATE_HOME` (or `HOME`). Tests make them on the Settings' line
-(`project-make SCREEN DESKTOP NAME FOLDER`).
+(`project-make SCREEN DESKTOP NAME FOLDER`). A closing logs each browser
+window's tabs (`a browser window's tabs as its project closes`: how many,
+from where, or why none; the session's end likewise).
 
 ## Screen captures
 

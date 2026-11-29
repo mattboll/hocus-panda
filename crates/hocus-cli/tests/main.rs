@@ -14,6 +14,7 @@
 
 mod day;
 mod perf;
+mod xdg_open;
 
 /// A test file that is not a module here is not built, and its tests would
 /// be missed in silence (the crate's `autotests = false`).

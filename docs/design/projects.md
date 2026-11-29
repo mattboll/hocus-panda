@@ -308,8 +308,9 @@ All of this is read by a worker thread, never on the loop: the loop
 hands it the windows' snapshot (ids, app ids, titles, client pids) and
 gets owned results back through a channel. Nothing is read at rest:
 only when a project closes, when the session saves (its 3 s after a
-change, windows.md §14; for windows on a project's desktop only, and
-the tabs and agents only at log out), and when a card opens.
+change, windows.md §14; the tabs, agents and herdr sessions only at
+log out, for the windows of every desktop since #967), and when a card
+opens.
 
 ### 8.1 Agents (lot D)
 
@@ -357,8 +358,10 @@ the tabs and agents only at log out), and when a card opens.
 - **A terminal** is a window whose desktop entry has `Terminal` in its
   `Categories`, or whose app id is in the table below.
 - **Its folder**: the client's process (the Wayland client's credentials;
-  X11's `_NET_WM_PID`), its children that have a controlling terminal
-  (the shells), and their `/proc/PID/cwd`. One shell: its folder. A
+  X11's `_NET_WM_PID`), its children that lead a session of their own on
+  a controlling terminal (the shells; kitty's `kitten` helpers, on its
+  own terminal in the folder it started in, are not, #967), and the
+  `/proc/PID/cwd` of the program in each one's foreground, else its own. One shell: its folder. A
   terminal serving several windows from one process (`footclient`'s
   server, kitty's single instance, `gnome-terminal-server`, wezterm's
   mux) cannot tell which shell is whose: each of its windows gets the
@@ -429,8 +432,16 @@ which it keeps for its crash recovery.
   size. Those left (a Chromium's titles missing, a title changed since
   the last write) by elimination: the browser's windows wherever they
   are, when as many are left as the file's open ones, the order they
-  opened in against the file's. A window not matched comes back without
-  its tabs (a new window), and the notification says so.
+  opened in against the file's. A window its project came back with
+  and not in the file (closed again before its browser wrote it: Firefox
+  writes at most every 15 s, #976) keeps the tabs it came back with, if
+  it shows one of them, that one selected. A window not matched otherwise
+  comes back without its tabs (a new window), and the notification says
+  so. The journal says, for each browser window a closing reads, how
+  many tabs and from where (the file, by title or by elimination; the
+  tabs it came back with), or why none (a private window, no profile, no
+  file, not among the file's open windows: how many it has, written how
+  long before); never an address or a title.
 - **What is not read**: private and incognito windows (neither browser
   writes them), a page's form data, history, cookies. A tab's history is
   not kept, only its address.
@@ -937,7 +948,8 @@ A comes first; B needs A; C and D need B and not each other.
 - **Saved** as `[window.agent]` (`tool`, `session`, `folder`, `transcript`,
   `first-prompt`) with the terminal's entry and place, no
   `[window.terminal]`: as the project closes, and at log out for the
-  windows on a project's desktop.
+  windows on a project's desktop (on every desktop since #967,
+  windows.md §14 "Terminals").
 - **Brought back** (`crates/hocus-compositor/src/resume.rs`): the terminal
   in the folder, its table's command (`terminals::with_command`, §8.2:
   `-- CMD…`, `-e CMD…`, `-x CMD…`, kitty's bare, Ptyxis' one quoted word)
@@ -1020,7 +1032,10 @@ log out. The maintainer's choice replaces §13 E for this case.
   window's `[window.herdr]`: `session`, and `[[window.herdr.agents]]`, the
   conversations of its agents that hooks told (each as `[window.agent]`
   says it), for the fallback. No `[window.agent]` for them: one terminal,
-  not one per agent. Closing the project closes the terminal, which only
+  not one per agent. A terminal whose shell runs herdr's client in its
+  foreground as it is read then is saved with the session that client
+  shows, whether or not herdr's follower listed it (#967, windows.md §14
+  "Terminals"). Closing the project closes the terminal, which only
   detaches herdr's client: the agents go on in herdr's server.
 - **Brought back** (as the project reopens, at log in): the terminal at
   the window's place, in its folder, running `$SHELL -c 'herdr session

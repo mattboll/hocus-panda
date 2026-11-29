@@ -61,7 +61,7 @@ mod running;
 use std::{
     collections::{BTreeMap, HashMap},
     io::{BufRead, BufReader, Write},
-    os::unix::net::UnixListener,
+    os::unix::net::{UnixListener, UnixStream},
     path::PathBuf,
     sync::Arc,
     time::Duration,
@@ -131,6 +131,9 @@ pub enum Heard {
     /// What is asked of the shell's program (`hocus msg shell restart`),
     /// answered the same way.
     Program(hocus_agents::ProgramAsk, std::sync::mpsc::Sender<String>),
+    /// The `xdg-open` relay's line (#966): a token for the program it
+    /// starts, from the user's process `pid`, answered the same way.
+    RelayToken(Option<u32>, std::sync::mpsc::Sender<String>),
     /// A Settings' line (`msg screens`, 6.9).
     Screens(crate::displays::FromSettings),
     /// A connection that follows the mice and touchpads (`hocus msg
@@ -576,6 +579,10 @@ fn listen(
                 }
                 break;
             }
+            if line == hocus_agents::ACTIVATION_TOKEN {
+                relay_token(&stream, sender);
+                break;
+            }
             if Question::of(&line) == Some(Question::InputDevices { follow: true }) {
                 // The loop keeps it, and writes without waiting.
                 if let Ok(kept) = stream.try_clone()
@@ -670,6 +677,37 @@ fn listen(
     }
 }
 
+/// The `xdg-open` relay's line (#966): answered to the session's user's
+/// own processes only (the socket is in their runtime directory; this
+/// says so of each connection), by the loop, which makes the token.
+fn relay_token(stream: &UnixStream, sender: &channel::Sender<Heard>) {
+    let _ = stream.set_write_timeout(Some(READ));
+    let peer = match rustix::net::sockopt::socket_peercred(stream) {
+        Ok(peer) => peer,
+        Err(err) => {
+            tracing::debug!(%err, "the xdg-open relay's credentials could not be read");
+            return;
+        }
+    };
+    if peer.uid != rustix::process::getuid() {
+        tracing::info!(
+            uid = peer.uid.as_raw(),
+            "an activation token refused to another user"
+        );
+        let refusal = format!("{}not the session's user\n", hocus_agents::REFUSED);
+        let _ = (&*stream).write_all(refusal.as_bytes());
+        return;
+    }
+    let pid = u32::try_from(peer.pid.as_raw_nonzero().get()).ok();
+    let (reply, answer) = std::sync::mpsc::channel();
+    if sender.send(Heard::RelayToken(pid, reply)).is_err() {
+        return;
+    }
+    if let Ok(text) = answer.recv_timeout(ANSWER) {
+        let _ = (&*stream).write_all(text.as_bytes());
+    }
+}
+
 /// What a control line asks.
 enum Asked {
     Question(Question),
@@ -681,6 +719,10 @@ impl Compositor {
         match heard {
             Heard::Program(ask, reply) => {
                 let _ = reply.send(self.program_asked(ask));
+                return;
+            }
+            Heard::RelayToken(pid, reply) => {
+                let _ = reply.send(self.relay_token(pid));
                 return;
             }
             Heard::Report(report, ancestry, program, title) => {
@@ -972,43 +1014,72 @@ impl Compositor {
             .list
             .iter()
             .filter_map(|agent| {
+                let (saved, session) = self.agent_conversation(agent, followed)?;
                 let own = Self::agent_own_window(agent, &windows);
-                let session = self
-                    .agents
-                    .herdr
-                    .iter()
-                    .filter(|_| followed)
-                    .find(|(_, h)| {
-                        h.agents
-                            .iter()
-                            .any(|(pane, _)| pane.pids.iter().any(|p| agent.pids.contains(p)))
-                    })
-                    .map(|(name, _)| name.clone());
                 let window = own.or_else(|| {
                     session
                         .as_deref()
                         .and_then(|name| self.herdr_window(name, &windows).0)
                 })?;
-                let (source, key) = agent
-                    .keys
-                    .iter()
-                    .find(|(s, _)| matches!(s, Source::ClaudeCode | Source::Codex))?;
-                let c = &agent.conversation;
                 Some(Conversation {
                     window,
-                    agent: crate::resume::SavedAgent {
-                        tool: source.name().to_owned(),
-                        session: key.clone(),
-                        folder: c.cwd.clone()?.into(),
-                        transcript: c.transcript.clone().unwrap_or_default().into(),
-                        first_prompt: c.prompt.clone().unwrap_or_default(),
-                        program: agent.program.clone(),
-                    },
+                    agent: saved,
                     state: agent.state.name().to_owned(),
                     herdr: session.filter(|_| own.is_none()),
                 })
             })
             .collect()
+    }
+
+    /// The conversations of the agents in herdr's panes, by their
+    /// session's name, whatever window shows it (#967: a terminal read
+    /// as the session ends shows a session herdr's follower may not know
+    /// it does).
+    pub(crate) fn herdr_agents(&self) -> Vec<(String, crate::resume::SavedAgent)> {
+        let followed = self.herdr_followed();
+        self.agents
+            .list
+            .iter()
+            .filter_map(|agent| {
+                let (saved, session) = self.agent_conversation(agent, followed)?;
+                Some((session?, saved))
+            })
+            .collect()
+    }
+
+    /// Agent `agent`'s conversation, of Claude Code or Codex, as a project
+    /// keeps it; the herdr session whose pane it runs in, herdr
+    /// `followed`.
+    fn agent_conversation(
+        &self,
+        agent: &Agent,
+        followed: bool,
+    ) -> Option<(crate::resume::SavedAgent, Option<String>)> {
+        let session = self
+            .agents
+            .herdr
+            .iter()
+            .filter(|_| followed)
+            .find(|(_, h)| {
+                h.agents
+                    .iter()
+                    .any(|(pane, _)| pane.pids.iter().any(|p| agent.pids.contains(p)))
+            })
+            .map(|(name, _)| name.clone());
+        let (source, key) = agent
+            .keys
+            .iter()
+            .find(|(s, _)| matches!(s, Source::ClaudeCode | Source::Codex))?;
+        let c = &agent.conversation;
+        let saved = crate::resume::SavedAgent {
+            tool: source.name().to_owned(),
+            session: key.clone(),
+            folder: c.cwd.clone()?.into(),
+            transcript: c.transcript.clone().unwrap_or_default().into(),
+            first_prompt: c.prompt.clone().unwrap_or_default(),
+            program: agent.program.clone(),
+        };
+        Some((saved, session))
     }
 
     /// The window of each herdr session followed that has one, and its

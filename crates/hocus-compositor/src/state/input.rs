@@ -11,7 +11,7 @@ use smithay::{
     },
     output::Output,
     reexports::wayland_server::protocol::wl_surface::WlSurface,
-    utils::{Logical, Point},
+    utils::{Logical, Point, Serial},
 };
 
 use crate::{cursor::CursorImages, model::WindowId, popups::PopupGrab};
@@ -38,6 +38,27 @@ pub struct Pointer {
     /// What the pointer shows, as the client under it sets it.
     pub cursor: CursorImageStatus,
     pub cursor_images: CursorImages,
+    /// Something the user opened has not shown yet (#966).
+    pub busy: crate::busy::Busy,
+    /// The last press that gave a client the keyboard, and the keyboard's
+    /// entering after it: the press's serial is the user's input to that
+    /// client (its activation tokens, #966).
+    pub focusing_press: Option<(Serial, Serial)>,
+    /// The serial of the user's last press, release or key, and which:
+    /// what an activation token's serial is of, in the session's log
+    /// (#966).
+    pub last_input: Option<(Serial, UserInput)>,
+    /// When it was, in monotonic time: within 2 s, a program started
+    /// through the session's `xdg-open` relay is the user's (#966).
+    pub last_input_at: Option<Duration>,
+}
+
+/// An input of the user's that has a serial.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UserInput {
+    Press,
+    Release,
+    Key,
 }
 
 #[derive(Debug)]
@@ -104,6 +125,10 @@ impl Pointer {
             popup_grab: None,
             cursor: CursorImageStatus::default_named(),
             cursor_images,
+            busy: crate::busy::Busy::Idle,
+            focusing_press: None,
+            last_input: None,
+            last_input_at: None,
         }
     }
 }

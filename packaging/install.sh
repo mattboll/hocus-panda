@@ -51,6 +51,10 @@ chmod 644 "$destdir/usr/share/polkit-1/actions/org.hocuspanda.charge-limit.polic
 # What agents' hooks and scripts run to tell the bar their state.
 install -D -m 755 "$release/hocus" "$destdir$prefix/bin/hocus"
 install -D -m 755 "$here/hocuspanda-session" "$destdir$prefix/bin/hocuspanda-session"
+# The xdg-open relay (#966): `hocus` under that name, which the session
+# puts first on PATH; it runs the real xdg-open further on.
+mkdir -p "$destdir$prefix/libexec/hocuspanda/relay"
+ln -sf ../../../bin/hocus "$destdir$prefix/libexec/hocuspanda/relay/xdg-open"
 # Where display managers (GDM, SDDM, greetd's greeters) look for sessions.
 install -D -m 644 "$here/hocuspanda.desktop" \
     "$destdir$prefix/share/wayland-sessions/hocuspanda.desktop"
