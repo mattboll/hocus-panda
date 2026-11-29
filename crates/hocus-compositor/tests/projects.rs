@@ -499,15 +499,25 @@ fn a_project_open_and_shown_draws_and_reads_nothing_at_rest() -> anyhow::Result<
             hp.project_jobs(),
         ]
     };
+    // Settled: nothing committed for a while, and the shell idle at its
+    // end. A shell starved of the processor between deciding the project's
+    // tiles and drawing them commits nothing meanwhile either (#977).
     let start = std::time::Instant::now();
     loop {
         let before = counts(&hp);
         wait(&mut hp, Duration::from_millis(600))?;
-        if counts(&hp) == before || start.elapsed() > WAIT {
+        common::at_rest(&mut hp)?;
+        let idle = common::shell_idle(&mut hp, Duration::from_millis(30))?;
+        common::at_rest(&mut hp)?;
+        if idle && counts(&hp) == before {
             break;
         }
+        anyhow::ensure!(
+            start.elapsed() < WAIT,
+            "never settled: {:?}, the shell idle: {idle}",
+            counts(&hp)
+        );
     }
-    common::at_rest(&mut hp)?;
     let (before, frames, clock) = (counts(&hp), hp.frames(), hp.clock_commits());
     wait(&mut hp, Duration::from_millis(500))?;
     // Nothing committed, read nor written; no frame but for the clock's.

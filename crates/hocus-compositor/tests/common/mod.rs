@@ -2474,6 +2474,49 @@ pub fn at_rest(hp: &mut Headless) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Whether the shell has nothing under way: each of its threads asleep
+/// (`S`), twice, `look` apart, none having run in between. A shell that
+/// has decided what to draw but not drawn it yet, starved of the
+/// processor on a loaded machine or stopped, commits nothing for as long:
+/// a pause in its commits alone does not tell rest from that (#977). It
+/// does not say whether the compositor sent it something not yet read:
+/// ask it once the compositor is at rest ([`at_rest`]), its messages out.
+pub fn shell_idle(hp: &mut Headless, look: Duration) -> anyhow::Result<bool> {
+    let pid = hp.shell_pid().context("no shell")?;
+    // Each thread's id, whether it sleeps, and how long it has run (ns).
+    let threads = || -> anyhow::Result<Vec<(String, bool, u64)>> {
+        let mut out = Vec::new();
+        for entry in std::fs::read_dir(format!("/proc/{pid}/task"))? {
+            let dir = entry?.path();
+            // A thread that ended meanwhile counts as awake: not idle.
+            let (Ok(stat), Ok(ran)) = (
+                std::fs::read_to_string(dir.join("stat")),
+                std::fs::read_to_string(dir.join("schedstat")),
+            ) else {
+                out.push((dir.display().to_string(), false, 0));
+                continue;
+            };
+            // The state follows the command's name, which may hold spaces
+            // and parentheses: after the last `)`.
+            let asleep = stat
+                .rsplit_once(')')
+                .is_some_and(|(_, rest)| rest.trim_start().starts_with('S'));
+            let ran = ran
+                .split_whitespace()
+                .next()
+                .and_then(|ns| ns.parse().ok())
+                .context("a thread's schedstat")?;
+            out.push((dir.display().to_string(), asleep, ran));
+        }
+        out.sort();
+        Ok(out)
+    };
+    let first = threads()?;
+    wait(hp, look)?;
+    let then = threads()?;
+    Ok(first == then && then.iter().all(|t| t.1))
+}
+
 /// What a program logged to the file at `path`, its whole lines alone
 /// and without its colours' escape sequences. A line is written while the
 /// test reads: its start, read alone, would be a line that never was (a
