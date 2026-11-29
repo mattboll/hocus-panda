@@ -330,8 +330,19 @@ pub fn group_tops(bar: &str) -> (f32, f32) {
     )
 }
 
-/// A connection came or went: every bar's surface to its rows' height.
+/// A connection came or went: every bar's surface to its rows' height,
+/// once iced's thread takes it ([`refit_rows`]). The services' threads say
+/// it: refitted on theirs, it could fall between a surface's rows being
+/// read and its place being kept, or between its place being kept and its
+/// opening being asked, and that size was lost; the surface kept its
+/// former rows until the next change (#980).
 pub fn rows_changed() {
+    popover::send(vec![popover::Effect::ConnectionRows]);
+}
+
+/// Every bar's surface to its rows' height now, on iced's thread: where
+/// the surfaces open, their rows read and their opening asked in one go.
+pub fn refit_rows() {
     let rows = rows_now();
     let effects: Vec<popover::Effect> = places(|places| {
         places

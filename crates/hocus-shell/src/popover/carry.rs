@@ -119,6 +119,7 @@ pub(super) fn carry_out(effect: Effect) -> Vec<crate::Message> {
             vec![crate::layer::close(id)]
         }
         Effect::Rebuild => vec![crate::Message::Keys],
+        Effect::ConnectionRows => vec![crate::Message::ConnectionRows],
         Effect::Wake(namespace) => {
             if tell(ToCompositor::Wake(namespace.to_owned())) {
                 Vec::new()
