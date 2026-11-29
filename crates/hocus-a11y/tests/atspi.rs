@@ -3,8 +3,8 @@
 //! `at-spi2-registryd`), a program showing a window through the bridge,
 //! and AT-SPI's own library (its Python binding) walking it and pressing a
 //! button. Never the session's buses: everything has a runtime directory,
-//! a home and a bus of its own. Fails without dbus-daemon, the launcher
-//! or the binding (CI has neither, and leaves it out by name).
+//! a home and a bus of its own. Fails without dbus-daemon, gdbus, the
+//! launcher or the binding (CI installs them, .github/workflows/ci.yml).
 
 use std::{
     io::{BufRead, BufReader, Read},
@@ -153,7 +153,11 @@ def states(acc):
     return out
 
 def walk(acc, depth, press):
-    line = '  ' * depth + acc.get_role_name() + ' | ' + (acc.get_name() or '')
+    role = acc.get_role_name()
+    # The same role, named "push button" by older AT-SPI (2.52, CI's).
+    if role == 'push button':
+        role = 'button'
+    line = '  ' * depth + role + ' | ' + (acc.get_name() or '')
     desc = acc.get_description()
     if desc:
         line += ' | desc=' + desc
@@ -276,12 +280,18 @@ fn a_screen_reader_reads_the_tree_and_presses_a_button() {
         child();
         return;
     }
-    if !found("dbus-daemon") || !Path::new(LAUNCHER).exists() || !has_binding() {
-        // Never passed without them: CI's machines have neither, and leave
-        // this test out by name (`.config/nextest.toml`).
+    let gdbus = Command::new("gdbus")
+        .arg("help")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success());
+    if !found("dbus-daemon") || !gdbus || !Path::new(LAUNCHER).exists() || !has_binding() {
+        // Never passed without them: CI installs them.
         panic!(
-            "this test needs dbus-daemon, {LAUNCHER} (at-spi2-core) and AT-SPI's Python \
-             binding (python3-gi, gir1.2-atspi-2.0), which this machine lacks: install them"
+            "this test needs dbus-daemon, gdbus (libglib2.0-bin), {LAUNCHER} (at-spi2-core) \
+             and AT-SPI's Python binding (python3-gi, gir1.2-atspi-2.0), which this machine \
+             lacks: install them"
         );
     }
     // Short: a socket's path has a limit.
@@ -324,8 +334,13 @@ fn a_screen_reader_reads_the_tree_and_presses_a_button() {
         .expect("the bus's address");
     assert!(bus.contains(&socket.display().to_string()), "{bus}");
 
-    // The accessibility bus, turned on as a screen reader turns it on.
+    // The accessibility bus, turned on as a screen reader turns it on. On
+    // dbus-daemon: where dbus-broker is installed the launcher prefers it,
+    // and dbus-broker-launch starts the registry only through systemd,
+    // which this private bus has not, so the registry never came and the
+    // program never heard anyone listen (#971).
     let launcher = private(LAUNCHER, &dir, &bus)
+        .env("ATSPI_DBUS_IMPLEMENTATION", "dbus-daemon")
         .arg("--launch-immediately")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
