@@ -458,6 +458,8 @@ enum Message {
     /// The levels changed, for a shell alone (with the compositor, it
     /// wakes their surface instead).
     Levels,
+    /// The connections' rows came or went (`network::draw::rows_changed`).
+    ConnectionRows,
     /// The keyboard's layouts, as the compositor says them as the shell
     /// connects: the row comes (or goes), the surfaces to their sizes.
     Layouts(Vec<layouts::Layout>),
@@ -599,6 +601,10 @@ impl Shell {
                 Task::none()
             }
             Message::Levels => Task::none(),
+            Message::ConnectionRows => {
+                network::draw::refit_rows();
+                Task::none()
+            }
             Message::Fit(id) => {
                 // Last of its opening: what is placed from its bottom now
                 // opens in front of its own surfaces (#973).

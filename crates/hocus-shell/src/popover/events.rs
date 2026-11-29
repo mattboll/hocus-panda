@@ -116,6 +116,9 @@ pub enum Effect {
     /// Every surface's view built again (a view of stock widgets reads
     /// what it shows as it is built, not as it draws).
     Rebuild,
+    /// The connections' rows came or went: their surfaces refitted on
+    /// iced's thread, where they open (`network::draw::rows_changed`).
+    ConnectionRows,
     /// Surface `id` takes the pointer (`takes`), or lets it through.
     Input {
         id: window::Id,
