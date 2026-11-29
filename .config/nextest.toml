@@ -46,8 +46,6 @@ retries = 1
 # test fails without the programs it needs, so these are left out there,
 # by name, and run where the programs are (the default profile).
 # Installing them on CI takes them out of this list.
-# And those that fail by chance on CI's runners, until their issue's fix:
-# `projects::a_project_open_and_shown_draws_and_reads_nothing_at_rest` (#977).
 default-filter = """
 not (
     (package(hocus-a11y) & test(=atspi::a_screen_reader_reads_the_tree_and_presses_a_button))
@@ -58,7 +56,6 @@ not (
         | test(=memory::x11_windows_gone_leave_no_surface_behind)
         | test(=unplug_clients::kitty_keeps_running_on_an_unplugged_screen)
         | test(=unplug_clients::foot_keeps_running_on_an_unplugged_screen)
-        | test(=projects::a_project_open_and_shown_draws_and_reads_nothing_at_rest)
     ))
 )
 """
