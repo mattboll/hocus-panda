@@ -127,6 +127,19 @@ fn ui<T>(with: impl FnOnce(&mut Ui) -> T) -> T {
     with(ui.get_or_insert_with(Ui::default))
 }
 
+/// BlueZ's snapshot now and the popover's state, what its last attempt
+/// says taken in first: wherever the snapshot is read to size or show the
+/// popover, the height on BlueZ's thread too, so that a change it tells
+/// is sized then and finds the view up to date; no message comes to take
+/// it in later (#981).
+fn read<T>(with: impl FnOnce(&mut Ui, &Bluetooth) -> T) -> T {
+    let bt = bluetooth::snapshot();
+    ui(|ui| {
+        ui.react(&bt);
+        with(ui, &bt)
+    })
+}
+
 impl Ui {
     /// Whether the nearby rows hold their order.
     fn holding(&self, bt: &Bluetooth) -> bool {
@@ -172,8 +185,7 @@ impl Ui {
     }
 
     /// What the last attempt says, once: wherever the snapshot is read
-    /// (the height, the view, a message), never only on a message, which
-    /// may not come.
+    /// ([`read`], a message), never only on a message, which may not come.
     fn react(&mut self, bt: &Bluetooth) {
         let Some(attempt) = &bt.attempt else {
             return;
@@ -222,15 +234,11 @@ pub fn closing() {
 }
 
 /// The popover's height for what it shows now, which the controller asks
-/// before its view is built, and as BlueZ's thread tells a change: what
-/// the last attempt says is taken in here, so that the size it changes is
-/// asked then (#981).
+/// before its view is built, and as BlueZ's thread tells a change.
 pub fn height() -> u32 {
-    let bt = bluetooth::snapshot();
-    ui(|ui| {
-        ui.react(&bt);
-        ui.relist(&bt);
-        Layout::of(&bt, ui, &ui.nearby(&bt)).height()
+    read(|ui, bt| {
+        ui.relist(bt);
+        Layout::of(bt, ui, &ui.nearby(bt)).height()
     })
 }
 
@@ -397,14 +405,7 @@ static LATER: Later = Later::new();
 
 /// The popover on its surface.
 pub fn view<'a>(panel: &Panel) -> Element<'a, crate::Message> {
-    let bt = bluetooth::snapshot();
-    // What the attempt says, taken in as the snapshot is read: a view
-    // built after BlueZ told the change finds the surface up to date, and
-    // no message comes to take it in later (#981).
-    let content = ui(|ui| {
-        ui.react(&bt);
-        content(panel, &bt, ui, Instant::now())
-    });
+    let content = read(|ui, bt| content(panel, bt, ui, Instant::now()));
     let motion = panel.motion;
     Around::new(panel.id, content, move |m| handle(m, motion), Msg::Stale)
         .press(Msg::Pressed)
