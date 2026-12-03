@@ -382,6 +382,11 @@ impl State {
         self.space.outputs().any(|o| o == output)
     }
 
+    /// The desktop's screen named `name`, if one is.
+    pub(crate) fn plugged_named(&self, name: &str) -> Option<Output> {
+        self.space.outputs().find(|o| o.name() == name).cloned()
+    }
+
     /// `output` joined the desktop: the windows that left it go back where
     /// they were, in their state there, unless the user sent them to
     /// another screen or desktop since; those shown before and after fly
