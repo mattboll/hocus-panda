@@ -3156,6 +3156,32 @@ impl Headless {
             .plug(name, None, None, state)
     }
 
+    /// A `wl_output` named `name` for no screen, as one that failed to
+    /// light left until #988 (its global made before it was lit): clients
+    /// that find a screen by its name may find that one.
+    pub fn leave_stray_output(&mut self, name: &str) {
+        let output = Output::new(
+            name.to_owned(),
+            smithay::output::PhysicalProperties {
+                size: (0, 0).into(),
+                subpixel: smithay::output::Subpixel::Unknown,
+                make: "Hocuspanda".into(),
+                model: "Headless".into(),
+            },
+        );
+        output.change_current_state(
+            Some(smithay::output::Mode {
+                size: (1920, 1080).into(),
+                refresh: 60_000,
+            }),
+            None,
+            None,
+            None,
+        );
+        // The global keeps the output: nothing removes it.
+        output.create_global::<State>(&self.app.state.display_handle);
+    }
+
     /// A screen of `spec`, who `identity` says (its EDID's make, model and
     /// serial; none: known by its connector), plugged on connector `name`:
     /// one unplugged before, in its place, or a new one, right of the

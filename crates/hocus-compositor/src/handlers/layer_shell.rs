@@ -58,9 +58,24 @@ impl WlrLayerShellHandler for State {
         namespace: String,
     ) {
         let output = match output.as_ref() {
-            // A screen unplugged as the client asked: its global is still
-            // there a moment, disabled, but the surface would show nowhere.
-            Some(asked) => Output::from_resource(asked).filter(|o| self.is_plugged(o)),
+            Some(asked) => match Output::from_resource(asked) {
+                Some(output) if self.is_plugged(&output) => Some(output),
+                // An output on no screen: a screen unplugged as the client
+                // asked, its global still there a moment, disabled. The
+                // client found it by its name, which may be a screen's
+                // plugged back meanwhile: that screen is the one meant
+                // (#988: the shell's toolkit gave it the old output, and
+                // the bar, closed, was gone from every screen). Else one
+                // of the bar's own surfaces goes where one asked for on no
+                // screen would; any other would show nowhere.
+                Some(gone) => self.plugged_named(&gone.name()).or_else(|| {
+                    BAR_PARTS
+                        .contains(&namespace.as_str())
+                        .then(|| self.screen_for(&namespace))
+                        .flatten()
+                }),
+                None => None,
+            },
             None => {
                 tracing::debug!(namespace, "a layer surface asked for on no screen");
                 self.screen_for(&namespace)
