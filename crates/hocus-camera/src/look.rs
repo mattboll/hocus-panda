@@ -202,6 +202,11 @@ pub struct Cpu {
 }
 
 impl Cpu {
+    /// No last frame to denoise the next one with.
+    pub fn forget(&mut self) {
+        self.last.clear();
+    }
+
     /// RGBA `frame` (`W` × `H`) made into `out`, B, G, R, x.
     pub fn make(&mut self, frame: &[u8], making: &Making<'_>, out: &mut [u8]) {
         let (Some(frame), Some(out)) = (frame.get(..BYTES), out.get_mut(..BYTES)) else {

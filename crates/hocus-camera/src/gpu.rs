@@ -360,6 +360,11 @@ impl Gpu {
         );
     }
 
+    /// No last frame to denoise the next one with.
+    pub fn forget(&mut self) {
+        self.first = true;
+    }
+
     /// RGBA `frame` (`W` × `H`) made into `out`, B, G, R, x: whether it
     /// was (else the GPU failed: the caller makes it on the CPU).
     pub fn make(&mut self, frame: &[u8], making: &Making<'_>, out: &mut [u8]) -> bool {
