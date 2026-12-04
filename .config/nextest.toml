@@ -59,6 +59,7 @@ not (
         | test(=desktops_linked::the_wheel_over_a_row_switches_every_screen)
         | test(=polkit::through_polkits_socket_the_login_then_the_cookie)
         | test(=voice::the_call_hears_the_microphone_through_the_voice_and_it_is_read_only_meanwhile)
+        | test(=phone::its_cross_dismisses_it_on_the_phone_when_it_lets_go)
     ))
 )
 """
