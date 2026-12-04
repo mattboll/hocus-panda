@@ -177,7 +177,7 @@ fn watch(file: &Path, mut send: impl FnMut(Config) -> bool) {
             continue;
         }
         last = Some(text.clone());
-        match toml::from_str::<Config>(&text) {
+        match Config::from_text(&text) {
             Ok(config) => {
                 if !send(config) {
                     return;

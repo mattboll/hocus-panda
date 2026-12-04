@@ -1060,7 +1060,8 @@ impl App {
             .color(fade(TEXT.get(), ink));
         // A key new with its page (6.4's side): "Nouveau" beside its name.
         let chip = self
-            .bar_chip(setting)
+            .theme_chip(setting)
+            .or_else(|| self.bar_chip(setting))
             .or_else(|| self.captures_new(setting).then(|| self.new_chip()))
             .or_else(|| self.mouse_chip(setting))
             .or_else(|| self.soon_chip(setting));
@@ -1117,6 +1118,9 @@ impl App {
             words = words.push(t(warning, 12.5, PEACH.get()));
         }
         if let Some(extra) = self.bar_row_extra(setting, ink) {
+            words = words.push(extra);
+        }
+        if let Some(extra) = self.theme_row_extra(setting) {
             words = words.push(extra);
         }
         if let Some(extra) = self.desktops_row_extra(setting) {
@@ -1829,6 +1833,21 @@ pub(super) fn shown(app: &App) -> serde_json::Value {
                 }
                 if let Some(line) = app.desktops_line(s.id) {
                     row["line"] = serde_json::Value::String(line);
+                }
+                // The theme laid over one's own look (#998).
+                if let Some((chip, _)) = app.theme_chip_said(s) {
+                    row["chip"] = serde_json::Value::String(chip);
+                }
+                if s.id == crate::appearance::THEME_ID
+                    && let Some(line) = app.theme_line()
+                {
+                    let items: Vec<&str> = line.items.iter().map(|(n, _)| n.as_str()).collect();
+                    row["line"] = serde_json::Value::String(format!(
+                        "{} {}. {}",
+                        line.lead,
+                        items.join(", "),
+                        line.restore
+                    ));
                 }
                 row
             })

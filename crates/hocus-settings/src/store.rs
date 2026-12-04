@@ -7,6 +7,7 @@
 
 use std::collections::BTreeMap;
 
+use hocus_config::theme::{self as layer, Layer};
 use toml_edit::{DocumentMut, Item, Table, TableLike};
 
 use crate::model::{Codec, Place, Setting, Source, Value, all_settings};
@@ -128,6 +129,54 @@ pub struct Snapshot {
     /// The day's sources, as the shell reads them (`[day]`, #926); none
     /// when they do not read.
     pub day: Box<hocus_day::Config>,
+    /// The theme laid over one's own look, and what is adjusted under it
+    /// (#998); the readings above are read through it.
+    pub layered: Layered,
+}
+
+/// A themed theme laid over one's own look (#998), as the file says it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Layered {
+    /// Givre or Matrix, when one is chosen.
+    pub layer: Option<Layer>,
+    /// The keys its section adjusts, in the file's order.
+    pub adjusted: Vec<Vec<String>>,
+    /// Every key its section writes, adjusting or not ("Rétablir Matrix"
+    /// takes them all out).
+    pub lines: Vec<Vec<String>>,
+}
+
+impl Layered {
+    pub fn of(doc: &DocumentMut) -> Self {
+        let layer = Layer::of(doc);
+        Self {
+            layer,
+            adjusted: layer
+                .map(|l| {
+                    layer::adjusted(doc, l)
+                        .into_iter()
+                        .map(|(k, _)| k)
+                        .collect()
+                })
+                .unwrap_or_default(),
+            lines: layer
+                .map(|l| layer::lines(doc, l).into_iter().map(|(k, _)| k).collect())
+                .unwrap_or_default(),
+        }
+    }
+
+    /// The theme laid at `key`, and whether it is adjusted there: what
+    /// its row's chip says ("pour Matrix", "ajusté pour Matrix").
+    pub fn at<S: AsRef<str>>(&self, key: &[S]) -> Option<(Layer, bool)> {
+        let layer = self.layer?;
+        layer::lays(layer, key)?;
+        let adjusted = self.adjusted.iter().any(|k| {
+            k.iter()
+                .map(String::as_str)
+                .eq(key.iter().map(AsRef::as_ref))
+        });
+        Some((layer, adjusted))
+    }
 }
 
 /// A set of screens the file arranges: its name ([`set_name`]), its
@@ -209,91 +258,11 @@ pub fn slots() -> Vec<Slot> {
 /// What `text` says of every setting.
 pub fn read(text: &str) -> Snapshot {
     match hocus_config::parse(text) {
-        Ok(doc) => Snapshot {
-            state: FileState::Reads,
-            readings: slots()
-                .into_iter()
-                .filter_map(|slot| Some((slot, reading_or_old(&doc, slot.place()?))))
-                .collect(),
-            reduced_motion: doc
-                .get("appearance")
-                .and_then(|a| a.get("reduced-motion"))
-                .and_then(Item::as_bool)
-                .unwrap_or(false),
-            theme: theme_of(&doc),
-            language: match doc
-                .get("locale")
-                .and_then(|l| l.get("language"))
-                .and_then(Item::as_str)
-            {
-                Some("fr") => Some(crate::lang::Lang::French),
-                Some("en") => Some(crate::lang::Lang::English),
-                _ => None,
-            },
-            text_scale: doc
-                .get("appearance")
-                .and_then(|a| a.get("text-scale"))
-                .and_then(|v| v.as_float().or_else(|| v.as_integer().map(|n| n as f64)))
-                .filter(|s| (0.8..=1.5).contains(s))
-                .map_or(100, |s| (s * 100.0).round() as u32),
-            screens_placed: doc
-                .get("outputs")
-                .and_then(Item::as_table_like)
-                .map(|outputs| {
-                    outputs
-                        .iter()
-                        .filter(|(_, o)| o.get("position").is_some())
-                        .map(|(name, _)| name.to_owned())
-                        .collect()
-                })
-                .unwrap_or_default(),
-            primary_output: doc
-                .get("panel")
-                .and_then(|p| p.get("output"))
-                .and_then(Item::as_str)
-                .map(ToOwned::to_owned),
-            screen_sets: sets_of(&doc),
-            wallpaper: Box::new(crate::wallpaper::File::of(&doc)),
-            bar: Box::new(crate::bar::File::of(&doc)),
-            rules: Box::new(crate::desktops::Rules(crate::desktops::rules_of(&doc))),
-            acting: Box::new(crate::acting::File::of(&doc)),
-            switches_off: hocus_config::triggers::RETIRED
-                .iter()
-                .map(|r| r.switch)
-                .filter(|[table, key]| {
-                    doc.get(table)
-                        .and_then(|t| t.get(key))
-                        .and_then(Item::as_bool)
-                        == Some(false)
-                })
-                .fold(Vec::new(), |mut all, s| {
-                    if !all.contains(&s) {
-                        all.push(s);
-                    }
-                    all
-                }),
-            notifications: doc
-                .get("notifications")
-                .and_then(|n| n.get("apps"))
-                .and_then(Item::as_table_like)
-                .map(|apps| {
-                    apps.iter()
-                        .filter_map(|(id, level)| Some((id.to_owned(), level.as_str()?.to_owned())))
-                        .collect()
-                })
-                .unwrap_or_default(),
-            seen_on_focus: doc
-                .get("notifications")
-                .and_then(|n| n.get("seen-on-focus"))
-                .and_then(Item::as_table_like)
-                .map(|apps| {
-                    apps.iter()
-                        .filter_map(|(id, on)| Some((id.to_owned(), on.as_bool()?)))
-                        .collect()
-                })
-                .unwrap_or_default(),
-            day: Box::new(hocus_day::config::from_toml(text).unwrap_or_default()),
-        },
+        Ok(own) => {
+            // Read through the theme laid over one's own look (#998).
+            let doc = layer::resolve(&own);
+            snapshot_of(text, &own, &doc)
+        }
         Err(err) => Snapshot {
             state: FileState::Broken {
                 line: hocus_config::error_line(text, &err),
@@ -315,8 +284,134 @@ pub fn read(text: &str) -> Snapshot {
             notifications: BTreeMap::new(),
             seen_on_focus: BTreeMap::new(),
             day: Box::default(),
+            layered: Layered::default(),
         },
     }
+}
+
+/// What `doc` (`own` resolved through its theme) says of every setting.
+fn snapshot_of(text: &str, own: &DocumentMut, doc: &DocumentMut) -> Snapshot {
+    Snapshot {
+        state: FileState::Reads,
+        readings: slots()
+            .into_iter()
+            .filter_map(|slot| Some((slot, reading_or_old(doc, slot.place()?))))
+            .collect(),
+        reduced_motion: doc
+            .get("appearance")
+            .and_then(|a| a.get("reduced-motion"))
+            .and_then(Item::as_bool)
+            .unwrap_or(false),
+        theme: theme_of(doc),
+        language: match doc
+            .get("locale")
+            .and_then(|l| l.get("language"))
+            .and_then(Item::as_str)
+        {
+            Some("fr") => Some(crate::lang::Lang::French),
+            Some("en") => Some(crate::lang::Lang::English),
+            _ => None,
+        },
+        text_scale: doc
+            .get("appearance")
+            .and_then(|a| a.get("text-scale"))
+            .and_then(|v| v.as_float().or_else(|| v.as_integer().map(|n| n as f64)))
+            .filter(|s| (0.8..=1.5).contains(s))
+            .map_or(100, |s| (s * 100.0).round() as u32),
+        screens_placed: doc
+            .get("outputs")
+            .and_then(Item::as_table_like)
+            .map(|outputs| {
+                outputs
+                    .iter()
+                    .filter(|(_, o)| o.get("position").is_some())
+                    .map(|(name, _)| name.to_owned())
+                    .collect()
+            })
+            .unwrap_or_default(),
+        primary_output: doc
+            .get("panel")
+            .and_then(|p| p.get("output"))
+            .and_then(Item::as_str)
+            .map(ToOwned::to_owned),
+        screen_sets: sets_of(doc),
+        wallpaper: Box::new(crate::wallpaper::File {
+            kept: kept_pictures(own),
+            ..crate::wallpaper::File::of(doc)
+        }),
+        bar: Box::new(crate::bar::File::of(doc)),
+        rules: Box::new(crate::desktops::Rules(crate::desktops::rules_of(doc))),
+        acting: Box::new(crate::acting::File::of(doc)),
+        switches_off: hocus_config::triggers::RETIRED
+            .iter()
+            .map(|r| r.switch)
+            .filter(|[table, key]| {
+                doc.get(table)
+                    .and_then(|t| t.get(key))
+                    .and_then(Item::as_bool)
+                    == Some(false)
+            })
+            .fold(Vec::new(), |mut all, s| {
+                if !all.contains(&s) {
+                    all.push(s);
+                }
+                all
+            }),
+        notifications: doc
+            .get("notifications")
+            .and_then(|n| n.get("apps"))
+            .and_then(Item::as_table_like)
+            .map(|apps| {
+                apps.iter()
+                    .filter_map(|(id, level)| Some((id.to_owned(), level.as_str()?.to_owned())))
+                    .collect()
+            })
+            .unwrap_or_default(),
+        seen_on_focus: doc
+            .get("notifications")
+            .and_then(|n| n.get("seen-on-focus"))
+            .and_then(Item::as_table_like)
+            .map(|apps| {
+                apps.iter()
+                    .filter_map(|(id, on)| Some((id.to_owned(), on.as_bool()?)))
+                    .collect()
+            })
+            .unwrap_or_default(),
+        day: Box::new(hocus_day::config::from_toml(text).unwrap_or_default()),
+        layered: Layered::of(own),
+    }
+}
+
+/// The pictures one's own keys and the themes' sections name (#998):
+/// in use for the gallery, whichever theme is chosen.
+fn kept_pictures(own: &DocumentMut) -> Vec<String> {
+    let picture = |key: &[String]| {
+        matches!(key, [w, p] if w == "wallpaper" && p == "picture")
+            || matches!(key, [o, _, w] if o == "outputs" && w == "wallpaper")
+    };
+    let mut kept: Vec<String> = Vec::new();
+    let mut add = |value: Option<&toml_edit::Value>| {
+        if let Some(word) = value.and_then(toml_edit::Value::as_str) {
+            kept.push(word.to_owned());
+        }
+    };
+    add(own
+        .get("wallpaper")
+        .and_then(|w| w.get("picture"))
+        .and_then(Item::as_value));
+    if let Some(outputs) = own.get("outputs").and_then(Item::as_table_like) {
+        for (_, output) in outputs.iter() {
+            add(output.get("wallpaper").and_then(Item::as_value));
+        }
+    }
+    for layer in Layer::ALL {
+        for (key, value) in layer::lines(own, layer) {
+            if picture(&key) {
+                add(Some(&value));
+            }
+        }
+    }
+    kept
 }
 
 /// The theme `doc` chooses.
@@ -440,6 +535,16 @@ impl Raw {
     /// What the file says at `slot` now, as a change would write it back.
     pub fn now(doc: &DocumentMut, slot: Slot) -> Option<Self> {
         let place = slot.place()?;
+        // Under Givre or Matrix, a key it lays is its section's (#998).
+        if let Some(layer) = layer::layered(doc, place.key) {
+            return Some(match layer::adjustment(doc, layer, place.key) {
+                None => Self::Remove,
+                Some(value) => match place.codec.read(&value) {
+                    Some(value) => Self::Set(value),
+                    None => Self::Toml(value.to_string().trim().to_owned()),
+                },
+            });
+        }
         let (name, tables) = place.key.split_last()?;
         let mut table: &dyn TableLike = doc.as_table();
         for part in tables {
@@ -462,6 +567,23 @@ impl Raw {
 /// tables it needs made (`[power.battery]`, not `[power]` as well).
 pub fn write(doc: &mut DocumentMut, slot: Slot, raw: &Raw) -> Result<(), String> {
     let place = slot.place().ok_or("an unknown setting")?;
+    // Under Givre or Matrix, a key it lays goes into its section (#998).
+    if let Some(layer) = layer::layered(doc, place.key) {
+        let value = match raw {
+            Raw::Set(value) => Some(
+                place
+                    .codec
+                    .write(value)
+                    .ok_or_else(|| format!("{value:?} cannot go in {}", place.shown()))?,
+            ),
+            Raw::Toml(text) => Some(
+                text.parse::<toml_edit::Value>()
+                    .map_err(|err| format!("{text}: {err}"))?,
+            ),
+            Raw::Remove => None,
+        };
+        return layer::adjust(doc, layer, place.key, value);
+    }
     let (name, tables) = place.key.split_last().ok_or("an empty key")?;
     let new = match raw {
         // One option among the line's others (6.8).
@@ -570,9 +692,18 @@ pub fn written(text: &str, slot: Slot, raw: &Raw) -> Result<String, String> {
 pub fn check(text: &str, slot: Slot, raw: &Raw) -> Result<(), String> {
     let read = read(text);
     let said = read.reading(slot);
+    // Under Givre or Matrix, a key it lays taken out reads its value.
+    let laid = || {
+        let place = slot.place()?;
+        let layer = read.layered.layer?;
+        place.codec.read(&layer::lays(layer, place.key)?)
+    };
     let fine = match raw {
         Raw::Set(value) => *said == Reading::Value(value.clone()),
-        Raw::Remove => *said == Reading::Absent,
+        Raw::Remove => match laid() {
+            Some(value) => *said == Reading::Value(value),
+            None => *said == Reading::Absent,
+        },
         Raw::Toml(_) => read.state == FileState::Reads,
     };
     if fine {
@@ -600,7 +731,12 @@ pub fn keys_now(doc: &DocumentMut, keys: &[Vec<String>]) -> Vec<KeyEdit> {
     keys.iter()
         .map(|key| KeyEdit {
             key: key.clone(),
-            value: value_at(doc.as_table(), key).map(|v| canonical(&v)),
+            value: match layer::layered(doc, key) {
+                // Under Givre or Matrix, its section's (#998).
+                Some(layer) => layer::adjustment(doc, layer, key),
+                None => value_at(doc.as_table(), key),
+            }
+            .map(|v| canonical(&v)),
         })
         .collect()
 }
@@ -908,6 +1044,27 @@ fn canonical(value: &toml_edit::Value) -> String {
 /// came).
 pub fn write_keys(doc: &mut DocumentMut, edits: &[KeyEdit]) -> Result<(), String> {
     for edit in edits {
+        // Under Givre or Matrix, a key it lays goes into its section; a
+        // key of a theme's section (`["themes", "matrix", …]`, undoing
+        // "Rétablir Matrix") is written there as such (#998).
+        let laid = match edit.key.as_slice() {
+            [themes, word, rest @ ..] if themes == layer::SECTION && !rest.is_empty() => {
+                Layer::of_word(word).map(|l| (l, rest.to_vec()))
+            }
+            key => layer::layered(doc, key).map(|l| (l, key.to_vec())),
+        };
+        if let Some((layer, key)) = laid {
+            let value = edit
+                .value
+                .as_ref()
+                .map(|text| {
+                    text.parse::<toml_edit::Value>()
+                        .map_err(|err| format!("{text}: {err}"))
+                })
+                .transpose()?;
+            layer::adjust(doc, layer, &key, value)?;
+            continue;
+        }
         if let Some((set, rest)) = in_set(&edit.key) {
             write_set_key(doc, set, rest, edit.value.as_deref())?;
             continue;
@@ -1012,11 +1169,18 @@ fn array_of_tables(value: &toml_edit::Value) -> Option<toml_edit::ArrayOfTables>
 pub fn check_keys(text: &str, edits: &[KeyEdit]) -> Result<(), String> {
     let doc = hocus_config::parse(text).map_err(|err| err.to_string())?;
     for edit in edits {
-        let now = value_at(doc.as_table(), &edit.key).map(|v| canonical(&v));
+        let laid = layer::layered(&doc, &edit.key);
+        let now = match laid {
+            // Read through the theme, which a value taken out reads.
+            Some(_) => layer::read(&doc, &edit.key),
+            None => value_at(doc.as_table(), &edit.key),
+        }
+        .map(|v| canonical(&v));
         let asked = edit
             .value
             .as_ref()
             .and_then(|t| t.parse::<toml_edit::Value>().ok())
+            .or_else(|| laid.and_then(|l| layer::lays(l, &edit.key)))
             .map(|v| canonical(&v));
         if now != asked {
             return Err(format!("{} would read {now:?}", edit.key.join(".")));
@@ -1043,6 +1207,53 @@ mod tests {
 
     fn slot(id: &str, source: Source) -> Slot {
         Slot::of(setting(id).expect("a setting"), source)
+    }
+
+    #[test]
+    fn under_matrix_a_row_it_lays_reads_its_value_and_writes_its_section() -> Result<(), String> {
+        let text =
+            "[appearance]\ntheme = \"matrix\"\naccent = \"teal\"\n\n[effects]\nflames = true\n";
+        let snap = read(text);
+        let accent = slot("appearance.accent", Source::Ac);
+        let flames = slot("effects.flames", Source::Ac);
+        assert_eq!(
+            *snap.reading(accent),
+            Reading::Value(Value::Word("phosphor"))
+        );
+        assert_eq!(*snap.reading(flames), Reading::Value(Value::Bool(false)));
+        // Flames on under Matrix: its section, one's own untouched.
+        let on = written(text, flames, &Raw::Set(Value::Bool(true)))?;
+        assert!(
+            on.ends_with("[themes.matrix]\neffects.flames = true\n"),
+            "{on}"
+        );
+        assert!(on.contains("[effects]\nflames = true\n"), "{on}");
+        let doc = hocus_config::parse(&on).map_err(|e| e.to_string())?;
+        assert_eq!(Raw::now(&doc, flames), Some(Raw::Set(Value::Bool(true))));
+        // Undone: the section goes.
+        assert_eq!(written(&on, flames, &Raw::Remove)?, text);
+        // The theme's own value again: the line goes too.
+        assert_eq!(written(&on, flames, &Raw::Set(Value::Bool(false)))?, text);
+        // A page's keys: a screen's picture under Matrix.
+        let key = vec![
+            "outputs".to_owned(),
+            "DP-2".to_owned(),
+            "wallpaper".to_owned(),
+        ];
+        let mut doc = hocus_config::parse(text).map_err(|e| e.to_string())?;
+        let before = keys_now(&doc, std::slice::from_ref(&key));
+        let edit = KeyEdit {
+            key: key.clone(),
+            value: Some("\"night\"".to_owned()),
+        };
+        write_keys(&mut doc, std::slice::from_ref(&edit))?;
+        let out = doc.to_string();
+        check_keys(&out, &[edit])?;
+        assert!(out.contains("outputs.DP-2.wallpaper = \"night\""), "{out}");
+        write_keys(&mut doc, &before)?;
+        check_keys(&doc.to_string(), &before)?;
+        assert_eq!(doc.to_string(), text);
+        Ok(())
     }
 
     #[test]

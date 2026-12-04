@@ -162,6 +162,13 @@ impl Default for Keyboard {
 }
 
 impl Config {
+    /// `text`'s configuration, read through the theme laid over one's own
+    /// look (#998, `hocus_config::theme`): under Givre or Matrix, the keys
+    /// it lays hold its values or its adjustments.
+    pub fn from_text(text: &str) -> Result<Self, toml::de::Error> {
+        toml::from_str(&hocus_config::theme::resolve_text(text))
+    }
+
     /// The file's configuration; the defaults when there is none, or when
     /// it does not read (said in the log, with where).
     pub fn load(path: &Path) -> Self {
@@ -173,7 +180,7 @@ impl Config {
                 return Self::default();
             }
         };
-        match toml::from_str(&text) {
+        match Self::from_text(&text) {
             Ok(config) => config,
             Err(err) => {
                 tracing::warn!(file = %path.display(), "configuration refused, defaults kept: {err}");
@@ -194,7 +201,7 @@ impl Config {
                 return None;
             }
         };
-        match toml::from_str(&text) {
+        match Self::from_text(&text) {
             Ok(config) => Some(config),
             Err(err) => {
                 tracing::warn!(file = %path.display(), "configuration refused, the last one kept: {err}");

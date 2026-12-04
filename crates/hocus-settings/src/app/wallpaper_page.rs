@@ -808,6 +808,8 @@ impl App {
         let this = Picture::File(path.display().to_string());
         let mut used = vec![file.picture(), file.lock_picture()];
         used.extend(file.outputs.iter().filter_map(|(_, p)| Picture::of(p).ok()));
+        // One's own and the themes' (#998), under a theme laid over them.
+        used.extend(file.kept.iter().filter_map(|p| Picture::of(p).ok()));
         // Day and night's (#894), every screen's and each screen's own.
         for changing in std::iter::once(&file.changing).chain(file.own.iter().map(|(_, c)| c)) {
             used.push(changing.day());
@@ -1074,14 +1076,23 @@ impl App {
             }
             let caption = t(caption, 11.5, if chosen { MINT.get() } else { DIM.get() })
                 .font(if chosen { BOLD } else { MANROPE });
-            screens = screens.push(
-                container(
-                    column![press, caption]
-                        .spacing(4)
-                        .align_x(Alignment::Center),
-                )
-                .id(format!("wallpaper-screen:{}", screen.name)),
-            );
+            // Under Givre or Matrix, the screen's picture is the theme's
+            // (#998): "pour Matrix", "ajusté pour Matrix".
+            let key: Vec<String> = if file.per_screen && !screen.name.is_empty() {
+                vec!["outputs".into(), screen.name.clone(), "wallpaper".into()]
+            } else {
+                vec!["wallpaper".into(), "picture".into()]
+            };
+            let mut under = column![press, caption]
+                .spacing(4)
+                .align_x(Alignment::Center);
+            if screen.plugged
+                && let Some(chip) = self.layer_chip(&key)
+            {
+                under = under.push(chip);
+            }
+            screens =
+                screens.push(container(under).id(format!("wallpaper-screen:{}", screen.name)));
         }
         let area = container(screens)
             .width(Length::Fill)

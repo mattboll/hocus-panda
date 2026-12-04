@@ -70,171 +70,79 @@ fn word(text: hocus_words::Text, word: &'static str) -> Choice {
 pub const THEME_ID: &str = "appearance.theme";
 pub const ACCENT_ID: &str = "appearance.accent";
 
-/// The keys a theme's choice may change besides the theme (#431, #740):
-/// the accent, the windows' motion and the wallpaper.
-pub const ACCENT_KEY: [&str; 2] = ["appearance", "accent"];
-pub const ANIMATION_KEY: [&str; 2] = ["windows", "animation"];
-pub const PICTURE_KEY: [&str; 2] = ["wallpaper", "picture"];
-
-/// A key a theme changes, and its word there (`None`: its line taken
-/// out).
-pub type KeyWord = ([&'static str; 2], Option<String>);
-
-/// What the file says now at the keys a theme may change: each word, or
-/// `None` where the file says nothing.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Said {
-    pub accent: Option<String>,
-    pub animation: Option<String>,
-    pub picture: Option<String>,
+/// A themed theme's name, as its segment says it ("Matrix").
+pub fn layer_name(layer: hocus_config::theme::Layer, lang: Lang) -> &'static str {
+    match layer {
+        hocus_config::theme::Layer::Frost => words::FROST.get(lang),
+        hocus_config::theme::Layer::Matrix => words::MATRIX.get(lang),
+    }
 }
 
-impl Said {
-    fn get(&self, key: [&str; 2]) -> &Option<String> {
-        match key {
-            ACCENT_KEY => &self.accent,
-            ANIMATION_KEY => &self.animation,
-            _ => &self.picture,
-        }
-    }
-
-    fn get_mut(&mut self, key: [&str; 2]) -> &mut Option<String> {
-        match key {
-            ACCENT_KEY => &mut self.accent,
-            ANIMATION_KEY => &mut self.animation,
-            _ => &mut self.picture,
-        }
-    }
-
-    const KEYS: [[&str; 2]; 3] = [ACCENT_KEY, ANIMATION_KEY, PICTURE_KEY];
+/// The Theme row's line while the theme laid has adjustments (#998):
+/// "Ajusté pour Matrix : le fond de l’écran externe, Fermer en flammes.
+/// Rétablir Matrix".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThemeLine {
+    /// "Ajusté pour Matrix :".
+    pub lead: String,
+    /// Each adjustment's name, and the row it links to.
+    pub items: Vec<(String, &'static str)>,
+    /// "Rétablir Matrix".
+    pub restore: String,
 }
 
-/// What a themed theme changed when it was chosen, to give back when it
-/// is left: kept in `$XDG_STATE_HOME/hocuspanda/theme-before`, one line a
-/// key it changed, `section.key = "word"`, or `section.key =` where the
-/// file said nothing.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Before {
-    /// The keys changed, and what the file said there before.
-    pub keys: Vec<KeyWord>,
-}
-
-impl Before {
-    const FILE: &str = "theme-before";
-
-    pub fn read(state: Option<&std::path::Path>) -> Self {
-        let text = state
-            .and_then(|s| std::fs::read_to_string(s.join(Self::FILE)).ok())
-            .unwrap_or_default();
-        let mut before = Self::default();
-        for line in text.lines() {
-            let Some((key, value)) = line.split_once('=') else {
-                continue;
-            };
-            let Some(key) = Said::KEYS.into_iter().find(|k| k.join(".") == key.trim()) else {
-                continue;
-            };
-            let value = value.trim().trim_matches('"');
-            let value = (!value.is_empty()).then(|| value.to_owned());
-            before.keys.push((key, value));
-        }
-        before
+/// The Theme row's line, from the file as it is (`None` while the theme
+/// laid has no adjustment); `screen` names a screen's wallpaper ("le fond
+/// de l’écran externe") by its connector.
+pub fn theme_line(
+    layered: &crate::store::Layered,
+    lang: Lang,
+    screen: impl Fn(&str) -> String,
+) -> Option<ThemeLine> {
+    let layer = layered.layer?;
+    if layered.adjusted.is_empty() {
+        return None;
     }
-
-    pub fn write(&self, state: Option<&std::path::Path>) {
-        let Some(state) = state else {
-            return;
-        };
-        let text: String = self
-            .keys
-            .iter()
-            .map(|(key, value)| match value {
-                Some(word) => format!("{} = \"{word}\"\n", key.join(".")),
-                None => format!("{} =\n", key.join(".")),
+    let name = layer_name(layer, lang);
+    use hocus_words::settings::app_appearance_page as said;
+    let items = layered
+        .adjusted
+        .iter()
+        .filter_map(|key| {
+            let key: Vec<&str> = key.iter().map(String::as_str).collect();
+            Some(match key.as_slice() {
+                ["appearance", "accent"] => {
+                    (said::THE_ACCENT_COLOUR.get(lang).to_owned(), ACCENT_ID)
+                }
+                ["wallpaper", "picture"] => (
+                    said::THE_WALLPAPER.get(lang).to_owned(),
+                    crate::wallpaper::PER_SCREEN,
+                ),
+                ["outputs", output, "wallpaper"] => (screen(output), crate::wallpaper::PER_SCREEN),
+                key => {
+                    let setting = crate::model::all_settings()
+                        .find(|s| s.places.all().iter().any(|p| p.key == key))?;
+                    (setting.name.get(lang).to_owned(), setting.id)
+                }
             })
-            .collect();
-        if let Err(err) = hocus_config::replace(&state.join(Self::FILE), text.as_bytes(), None) {
-            tracing::warn!(%err, "could not keep what the theme changed");
-        }
-    }
-}
-
-/// What a themed theme sets: its accent, its windows' motion, and the
-/// wallpaper it proposes (written only over a built-in one).
-fn theme_sets(scheme: Scheme) -> Vec<([&'static str; 2], &'static str)> {
-    match scheme {
-        Scheme::Frost => vec![
-            (ACCENT_KEY, "ice"),
-            (ANIMATION_KEY, "frost"),
-            (PICTURE_KEY, "aurora"),
-        ],
-        Scheme::Matrix => vec![
-            (ACCENT_KEY, "phosphor"),
-            (ANIMATION_KEY, "rain"),
-            (PICTURE_KEY, "rain"),
-        ],
-        Scheme::Dark | Scheme::Light => Vec::new(),
-    }
-}
-
-/// Whether `picture` is one the desktop ships (or none): a picture of
-/// one's own is never replaced by a theme's.
-fn built_in(picture: Option<&str>) -> bool {
-    picture.is_none_or(|p| {
-        p == "plain"
-            || hocus_link::backdrop::Backdrop::of(p).is_some()
-            || hocus_link::moving::Moving::of(p).is_some()
+        })
+        .collect();
+    Some(ThemeLine {
+        lead: said::adjusted_for_line(lang, name),
+        items,
+        restore: said::restore_theme(lang, name),
     })
 }
 
-/// What choosing theme `to` over `from` changes besides the theme (the
-/// hook of #431 and #740), `now` what the file says, `before` what the
-/// themed theme left had changed: the keys to write (a word, or `None`
-/// to take the line out), and what to remember for leaving `to`.
-///
-/// Leaving a themed theme gives back each key it changed that still holds
-/// its value (another chosen meanwhile stays). Entering one sets its
-/// accent and its windows' motion, and its wallpaper over a built-in one,
-/// remembering what each replaced. Called whenever the theme changes in
-/// the window.
-pub fn theme_proposes(
-    from: Scheme,
-    to: Scheme,
-    now: &Said,
-    before: &Before,
-) -> (Vec<KeyWord>, Before) {
-    let mut values = now.clone();
-    let mut remember = Before::default();
-    if from == to {
-        return (Vec::new(), before.clone());
-    }
-    if from.themed() {
-        for (key, set) in theme_sets(from) {
-            if values.get(key).as_deref() != Some(set) {
-                continue;
-            }
-            if let Some((_, was)) = before.keys.iter().find(|(k, _)| *k == key) {
-                *values.get_mut(key) = was.clone();
-            }
-        }
-    }
-    for (key, set) in theme_sets(to) {
-        if key == PICTURE_KEY && !built_in(values.picture.as_deref()) {
-            continue;
-        }
-        if values.get(key).as_deref() == Some(set) {
-            continue;
-        }
-        remember.keys.push((key, values.get(key).clone()));
-        *values.get_mut(key) = Some(set.to_owned());
-    }
-    let edits = Said::KEYS
-        .into_iter()
-        .filter(|key| values.get(*key) != now.get(*key))
-        .map(|key| (key, values.get(key).clone()))
-        .collect();
-    (edits, remember)
-}
+/// The words that find the Theme row while it has its line.
+pub const ADJUSTED_WORDS: &[&str] = &[
+    "ajusté",
+    "ajustement",
+    "rétablir",
+    "adjusted",
+    "adjustment",
+    "restore",
+];
 
 /// A themed theme's own accent.
 pub const fn theme_accent(scheme: Scheme) -> Accent {
@@ -625,140 +533,95 @@ pub fn today_as(format: &str, today: jiff::civil::Date, lang: Lang) -> String {
 mod tests {
     use super::*;
 
-    fn said(accent: Option<&str>, animation: Option<&str>, picture: Option<&str>) -> Said {
-        Said {
-            accent: accent.map(str::to_owned),
-            animation: animation.map(str::to_owned),
-            picture: picture.map(str::to_owned),
-        }
+    fn layered(text: &str) -> crate::store::Layered {
+        crate::store::read(text).layered
     }
 
-    fn set(key: [&'static str; 2], word: &str) -> ([&'static str; 2], Option<String>) {
-        (key, Some(word.to_owned()))
+    fn line(text: &str, lang: Lang) -> Option<String> {
+        let screen = |o: &str| format!("le fond de {o}");
+        theme_line(&layered(text), lang, screen).map(|l| {
+            let names: Vec<&str> = l.items.iter().map(|(n, _)| n.as_str()).collect();
+            format!("{} {}. {}", l.lead, names.join(", "), l.restore)
+        })
     }
 
-    #[test]
-    fn choosing_givre_sets_its_accent_motion_and_aurora_and_leaving_gives_them_back() {
-        let none = Before::default();
-        // Entering Givre: the ice blue, its motion and the aurora, what
-        // they replace kept.
-        let now = said(Some("violet"), None, Some("mist"));
-        let (edits, kept) = theme_proposes(Scheme::Dark, Scheme::Frost, &now, &none);
-        assert_eq!(
-            edits,
-            [
-                set(ACCENT_KEY, "ice"),
-                set(ANIMATION_KEY, "frost"),
-                set(PICTURE_KEY, "aurora"),
-            ]
-        );
-        assert_eq!(
-            kept.keys,
-            [
-                (ACCENT_KEY, Some("violet".to_owned())),
-                (ANIMATION_KEY, None),
-                (PICTURE_KEY, Some("mist".to_owned())),
-            ]
-        );
-        // Leaving it as it set them: the violet and the mist again, the
-        // motion's line taken out.
-        let now = said(Some("ice"), Some("frost"), Some("aurora"));
-        let (edits, kept) = theme_proposes(Scheme::Frost, Scheme::Light, &now, &kept);
-        assert_eq!(
-            edits,
-            [
-                set(ACCENT_KEY, "violet"),
-                (ANIMATION_KEY, None),
-                set(PICTURE_KEY, "mist"),
-            ]
-        );
-        assert_eq!(kept, Before::default());
-        // Another accent chosen while in Givre stays.
-        let (_, kept) = theme_proposes(Scheme::Dark, Scheme::Frost, &said(None, None, None), &none);
-        let now = said(Some("rose"), Some("frost"), Some("aurora"));
-        let (edits, _) = theme_proposes(Scheme::Frost, Scheme::Dark, &now, &kept);
-        assert_eq!(edits, [(ANIMATION_KEY, None), (PICTURE_KEY, None)]);
-        // Between the plain themes, nothing more than the theme.
-        let now = said(Some("teal"), Some("rain"), None);
-        let (edits, _) = theme_proposes(Scheme::Dark, Scheme::Light, &now, &none);
-        assert!(edits.is_empty());
-    }
+    const MATRIX: &str = "[appearance]\ntheme = \"matrix\"\n";
 
     #[test]
-    fn choosing_matrix_sets_the_rain_over_a_built_in_wallpaper_only() {
-        let none = Before::default();
-        let now = said(None, None, Some("forest"));
-        let (edits, kept) = theme_proposes(Scheme::Dark, Scheme::Matrix, &now, &none);
+    fn the_theme_row_has_no_line_while_the_theme_is_not_adjusted() {
+        assert_eq!(line(MATRIX, Lang::French), None);
         assert_eq!(
-            edits,
-            [
-                set(ACCENT_KEY, "phosphor"),
-                set(ANIMATION_KEY, "rain"),
-                set(PICTURE_KEY, "rain"),
-            ]
-        );
-        // Back to dark: all three as they were.
-        let now = said(Some("phosphor"), Some("rain"), Some("rain"));
-        let (edits, _) = theme_proposes(Scheme::Matrix, Scheme::Dark, &now, &kept);
-        assert_eq!(
-            edits,
-            [
-                (ACCENT_KEY, None),
-                (ANIMATION_KEY, None),
-                set(PICTURE_KEY, "forest")
-            ]
-        );
-        // A picture of one's own stays, and is not remembered.
-        let now = said(Some("blue"), None, Some("~/Images/lac.jpg"));
-        let (edits, kept) = theme_proposes(Scheme::Light, Scheme::Matrix, &now, &none);
-        assert_eq!(
-            edits,
-            [set(ACCENT_KEY, "phosphor"), set(ANIMATION_KEY, "rain")]
-        );
-        assert!(kept.keys.iter().all(|(k, _)| *k != PICTURE_KEY));
-        // Givre to Matrix: Givre's undone, Matrix's set, what was before
-        // Givre remembered for leaving Matrix.
-        let (_, kept) = theme_proposes(
-            Scheme::Dark,
-            Scheme::Frost,
-            &said(Some("violet"), None, None),
-            &none,
-        );
-        let now = said(Some("ice"), Some("frost"), Some("aurora"));
-        let (edits, kept) = theme_proposes(Scheme::Frost, Scheme::Matrix, &now, &kept);
-        assert_eq!(
-            edits,
-            [
-                set(ACCENT_KEY, "phosphor"),
-                set(ANIMATION_KEY, "rain"),
-                set(PICTURE_KEY, "rain"),
-            ]
-        );
-        assert_eq!(
-            kept.keys,
-            [
-                (ACCENT_KEY, Some("violet".to_owned())),
-                (ANIMATION_KEY, None),
-                (PICTURE_KEY, None),
-            ]
+            line("[themes.matrix]\neffects.flames = true\n", Lang::French),
+            None
         );
     }
 
     #[test]
-    fn what_a_theme_changed_is_kept_across_launches() {
-        let dir = tempfile::tempdir().expect("a folder");
-        let before = Before {
-            keys: vec![
-                (ACCENT_KEY, Some("teal".to_owned())),
-                (ANIMATION_KEY, None),
-                (PICTURE_KEY, Some("dawn".to_owned())),
-            ],
+    fn the_theme_row_says_each_adjustment_in_the_files_order() {
+        let text = format!(
+            "{MATRIX}\n[themes.matrix]\noutputs.HDMI-A-1.wallpaper = \"night\"\neffects.flames = true\n"
+        );
+        assert_eq!(
+            line(&text, Lang::French).as_deref(),
+            Some("Ajusté pour Matrix : le fond de HDMI-A-1, Fermer en flammes. Rétablir Matrix")
+        );
+        let l = theme_line(&layered(&text), Lang::French, |_| String::new());
+        let rows: Vec<&str> = l
+            .iter()
+            .flat_map(|l| l.items.iter().map(|(_, r)| *r))
+            .collect();
+        assert_eq!(rows, [crate::wallpaper::PER_SCREEN, "effects.flames"]);
+    }
+
+    #[test]
+    fn a_line_set_back_to_the_themes_value_is_no_adjustment() {
+        let text = format!("{MATRIX}\n[themes.matrix]\neffects.flames = false\n");
+        assert_eq!(line(&text, Lang::French), None);
+    }
+
+    #[test]
+    fn givres_line_names_givre_and_the_accent() {
+        let text =
+            "[appearance]\ntheme = \"frost\"\n\n[themes.frost]\nappearance.accent = \"rose\"\n";
+        assert_eq!(
+            line(text, Lang::French).as_deref(),
+            Some("Ajusté pour Givre : la couleur d’accent. Rétablir Givre")
+        );
+        assert_eq!(
+            line(text, Lang::English).as_deref(),
+            Some("Adjusted for Frost: the accent colour. Restore Frost")
+        );
+    }
+
+    #[test]
+    fn the_chips_mark_the_keys_a_theme_lays_and_those_adjusted() {
+        let text = format!("{MATRIX}\n[themes.matrix]\neffects.koi = true\n");
+        let l = layered(&text);
+        assert_eq!(l.at(&["effects", "koi"]).map(|(_, a)| a), Some(true));
+        assert_eq!(l.at(&["effects", "flames"]).map(|(_, a)| a), Some(false));
+        assert_eq!(l.at(&["windows", "animation"]).map(|(_, a)| a), Some(false));
+        assert_eq!(
+            l.at(&["outputs", "DP-1", "wallpaper"]).map(|(_, a)| a),
+            Some(false)
+        );
+        assert_eq!(l.at(&["effects", "snow"]), None);
+        assert_eq!(l.at(&["wallpaper", "lock-picture"]), None);
+        // Dark and Light lay nothing.
+        assert_eq!(
+            layered("[effects]\nkoi = true\n").at(&["effects", "koi"]),
+            None
+        );
+    }
+
+    #[test]
+    fn the_search_finds_the_theme_row_by_ajuste_while_it_has_its_line() {
+        let found = |also: &[(&str, &[&str])]| {
+            crate::search::find_also("rétablir", Lang::French, also)
+                .iter()
+                .any(|f| f.name == "Thème")
         };
-        before.write(Some(dir.path()));
-        assert_eq!(Before::read(Some(dir.path())), before);
-        Before::default().write(Some(dir.path()));
-        assert_eq!(Before::read(Some(dir.path())), Before::default());
-        assert_eq!(Before::read(None), Before::default());
+        assert!(!found(&[]));
+        assert!(found(&[(THEME_ID, ADJUSTED_WORDS)]));
     }
 
     #[test]

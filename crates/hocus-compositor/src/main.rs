@@ -167,6 +167,15 @@ fn main() -> ExitCode {
         }
     });
     let file = args.config.or_else(Config::default_path);
+    // Once, before the loop: what the themes' earlier model remembered,
+    // taken over by the layer over one's own look (#998).
+    if let (Some(file), Some(state)) = (file.as_deref(), Config::default_state_dir()) {
+        match hocus_config::theme::take_over_file(file, &state) {
+            Ok(true) => tracing::info!("the themes' earlier memory taken over (#998)"),
+            Ok(false) => {}
+            Err(err) => tracing::warn!(%err, "the themes' earlier memory not taken over"),
+        }
+    }
     let mut config = file.as_deref().map(Config::load).unwrap_or_default();
     config.file = file;
     // Once, before the loop: the keyboard the system was set up with, for

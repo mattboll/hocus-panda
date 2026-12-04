@@ -806,13 +806,18 @@
 # applications staying dark. Applications are told too, through the
 # desktop portal's org.freedesktop.appearance color-scheme (GTK 4,
 # libadwaita, Qt 6.5 and browsers follow it).
+# Givre and Matrix are laid over your own look: they show their accent,
+# their way of opening and closing windows, their picture on every
+# screen, and turn off the effects that would hide it (flames, shatter,
+# rain on the glass, the koi, the aurora), without changing these keys
+# here. What you change under one of them is kept in its own section,
+# themes.frost or themes.matrix, with the same names as dotted keys
+# (effects.flames, outputs."HDMI-A-1".wallpaper), and read only under it.
 # theme = "dark"
 # What is chosen, on or focused (switches, the selection, the keyboard's
 # ring): "green" (the pandas'), "blue", "violet", "rose", "teal",
 # "wallpaper" (its dominant hue), "ice" (Givre's) or "phosphor"
-# (Matrix's), which choosing those themes in the Settings sets.
-# Applications are told it as the portal's
-# accent-color.
+# (Matrix's). Applications are told it as the portal's accent-color.
 # accent = "green"
 # How much larger the text is drawn, from 0.8 to 1.5, its pieces with
 # it: the Settings window, the bar (wider), its popovers, the launcher and

@@ -20,6 +20,7 @@ use std::{
 
 pub mod defaults;
 pub mod labels;
+pub mod theme;
 pub mod triggers;
 
 pub use toml_edit;
