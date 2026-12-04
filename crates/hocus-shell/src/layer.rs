@@ -53,6 +53,8 @@ use crate::Message;
 struct Placed {
     anchor: Anchor,
     zoomed: Option<Asked>,
+    /// One of the lock's: closed by the compositor, the lock forgets it.
+    lock: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -334,7 +336,17 @@ fn open_with(id: window::Id, mut settings: NewLayerShellSettings, fit: Option<Fi
         settings.margin = settings.margin.map(|m| scaled_margin(m, k));
     }
     let anchor = settings.anchor;
-    placed(|placed| placed.insert(id, Placed { anchor, zoomed }));
+    let lock = settings.namespace.as_deref() == Some(hocus_link::LOCK_NAMESPACE);
+    placed(|placed| {
+        placed.insert(
+            id,
+            Placed {
+                anchor,
+                zoomed,
+                lock,
+            },
+        )
+    });
     Message::NewLayerShell { settings, id }
 }
 
@@ -462,13 +474,14 @@ fn region(id: window::Id, rects: impl IntoIterator<Item = Rectangle>) -> Message
 
 /// Closes surface `id`.
 pub fn close(id: window::Id) -> Message {
-    closed(id);
+    let _ = closed(id);
     Message::RemoveWindow(id)
 }
 
-/// Surface `id` is gone, closed by the shell or by the compositor.
-pub fn closed(id: window::Id) {
-    placed(|placed| placed.remove(&id));
+/// Surface `id` is gone, closed by the shell or by the compositor:
+/// whether it was one of the lock's.
+pub fn closed(id: window::Id) -> bool {
+    placed(|placed| placed.remove(&id)).is_some_and(|p| p.lock)
 }
 
 #[cfg(test)]

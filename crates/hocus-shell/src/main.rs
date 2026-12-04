@@ -472,6 +472,8 @@ enum Message {
     /// its new scale after this update.
     Fitted,
     Resized(window::Id, Size),
+    /// A lock surface closed, by the compositor too: the lock forgets it.
+    LockClosed(window::Id),
     /// A screen moved on in giving its name ([`outputs`]).
     Screens,
     /// A key went to another surface than the one holding the keyboard:
@@ -623,6 +625,10 @@ impl Shell {
                 Task::batch(ids.into_iter().map(|id| self.fit(id)))
             }
             Message::Screens => self.screens_named(),
+            Message::LockClosed(id) => {
+                let effects = self.lock.update(lock::Told::Closed(id), self.now);
+                Task::batch(popover::messages(effects).into_iter().map(Task::done))
+            }
             // Its update is the wake: iced_exwlshell redraws every surface
             // after one.
             Message::Keys | Message::Fitted => Task::none(),
@@ -1724,10 +1730,10 @@ fn bar_sizes() -> Subscription<Message> {
             layer::sized(id, size).then_some(Message::Fitted)
         }
         // Closed by the compositor too (its screen gone): its anchor
-        // forgotten.
+        // forgotten, and a lock surface by the lock (an update draws every
+        // surface again: only then).
         iced::Event::Window(window::Event::Closed) => {
-            layer::closed(id);
-            None
+            layer::closed(id).then_some(Message::LockClosed(id))
         }
         _ => None,
     })

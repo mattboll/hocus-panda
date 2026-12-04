@@ -244,6 +244,7 @@ fn to_shell() -> Vec<ToShell> {
             live: true,
             motion: false,
             output: "eDP-1".into(),
+            screens: vec!["eDP-1".into(), "DP-1".into()],
         }),
         ToShell::Lock(LockShown {
             phase: LockPhase::Typing,
@@ -256,6 +257,7 @@ fn to_shell() -> Vec<ToShell> {
             live: false,
             motion: true,
             output: "HDMI-A-1".into(),
+            screens: Vec::new(),
         }),
         ToShell::Unlocked,
         ToShell::A11y,

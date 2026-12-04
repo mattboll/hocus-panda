@@ -104,7 +104,8 @@ pub struct Lock {
     /// the lock opening.
     pub(crate) black: Id,
     pub(crate) halves: [Id; 2],
-    /// The screens that drew a locked frame since it locked.
+    /// The screens that drew a locked frame since it locked, or since they
+    /// came (back) while locked.
     pub(crate) drawn_on: std::cell::RefCell<HashSet<String>>,
     /// The screens that drew the lock itself (its surface, not only
     /// black), and those of them that presented such a frame since: what
@@ -144,7 +145,7 @@ pub(crate) struct Locked {
     /// starts there.
     pub(crate) shown_at: HashMap<String, Duration>,
     pub(crate) since: Duration,
-    /// Every screen drew it.
+    /// Every screen showed it at the last turn: said as it becomes so.
     drawn: bool,
     /// Up at once, without its fade (before the machine sleeps, 7.2).
     at_once: bool,
@@ -364,7 +365,21 @@ impl State {
     pub fn lock_drawn(&self) -> bool {
         self.lock
             .locked_state()
-            .is_some_and(|l| l.drawn && !matches!(l.frozen, Frozen::Taken(_) | Frozen::Wanted))
+            .is_some_and(|l| !matches!(l.frozen, Frozen::Taken(_) | Frozen::Wanted))
+            && self.lock_on_every_screen()
+    }
+
+    /// Whether every screen there and on drew a locked frame since it
+    /// locked, or since the screen came (back): a screen that goes takes
+    /// what it drew with it (#989). Off (7.2), it waits for none.
+    fn lock_on_every_screen(&self) -> bool {
+        let drawn_on = self.lock.drawn_on.borrow();
+        self.space.outputs().next().is_some()
+            && self
+                .space
+                .outputs()
+                .filter(|o| self.output_powered(o))
+                .all(|o| drawn_on.contains(&o.name()))
     }
 
     // --- Locking and unlocking --------------------------------------------------
@@ -579,25 +594,19 @@ impl State {
     /// them (an external locker's `locked`).
     pub(crate) fn lock_after_turn(&mut self) {
         self.external_after_turn();
-        // A screen that is off (7.2) shows nothing of the session: it
-        // waits for none.
-        let any = self.space.outputs().next().is_some();
-        let names: Vec<String> = self
-            .space
-            .outputs()
-            .filter(|o| self.output_powered(o))
-            .map(Output::name)
-            .collect();
-        let drawn_on = self.lock.drawn_on.borrow().clone();
+        let every = self.lock_on_every_screen();
         let Some(locked) = self.lock.locked_mut() else {
             return;
         };
-        if locked.drawn || !any || !names.iter().all(|n| drawn_on.contains(n)) {
+        if locked.drawn == every {
             return;
         }
-        locked.drawn = true;
-        tracing::info!("every screen shows the lock");
-        self.external_drawn();
+        // A screen that comes (back) shows it only once it drew it.
+        locked.drawn = every;
+        if every {
+            tracing::info!("every screen shows the lock");
+            self.external_drawn();
+        }
     }
 
     // --- The shell ---------------------------------------------------------------
@@ -743,6 +752,7 @@ impl State {
             live: self.lock_live(),
             motion: self.popover_motion(),
             output: output.clone(),
+            screens: names.clone(),
         };
         match &self.lock.phase {
             Phase::Unlocked => None,
