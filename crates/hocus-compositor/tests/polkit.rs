@@ -876,11 +876,12 @@ fn through_polkits_socket_the_login_then_the_cookie() -> anyhow::Result<()> {
     let dir = tempfile::Builder::new().prefix("hps-").tempdir_in("/tmp")?;
     let path = dir.path().join("agent-helper.socket");
     let listener = UnixListener::bind(&path)?;
-    let heard = Arc::new(Mutex::new(Vec::<String>::new()));
-    let kept = heard.clone();
-    std::thread::spawn(move || {
+    // What it heard comes back by joining it: it answers before it could
+    // write anything down, so a shared list read after the answer may be
+    // read before (#994).
+    let listening = std::thread::spawn(move || {
         let Ok((stream, _)) = listener.accept() else {
-            return;
+            return Vec::new();
         };
         let mut lines = BufReader::new(stream.try_clone().expect("a stream"));
         let mut out = stream;
@@ -898,9 +899,7 @@ fn through_polkits_socket_the_login_then_the_cookie() -> anyhow::Result<()> {
         } else {
             b"FAILURE\n"
         });
-        kept.lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .extend([login, cookie]);
+        vec![login, cookie]
     });
     let mut bed = Bed::start_on(
         &shell,
@@ -914,10 +913,10 @@ fn through_polkits_socket_the_login_then_the_cookie() -> anyhow::Result<()> {
     bed.logged("Bonjour")?;
     bed.try_password("panda")?;
     assert_eq!(bed.answered("c-socket")?, "ok");
-    assert_eq!(
-        *heard.lock().unwrap_or_else(PoisonError::into_inner),
-        ["alex", "c-socket"]
-    );
+    let heard = listening
+        .join()
+        .map_err(|_| anyhow::anyhow!("the socket's listener panicked"))?;
+    assert_eq!(heard, ["alex", "c-socket"]);
     // The program was not started.
     assert!(bed.helper_lines().is_empty());
     Ok(())

@@ -89,14 +89,18 @@ impl Rfkill {
                 let Ok(mut client) = client else {
                     return;
                 };
-                let radios = state(&accepted, |s| s.radios.clone());
-                for radio in radios {
-                    let _ = client.write_all(&radio.event(OP_ADD));
-                }
                 let Ok(reader) = client.try_clone() else {
                     continue;
                 };
-                state(&accepted, |s| s.clients.push(client));
+                // The radios said and the client counted under one lock: a
+                // change made once the compositor shows them reaches it
+                // (#994), and none made before is said twice or missed.
+                state(&accepted, |s| {
+                    for radio in &s.radios {
+                        let _ = client.write_all(&radio.event(OP_ADD));
+                    }
+                    s.clients.push(client);
+                });
                 let shared = accepted.clone();
                 std::thread::spawn(move || serve(reader, &shared));
             }
