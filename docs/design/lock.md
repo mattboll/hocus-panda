@@ -236,6 +236,12 @@ times larger, its background still the screen's whole.
 - **Several screens**: one surface each, the form on the primary's, the
   clock alone on the others; a screen plugged in while locked gets its
   surface, and the primary unplugged moves the form to where the bar goes.
+  A screen that comes back while locked (the lid opened, the panel turned
+  on again as the last other screen goes) gets a new surface too: the
+  compositor tells the shell which screens are on the desktop, since one
+  turned off keeps its name, and the shell forgets a surface the
+  compositor closed (#989). A screen back counts as showing the lock only
+  once it drew it again.
 
 ### The avatar's photo
 

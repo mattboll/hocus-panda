@@ -118,6 +118,11 @@ pub struct LockShown {
     /// The screen with the form (the bar's, the primary); the others show
     /// the clock alone.
     pub output: String,
+    /// The screens on the desktop, which the lock covers: not one that is
+    /// off (the lid closed over it, the file), whose `wl_output` stays
+    /// (#989). Empty: every screen the shell knows.
+    #[serde(default)]
+    pub screens: Vec<String>,
 }
 
 /// What the shell asks of the lock.

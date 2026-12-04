@@ -712,6 +712,78 @@ fn a_screen_plugged_while_locked_keeps_the_shell() -> anyhow::Result<()> {
     unlock(&mut bed.hp)
 }
 
+/// A screen that comes back while locked shows the lock again (#989):
+/// docked, the lid closed takes the laptop's panel away as if unplugged,
+/// its global staying. The lid opened, the panel counts as showing the
+/// lock only once it drew it again; closed again and the dock pulled, the
+/// panel is turned on again, alone. Each time the shell's lock covers it,
+/// never black, and only the screens there since count as drawn.
+#[test]
+fn a_screen_back_while_locked_shows_the_lock() -> anyhow::Result<()> {
+    const PANEL: &str = "HEADLESS-1";
+    const DOCK: &str = "HEADLESS-2";
+    let Some(mut bed) = Bed::start(&["1920x1200", "2560x1440"], None)? else {
+        return Ok(());
+    };
+    bed.hp.set_internal(PANEL);
+    bed.lock()?;
+    let covers = |hp: &Headless, names: &[&str]| {
+        let mut surfaces: Vec<String> = hp.lock_surfaces().into_iter().map(|(n, _)| n).collect();
+        surfaces.sort();
+        hp.screens_on() == names
+            && surfaces == names
+            && hp.lock_drawn_on() == names
+            && hp.lock_drawn()
+    };
+    bed.hp.lid(true);
+    let off = bed.hp.dispatch_until(WAIT, |hp| covers(hp, &[DOCK]))?;
+    assert!(off, "the panel's lock stayed: {:?}", bed.hp.lock_drawn_on());
+    common::at_rest(&mut bed.hp)?;
+
+    bed.hp.lid(false);
+    assert_eq!(bed.hp.screens_on(), [PANEL, DOCK]);
+    assert!(
+        !bed.hp.lock_drawn(),
+        "the panel back counts as showing the lock before it drew it"
+    );
+    let back = bed
+        .hp
+        .dispatch_until(WAIT, |hp| covers(hp, &[PANEL, DOCK]))?;
+    assert!(
+        back,
+        "the panel back has no lock: surfaces {:?}, drawn on {:?}",
+        bed.hp.lock_surfaces(),
+        bed.hp.lock_drawn_on()
+    );
+    common::at_rest(&mut bed.hp)?;
+    assert!(!black(&mut bed.hp, 0)?, "the panel is black");
+
+    bed.hp.lid(true);
+    let off = bed.hp.dispatch_until(WAIT, |hp| covers(hp, &[DOCK]))?;
+    assert!(off, "the panel's lock stayed: {:?}", bed.hp.lock_drawn_on());
+    common::at_rest(&mut bed.hp)?;
+    bed.hp.unplug(DOCK)?;
+    // On the desktop again, dark under the lid: its lock is there already.
+    let alone = bed.hp.dispatch_until(WAIT, |hp| {
+        let surfaces: Vec<String> = hp.lock_surfaces().into_iter().map(|(n, _)| n).collect();
+        surfaces == [PANEL] && hp.lock_drawn_on() == [PANEL]
+    })?;
+    assert!(
+        alone,
+        "the panel turned on again has no lock: surfaces {:?}, drawn on {:?}",
+        bed.hp.lock_surfaces(),
+        bed.hp.lock_drawn_on()
+    );
+    // The machine woken, the lid open.
+    bed.hp.lid(false);
+    let lit = bed.hp.dispatch_until(WAIT, |hp| covers(hp, &[PANEL]))?;
+    assert!(lit, "the panel lit: {:?}", bed.hp.screens_on());
+    common::at_rest(&mut bed.hp)?;
+    assert!(!black(&mut bed.hp, 0)?, "the panel is black");
+    assert!(bed.hp.shell_connected(), "the shell was cut off");
+    unlock(&mut bed.hp)
+}
+
 /// The shell busy for a moment, reading nothing, while the pointer moves
 /// over the lock (the user waking the machine) and a screen is plugged in,
 /// the bar moving to it (#954: the shell was cut off 40 ms after the
