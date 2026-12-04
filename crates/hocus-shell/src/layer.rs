@@ -55,9 +55,18 @@ struct Placed {
     zoomed: Option<Asked>,
     /// One of the lock's: closed by the compositor, the lock forgets it.
     lock: bool,
-    /// Whether iced has opened it: until then what is asked of it waits
+    /// Until iced has opened it, what is asked of it waits
     /// ([`until_open`]).
-    open: bool,
+    life: Life,
+}
+
+/// Where a surface the shell asked for is in its opening.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Life {
+    /// Asked of iced, not opened yet.
+    Opening,
+    /// iced said it opened.
+    Open,
 }
 
 #[derive(Debug, Clone)]
@@ -347,7 +356,7 @@ fn open_with(id: window::Id, mut settings: NewLayerShellSettings, fit: Option<Fi
                 anchor,
                 zoomed,
                 lock,
-                open: false,
+                life: Life::Opening,
             },
         )
     });
@@ -499,7 +508,7 @@ static OPENED: tokio::sync::Notify = tokio::sync::Notify::const_new();
 pub fn opened(id: window::Id) {
     placed(|placed| {
         if let Some(p) = placed.get_mut(&id) {
-            p.open = true;
+            p.life = Life::Open;
         }
     });
     OPENED.notify_waiters();
@@ -530,7 +539,7 @@ fn unopened(message: &Message) -> Option<window::Id> {
 
 /// Whether the shell asked to open surface `id` and iced has not yet.
 fn opening(id: window::Id) -> bool {
-    placed(|placed| placed.get(&id).is_some_and(|p| !p.open))
+    placed(|placed| placed.get(&id).is_some_and(|p| p.life == Life::Opening))
 }
 
 /// How long an effects' stream waits at most for a surface to open: never
@@ -565,6 +574,20 @@ pub async fn until_open(message: &Message) {
             "a surface never opened: what was asked of it goes anyway"
         );
     }
+}
+
+/// `message` handed iced once [`until_open`] lets it go: for what the
+/// shell's update asks of its surfaces, as the effects' streams do. A text
+/// size changed while a surface opens resizes it too, which iced would
+/// drop (#996).
+pub fn when_open(message: Message) -> iced::Task<Message> {
+    if unopened(&message).is_none() {
+        return iced::Task::done(message);
+    }
+    iced::Task::future(async move {
+        until_open(&message).await;
+        message
+    })
 }
 
 #[cfg(test)]

@@ -725,7 +725,7 @@ impl Shell {
                     }
                 }
                 column::moved();
-                Task::batch(asked.into_iter().map(Task::done))
+                Task::batch(asked.into_iter().map(layer::when_open))
             }
             // The words and the formats: every surface draws again in them.
             ToShell::Locale(locale) => {
