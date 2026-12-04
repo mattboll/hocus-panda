@@ -200,6 +200,9 @@ impl Headless {
             shell,
             session_bus: bus,
             system_bus: system,
+            // Not December: the garlands' question waits for the test's
+            // date (`holidays_date`), whatever the day it runs (#991).
+            date: Some(jiff::civil::date(2026, 6, 15)),
         })?;
         let shell = ShellEnd(started.app.state.shell.running.clone());
         Ok(Self {

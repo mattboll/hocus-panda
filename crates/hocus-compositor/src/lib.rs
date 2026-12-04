@@ -212,6 +212,10 @@ pub struct Options {
     /// none, so that the developer's machine is never suspended or powered
     /// off, nor waits for a test.
     pub system_bus: Option<String>,
+    /// Tests: the wall clock's date in place of the system's, for what
+    /// looks at the date as it starts (the garlands' proposal, #813), so
+    /// that no test depends on the day it runs; `None`: the system's.
+    pub date: Option<jiff::civil::Date>,
 }
 
 /// What the event loop owns: the compositor's state and its backend.
@@ -341,6 +345,7 @@ fn start(options: Options) -> anyhow::Result<Started> {
     // The night light at the clock's hour (#436).
     state.night_light_update();
     // In December, the garlands proposed once a year (#813).
+    state.holidays.clock = options.date;
     state.holidays_check();
     state.programs.wait(options.spawn, options.session);
     if options.session {

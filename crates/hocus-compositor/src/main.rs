@@ -266,6 +266,7 @@ fn main() -> ExitCode {
         shell,
         session_bus: args.session_bus,
         system_bus: args.system_bus,
+        date: None,
     };
     match hocus_compositor::run(options) {
         Ok(()) => ExitCode::SUCCESS,
