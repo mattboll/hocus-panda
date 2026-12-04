@@ -344,9 +344,16 @@ fn a_garland_swinging_on_one_screen_builds_no_scene_on_the_other() -> anyhow::Re
     anyhow::ensure!(hp.garland_tops().len() == 2, "{:?}", hp.garland_tops());
     let (first, second) = (hp.scenes_on(0), hp.scenes_on(1));
     let frames = hp.frames_on(0);
-    common::wait(&mut hp, Duration::from_secs(1))?;
+    // A second's swing counted in the first screen's frames, not in time:
+    // on a loaded machine Mesa's software device draws fewer than ten a
+    // second, and a second's wait saw seven (#984).
+    let swung = hp.dispatch_until(WAIT, |hp| hp.frames_on(0) >= frames + 30)?;
     let (first, second) = (hp.scenes_on(0) - first, hp.scenes_on(1) - second);
-    assert!(hp.frames_on(0) > frames + 10, "the first screen's swings");
+    assert!(
+        swung,
+        "the first screen's swings: {} frames",
+        hp.frames_on(0) - frames
+    );
     assert!(
         second <= 2,
         "the screen whose garland is paused built {second} scenes (the other: {first})"

@@ -56,7 +56,6 @@ not (
         | test(=unplug_clients::kitty_keeps_running_on_an_unplugged_screen)
         | test(=unplug_clients::foot_keeps_running_on_an_unplugged_screen)
         | test(=settings_appearance::twelve_hours_shows_2_25_pm_in_the_bar_the_calendar_and_the_lock)
-        | test(=garland::a_garland_swinging_on_one_screen_builds_no_scene_on_the_other)
         | test(=phone::a_screen_reader_reads_its_name_kind_and_battery)
     ))
 )
