@@ -54,6 +54,7 @@ pub fn effects() -> impl iced::futures::Stream<Item = crate::Message> {
                 return;
             };
             for message in effects.into_iter().flat_map(carry_out) {
+                crate::layer::until_open(&message).await;
                 if output.send(message).await.is_err() {
                     return;
                 }

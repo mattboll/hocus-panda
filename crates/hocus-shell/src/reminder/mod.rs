@@ -1148,6 +1148,7 @@ pub fn effects() -> impl iced::futures::Stream<Item = Message> {
         };
         while let Some(batch) = messages.recv().await {
             for message in batch {
+                crate::layer::until_open(&message).await;
                 if output.send(message).await.is_err() {
                     return;
                 }

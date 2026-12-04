@@ -1705,7 +1705,18 @@ fn is_bar(id: window::Id) -> bool {
 /// opening is not: it would draw every surface again. The other surfaces'
 /// sizes, for those fitted to their screen (`layer::sized`).
 fn bar_sizes() -> Subscription<Message> {
-    iced::event::listen_with(|event, _, id| match event {
+    iced::event::listen_with(|event, _, id| {
+        // What the effects' streams ask of it waits for it (#993).
+        if let iced::Event::Window(window::Event::Opened { .. }) = event {
+            layer::opened(id);
+        }
+        sizes(event, id)
+    })
+}
+
+/// What a surface's opening, resizing or closing changes.
+fn sizes(event: iced::Event, id: window::Id) -> Option<Message> {
+    match event {
         // iced says a surface's size in the compositor's pixels: the bar's
         // in the pixels it lays itself out in, at the text size.
         iced::Event::Window(window::Event::Opened { size, .. }) if is_bar(id) => {
@@ -1736,7 +1747,7 @@ fn bar_sizes() -> Subscription<Message> {
             layer::closed(id).then_some(Message::LockClosed(id))
         }
         _ => None,
-    })
+    }
 }
 
 /// The time zone, as it changes: a thread waits on the system's file.
