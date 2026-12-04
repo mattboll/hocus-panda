@@ -2315,6 +2315,41 @@ pub fn click_on(hp: &mut Headless, at: (f64, f64), namespace: &str) -> anyhow::R
     Ok(())
 }
 
+/// A click at `at` from the top left of the shell's surface of
+/// `namespace`, wherever that surface is when it takes the pointer there:
+/// for one that moves after it shows. A bubble opened while the one
+/// above leaves goes under it, and moves up once it is gone: a click
+/// where it showed first missed it (#996).
+pub fn click_in(hp: &mut Headless, namespace: &str, at: (f64, f64)) -> anyhow::Result<()> {
+    let start = std::time::Instant::now();
+    loop {
+        let place = hp.layer_rects(namespace).first().map(|(_, r)| *r);
+        if let Some(r) = place {
+            let point = (f64::from(r.x) + at.0, f64::from(r.y) + at.1);
+            hp.pointer_move(point.0 - 1.0, point.1);
+            hp.pointer_move(point.0, point.1);
+            wait(hp, Duration::from_millis(30))?;
+            // Still there, drawn there, and taking the pointer ([`over`]).
+            let still = hp.layer_rects(namespace).first().map(|(_, r)| *r) == place;
+            if still
+                && hp.pointer_layer().as_deref() == Some(namespace)
+                && hp.undrawn_at(point.0, point.1).is_empty()
+            {
+                hp.button(BTN_LEFT, true);
+                hp.button(BTN_LEFT, false);
+                return Ok(());
+            }
+        } else {
+            wait(hp, Duration::from_millis(30))?;
+        }
+        anyhow::ensure!(
+            start.elapsed() < Duration::from_secs(15),
+            "{namespace} never took the pointer at {at:?} in it: {:?}; placed: {place:?}",
+            hp.pointer_layer(),
+        );
+    }
+}
+
 /// The shell's surfaces of `namespace`, once one at least shows what was
 /// asked of it ([`Headless::drawn_layers`]): where they are.
 pub fn drawn(hp: &mut Headless, namespace: &str) -> anyhow::Result<Vec<(String, Rect)>> {
