@@ -75,7 +75,7 @@ pub use item::*;
 
 use std::{
     collections::HashMap,
-    sync::{Mutex, PoisonError},
+    sync::{LazyLock, Mutex, PoisonError},
     time::{Duration, Instant},
 };
 
@@ -1367,8 +1367,22 @@ pub fn placed(place: Place, item: Rectangle, (w, h): (u32, u32), on_bottom: bool
 // --- The one controller, and the surfaces' way to it --------------------------
 
 static CONTROLLER: Mutex<Option<Controller>> = Mutex::new(None);
-/// Where effects go: [`effects`]' stream.
-static EFFECTS: Mutex<Option<tokio::sync::mpsc::UnboundedSender<Vec<Effect>>>> = Mutex::new(None);
+/// Where effects go: a channel made with the first of them, its receiving
+/// end kept until [`effects`]' stream takes it. An effect said before iced
+/// first runs that stream waits for it: a connection's row said then was
+/// lost, and its surface kept its former rows for good (#985).
+static EFFECTS: LazyLock<Effects> = LazyLock::new(|| {
+    let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+    Effects {
+        sender,
+        receiver: Mutex::new(Some(receiver)),
+    }
+});
+
+struct Effects {
+    sender: tokio::sync::mpsc::UnboundedSender<Vec<Effect>>,
+    receiver: Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<Vec<Effect>>>>,
+}
 
 /// `with` on the controller.
 pub fn with<T>(with: impl FnOnce(&mut Controller) -> T) -> T {
@@ -1617,13 +1631,7 @@ impl<Message> iced::widget::canvas::Program<Message> for BarPointer {
 
 /// Effects to carry out, from outside the controller (a surface moving).
 pub fn send(effects: Vec<Effect>) {
-    if let Some(sender) = EFFECTS
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .as_ref()
-    {
-        let _ = sender.send(effects);
-    }
+    let _ = EFFECTS.sender.send(effects);
 }
 
 /// `Super+B` (bar.md §11, [`ToShell::BarKeyboard`]): the keyboard into
