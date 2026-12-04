@@ -629,105 +629,55 @@ fn a_swatch_writes_the_accent_and_the_row_says_its_name() -> anyhow::Result<()> 
     Ok(())
 }
 
-/// Givre (#740): its segment writes `theme = "frost"`, its accent (the
-/// ice blue), its windows' motion and the aurora as one change; one toast
-/// says them all, and its "Annuler" takes them all back, the violet
-/// chosen before with them. The window stays
-/// dark, in the ice blue; the bar draws Givre.
+/// Matrix (#431, #998) is laid over one's own look: its segment writes
+/// the theme alone, without a toast; the window and the bar take its
+/// accent, the rows its values with their chips, one's own teal, dawn and
+/// flames staying in the file. Flames turned on under it are Matrix's
+/// (`[themes.matrix]`), said by the Theme row's line; "Rétablir Matrix"
+/// takes them out, its "Annuler" back. Sombre shows one's own again.
 #[test]
-fn choosing_givre_sets_its_accent_motion_and_aurora_in_one_toast() -> anyhow::Result<()> {
-    let Some(mut bed) = Bed::start(&format!("{FILE}\n[appearance]\naccent = \"violet\"\n"))? else {
-        return Ok(());
-    };
-    let shown = bed.open()?;
-    assert_eq!(shown["accent"], "violet");
-    let window = bed.window()?;
-    // The sidebar's foot, under its last section, away from the toast.
-    let corner = (window.x + 20, window.bottom() - 40);
-    bed.click("segment:appearance.theme:2")?;
-    let text = bed.written(|t| {
-        t.contains("theme = \"frost\"")
-            && t.contains("accent = \"ice\"")
-            && t.contains("animation = \"frost\"")
-            && t.contains("picture = \"aurora\"")
-    })?;
-    assert!(!text.contains("violet"), "{text}");
-    let shown = bed.shows(|s| s["theme"] == "frost" && s["accent"] == "ice")?;
-    assert_eq!(row(&shown, "appearance.theme")["value"], "Givre");
-    let shown = bed.shows(|s| {
-        s["toast"]
-            == "Thème : Givre · Couleur d’accent : Bleu glacé · Ouvrir et fermer : Givre · Fond d’écran : Aurore"
-            && s["toast_action"] == "undo"
-    })?;
-    assert_eq!(row(&shown, "appearance.accent")["value"], "Bleu glacé");
-    bed.shell_said("the theme theme=", &["theme=frost", "accent=ice"])?;
-    // The window keeps the dark look: its sidebar the dark one's.
-    let sidebar = [0x0F, 0x13, 0x1C];
-    bed.until(corner, |c| c == sidebar)?;
-    wait(&mut bed.hp, Duration::from_millis(200))?;
-    assert_eq!(bed.pixel(corner)?, sidebar, "the window left the dark look");
-    // For the maintainer's eyes, with `HOCUS_SHOTS`: the window and the
-    // bar, the toast showing.
-    if let Some(out) = std::env::var_os("HOCUS_SHOTS").map(PathBuf::from) {
-        common::at_rest(&mut bed.hp)?;
-        let (w, h, bytes) = bed.hp.screenshot(0)?;
-        let rgba: Vec<u8> = bytes
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .flat_map(|p| [p[2], p[1], p[0], 255])
-            .collect();
-        let image = image::RgbaImage::from_raw(w as u32, h as u32, rgba)
-            .ok_or_else(|| anyhow::anyhow!("no image"))?;
-        image.save(out.join("givre-settings.png"))?;
-    }
-    // Annuler: all back.
-    bed.click("toast-action")?;
-    let text = bed.written(|t| !t.contains("frost") && t.contains("accent = \"violet\""))?;
-    assert!(
-        !text.contains("animation") && !text.contains("aurora"),
-        "{text}"
-    );
-    assert!(!text.contains("\"ice\""), "{text}");
-    bed.shows(|s| s["theme"] == "dark" && s["accent"] == "violet")?;
-    bed.shell_said("the theme theme=", &["theme=dark", "accent=violet"])?;
-    Ok(())
-}
-
-/// Matrix (#431): its segment writes the theme, its accent, its windows'
-/// rain and the rain as the wallpaper (over a built-in one) as one
-/// change, one toast saying them all; "Annuler" takes all four back.
-/// Choosing Sombre afterwards gives back what Matrix replaced.
-#[test]
-fn choosing_matrix_sets_its_accent_rain_and_wallpaper_in_one_toast() -> anyhow::Result<()> {
+fn matrix_is_laid_over_ones_own_look_and_keeps_what_is_changed_under_it() -> anyhow::Result<()> {
     let Some(mut bed) = Bed::start(&format!(
-        "{FILE}\n[appearance]\naccent = \"teal\"\n\n[wallpaper]\npicture = \"dawn\"\n"
+        "{FILE}\n[appearance]\naccent = \"teal\"\n\n[wallpaper]\npicture = \"dawn\"\n\n\
+         [effects]\nflames = true\n"
     ))?
     else {
         return Ok(());
     };
     bed.open()?;
     bed.click("segment:appearance.theme:3")?;
-    let all = |t: &str| {
-        t.contains("theme = \"matrix\"")
-            && t.contains("accent = \"phosphor\"")
-            && t.contains("animation = \"rain\"")
-            && t.contains("picture = \"rain\"")
-    };
-    bed.written(all)?;
+    let text = bed.written(|t| t.contains("theme = \"matrix\""))?;
+    for own in ["accent = \"teal\"", "picture = \"dawn\"", "flames = true"] {
+        assert!(text.contains(own), "{own}: {text}");
+    }
+    assert!(
+        !text.contains("phosphor") && !text.contains("animation"),
+        "{text}"
+    );
     let shown = bed.shows(|s| s["theme"] == "matrix" && s["accent"] == "phosphor")?;
-    assert_eq!(row(&shown, "appearance.theme")["value"], "Matrix");
-    bed.shows(|s| {
-        s["toast"]
-            == "Thème : Matrix · Couleur d’accent : Vert phosphore · Ouvrir et fermer : Pluie · Fond d’écran : Pluie"
-            && s["toast_action"] == "undo"
-    })?;
+    assert_eq!(shown["toast"], Value::Null, "{shown}");
+    assert_eq!(row(&shown, "appearance.accent")["value"], "Vert phosphore");
+    assert_eq!(row(&shown, "appearance.accent")["chip"], "pour Matrix");
+    assert_eq!(row(&shown, "effects.flames")["value"], "non");
+    assert_eq!(row(&shown, "effects.snow")["chip"], Value::Null);
+    assert_eq!(row(&shown, "appearance.theme")["line"], Value::Null);
     bed.shell_said("the theme theme=", &["theme=matrix", "accent=phosphor"])?;
     // The window keeps the dark look: its sidebar the dark one's.
     let window = bed.window()?;
     let corner = (window.x + 20, window.bottom() - 40);
     bed.until(corner, |c| c == [0x0F, 0x13, 0x1C])?;
+    // Flames under Matrix: Matrix's.
+    bed.click("control:effects.flames")?;
+    let text = bed.written(|t| t.contains("[themes.matrix]\neffects.flames = true\n"))?;
+    assert!(text.contains("[effects]\nflames = true\n"), "{text}");
+    let shown = bed.shows(|s| row(s, "effects.flames")["value"] == "oui")?;
+    assert_eq!(row(&shown, "effects.flames")["chip"], "ajusté pour Matrix");
+    assert_eq!(
+        row(&shown, "appearance.theme")["line"],
+        "Ajusté pour Matrix : Fermer en flammes. Rétablir Matrix"
+    );
     if let Some(out) = std::env::var_os("HOCUS_SHOTS").map(PathBuf::from) {
+        bed.reveal("row:appearance.theme")?;
         common::at_rest(&mut bed.hp)?;
         wait(&mut bed.hp, Duration::from_millis(500))?;
         let (w, h, bytes) = bed.hp.screenshot(0)?;
@@ -741,27 +691,21 @@ fn choosing_matrix_sets_its_accent_rain_and_wallpaper_in_one_toast() -> anyhow::
             .ok_or_else(|| anyhow::anyhow!("no image"))?;
         image.save(out.join("matrix-settings.png"))?;
     }
-    // Annuler: all four back.
-    bed.click("toast-action")?;
-    let text = bed.written(|t| {
-        !t.contains("matrix") && t.contains("accent = \"teal\"") && t.contains("\"dawn\"")
-    })?;
-    assert!(!text.contains("animation"), "{text}");
-    bed.shows(|s| s["theme"] == "dark" && s["accent"] == "teal")?;
-    // Matrix again, then Sombre: what it replaced comes back.
-    wait(&mut bed.hp, Duration::from_millis(200))?;
-    bed.click("segment:appearance.theme:3")?;
-    bed.written(all)?;
-    bed.shows(|s| s["theme"] == "matrix")?;
-    bed.click("segment:appearance.theme:0")?;
-    let text = bed.written(|t| {
-        !t.contains("matrix") && t.contains("accent = \"teal\"") && t.contains("\"dawn\"")
-    })?;
-    assert!(!text.contains("animation"), "{text}");
+    // Rétablir Matrix, then Annuler.
+    bed.click("theme-restore")?;
+    bed.written(|t| !t.contains("themes"))?;
     bed.shows(|s| {
-        s["toast"]
-            == "Thème : Sombre · Couleur d’accent : Sarcelle · Ouvrir et fermer : Standard · Fond d’écran : Aube"
+        s["toast"] == "Matrix rétabli : ses ajustements sont effacés."
+            && s["toast_action"] == "undo"
     })?;
+    bed.click("toast-action")?;
+    bed.written(|t| t.contains("[themes.matrix]\neffects.flames = true\n"))?;
+    // Sombre: one's own, the adjustment kept for Matrix.
+    bed.click("segment:appearance.theme:0")?;
+    let text = bed.written(|t| t.contains("theme = \"dark\""))?;
+    assert!(text.contains("[themes.matrix]"), "{text}");
+    bed.shows(|s| s["theme"] == "dark" && s["accent"] == "teal")?;
+    bed.shell_said("the theme theme=", &["theme=dark", "accent=teal"])?;
     Ok(())
 }
 

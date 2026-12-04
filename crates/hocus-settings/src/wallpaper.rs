@@ -480,6 +480,9 @@ pub struct File {
     pub own: Vec<(String, Changing)>,
     /// `[weather]`'s place: its name, latitude and longitude.
     pub place: Option<WeatherPlace>,
+    /// The pictures one's own keys and the themes' sections name, which
+    /// a theme laid over them hides (#998): still in use.
+    pub kept: Vec<String>,
 }
 
 /// A place's name, latitude and longitude (degrees).
@@ -588,6 +591,8 @@ impl File {
                 (!place.is_empty() && lat.is_finite() && lon.is_finite())
                     .then_some(WeatherPlace(place, lat, lon))
             }),
+            // The store's to fill, from one's own keys (#998).
+            kept: Vec::new(),
         }
     }
 

@@ -2153,8 +2153,9 @@ fn settings_now(text: &str, section: Option<&str>) -> serde_json::Map<String, Va
                 return;
             }
             let keys: Vec<&str> = path.iter().map(String::as_str).collect();
-            let set = value_at(file.as_table(), &keys);
-            out.insert(path.join("."), json_of(set.unwrap_or(default)));
+            // Through the theme laid over one's own look (#998).
+            let set = hocus_config::theme::read(&file, &keys);
+            out.insert(path.join("."), json_of(set.as_ref().unwrap_or(default)));
         },
     );
     out
@@ -2179,64 +2180,26 @@ fn walk(
     }
 }
 
-fn value_at<'a>(
-    table: &'a dyn toml_edit::TableLike,
-    path: &[&str],
-) -> Option<&'a toml_edit::Value> {
-    let (name, tables) = path.split_last()?;
-    let mut table = table;
-    for t in tables {
-        table = table.get(t)?.as_table_like()?;
-    }
-    table.get(name)?.as_value()
-}
-
 /// Setting `key` written into `file` in place (none: removed), off the
-/// loop: what it was before.
+/// loop, where the theme laid over one's own look says (#998: under Givre
+/// or Matrix, a key it lays goes into its section): what it was before.
 fn write_setting(
     file: &std::path::Path,
     key: &str,
     value: Option<toml_edit::Value>,
 ) -> Result<Option<toml_edit::Value>, String> {
-    let path: Vec<String> = key.split('.').map(str::to_owned).collect();
+    let path: Vec<&str> = key.split('.').collect();
     let mut before = None;
     hocus_config::edit(
         file,
         |doc| {
-            let (name, tables) = path.split_last().ok_or("no key")?;
-            let mut table: &mut dyn toml_edit::TableLike = doc.as_table_mut();
-            for t in tables {
-                if table.get(t).is_none() {
-                    if value.is_none() {
-                        return Ok(());
-                    }
-                    let mut new = toml_edit::Table::new();
-                    new.set_implicit(true);
-                    table.insert(t, toml_edit::Item::Table(new));
-                }
-                table = table
-                    .get_mut(t)
-                    .and_then(toml_edit::Item::as_table_like_mut)
-                    .ok_or_else(|| format!("{t} is not a table in the file"))?;
-            }
-            before = table.get(name).and_then(toml_edit::Item::as_value).cloned();
-            match value {
-                Some(value) => {
-                    table.insert(name, toml_edit::Item::Value(value));
-                }
-                None => {
-                    table.remove(name);
-                }
-            }
+            before = hocus_config::theme::set(doc, &path, value)?;
             Ok(())
         },
         |_| Ok(()),
     )
     .map_err(|e| e.to_string())?;
-    Ok(before.map(|mut v| {
-        v.decor_mut().clear();
-        v
-    }))
+    Ok(before)
 }
 
 #[cfg(test)]
@@ -2278,6 +2241,27 @@ mod tests {
         let text = std::fs::read_to_string(&file)?;
         assert!(text.starts_with("# mine\n[idle]\ndelay = 600\n"), "{text}");
         assert!(!text.contains("theme"), "{text}");
+        Ok(())
+    }
+
+    #[test]
+    fn under_matrix_a_setting_it_lays_is_its_own() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("config.toml");
+        std::fs::write(
+            &file,
+            "[appearance]\ntheme = \"matrix\"\n\n[effects]\nflames = false\n",
+        )?;
+        write_setting(&file, "effects.flames", Some(true.into())).map_err(anyhow::Error::msg)?;
+        let text = std::fs::read_to_string(&file)?;
+        assert!(text.contains("[effects]\nflames = false\n"), "{text}");
+        assert!(
+            text.contains("[themes.matrix]\neffects.flames = true\n"),
+            "{text}"
+        );
+        let all = settings_now(&text, Some("effects"));
+        assert_eq!(all.get("effects.flames"), Some(&json!(true)));
+        assert_eq!(all.get("effects.koi"), Some(&json!(false)));
         Ok(())
     }
 }

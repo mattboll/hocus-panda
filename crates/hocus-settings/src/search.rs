@@ -130,7 +130,7 @@ struct Entry {
     section: Vec<Vec<char>>,
 }
 
-fn entries(lang: Lang) -> Vec<Entry> {
+fn entries(lang: Lang, also: &[(&str, &[&str])]) -> Vec<Entry> {
     // Names are found in English too, and in French when it is English.
     let other = if lang == Lang::English {
         Lang::French
@@ -154,7 +154,11 @@ fn entries(lang: Lang) -> Vec<Entry> {
         let name = setting.name.get(lang);
         let mut near: Vec<(String, Vec<char>)> = Vec::new();
         let (fr, en) = setting.keywords;
-        for word in fr.iter().chain(en.iter()) {
+        let more = also
+            .iter()
+            .filter(|(id, _)| *id == setting.id)
+            .flat_map(|(_, words)| words.iter());
+        for word in fr.iter().chain(en.iter()).chain(more) {
             near.push(((*word).to_owned(), chars(word)));
         }
         near.push((
@@ -196,6 +200,12 @@ fn entries(lang: Lang) -> Vec<Entry> {
 
 /// What `query` finds, best first, eight at most.
 pub fn find(query: &str, lang: Lang) -> Vec<Found> {
+    find_also(query, lang, &[])
+}
+
+/// What `query` finds, `also` nearby words some settings have now, by
+/// their ids (the Theme row's while it has its line, #998).
+pub fn find_also(query: &str, lang: Lang, also: &[(&str, &[&str])]) -> Vec<Found> {
     let words: Vec<Vec<char>> = fold(query)
         .split_whitespace()
         .map(|w| w.chars().collect())
@@ -207,7 +217,7 @@ pub fn find(query: &str, lang: Lang) -> Vec<Found> {
         word.len() <= hay.len() && hay.windows(word.len()).any(|w| w == word)
     };
     let mut found = Vec::new();
-    for entry in entries(lang) {
+    for entry in entries(lang, also) {
         let all = words.iter().all(|word| {
             entry.folded.find(word).is_some()
                 || entry.near.iter().any(|(_, n)| has(n, word))

@@ -17,10 +17,10 @@ use super::{
     view::{El, t},
 };
 use crate::{
-    appearance::{self, Before, CURSOR_SIZES, Said, today_as},
+    appearance::{self, CURSOR_SIZES, today_as},
     lang::Lang,
-    model::{Choice, Kind, SectionId, Setting, Value},
-    store::{KeyEdit, Reading, Slot},
+    model::{Choice, SectionId, Setting, Value},
+    store::{KeyEdit, Slot},
     theme::Ink,
 };
 
@@ -29,6 +29,15 @@ use crate::{
 const SWATCH: f32 = 24.0;
 /// 9 px between the colours: their rings' room taken off.
 const SWATCH_GAP: f32 = 1.0;
+
+/// The page's own messages (#998).
+#[derive(Debug, Clone)]
+pub enum Msg {
+    /// A name of the Theme row's line: its row shown.
+    Link(&'static str),
+    /// "Rétablir Matrix": the theme's section taken out.
+    Restore,
+}
 
 impl App {
     /// "Bientôt" beside an effect not built yet (#793), its switch inert.
@@ -61,125 +70,182 @@ impl App {
         }
     }
 
-    /// The word the file says at `setting`'s slot; `None` where it says
-    /// nothing (or what it says is not understood).
-    fn word_at(&self, setting: &'static str) -> Option<String> {
-        match self.reading(Slot {
-            setting,
-            source: None,
-        }) {
-            Reading::Value(Value::Word(word)) => Some(word.to_owned()),
-            _ => None,
+    /// Choosing a theme (#998): `[appearance] theme` written, nothing
+    /// else, with no toast, the segment being its own undo; Givre and
+    /// Matrix are laid over one's own look as the file is read.
+    pub(super) fn theme_chose(&mut self, slot: Slot, value: &Value) -> Option<iced::Task<Message>> {
+        (slot.setting == appearance::THEME_ID)
+            .then(|| self.change_saying(slot, value.clone(), Some(String::new())))
+    }
+
+    pub(super) fn appearance_update(&mut self, msg: Msg) -> iced::Task<Message> {
+        match msg {
+            Msg::Link(target) => self.show_row(target),
+            Msg::Restore => {
+                self.theme_restore();
+                iced::Task::none()
+            }
         }
     }
 
-    /// Choosing a theme that changes more than itself (#431, #740): the
-    /// theme and what it changes (its accent, its windows' motion, its
-    /// wallpaper; or, leaving it, what they were) written together, one
-    /// toast saying them all, whose "Annuler" (or `Ctrl+Z`) takes them all
-    /// back. `false`: a plain change, as any other setting's.
-    pub(super) fn theme_chose(&mut self, slot: Slot, value: &Value) -> bool {
-        let (appearance::THEME_ID, Value::Word(word)) = (slot.setting, value) else {
-            return false;
+    fn layered(&self) -> Option<&crate::store::Layered> {
+        self.snapshot.as_ref().map(|s| &s.layered)
+    }
+
+    /// "Rétablir Matrix" (#998): every line of the theme's section taken
+    /// out, with a toast and its "Annuler".
+    fn theme_restore(&mut self) {
+        let Some(layered) = self.layered() else {
+            return;
         };
-        let Some(to) = Scheme::of(word) else {
-            return false;
+        let Some(layer) = layered.layer else {
+            return;
         };
-        let from = self.scheme_now();
-        let now = Said {
-            accent: self.word_at(appearance::ACCENT_ID),
-            animation: self.word_at(crate::desktops::ANIMATION),
-            picture: self
-                .snapshot
-                .as_ref()
-                .and_then(|s| s.wallpaper.picture.clone()),
-        };
-        let state = hocus_config::state_dir();
-        let before = Before::read(state.as_deref());
-        let (proposed, remember) = appearance::theme_proposes(from, to, &now, &before);
-        if proposed.is_empty() || !self.writable() {
-            return false;
+        let edits: Vec<KeyEdit> = layered
+            .lines
+            .iter()
+            .map(|key| KeyEdit {
+                key: [hocus_config::theme::SECTION, layer.word()]
+                    .into_iter()
+                    .map(str::to_owned)
+                    .chain(key.iter().cloned())
+                    .collect(),
+                value: None,
+            })
+            .collect();
+        if edits.is_empty() {
+            return;
         }
-        remember.write(state.as_deref());
         let lang = self.lang;
-        let mut said = vec![self.said_change(slot, value)];
-        let mut edits = vec![KeyEdit {
-            key: vec!["appearance".into(), "theme".into()],
-            value: Some(format!("\"{}\"", to.word())),
-        }];
-        for (key, word) in proposed {
-            said.push(self.said_key(key, word.as_deref()));
-            edits.push(KeyEdit {
-                key: key.iter().map(|k| (*k).to_owned()).collect(),
-                value: word.map(|w| format!("\"{w}\"")),
-            });
-        }
-        let theme_name = slot.setting().map_or("", |s| s.name.get(lang));
-        let then = self.said_value(slot);
-        let done = said.join(" · ");
-        let keys_said = KeysSaid {
-            undone: words::undone_is_back_to(
-                lang,
-                words::UndoneIsBackTo {
-                    theme_name,
-                    then: &then,
-                },
-            ),
-            redone: words::redone(lang, &done),
+        let name = appearance::layer_name(layer, lang);
+        let done = words::theme_restored(lang, name);
+        let said = KeysSaid {
+            undone: words::theme_restore_undone(lang, name),
+            redone: done.clone(),
             done,
             row: appearance::THEME_ID,
         };
-        self.ask_keys(edits, keys_said, Doing::New, None);
-        true
+        self.ask_keys(edits, said, Doing::New, None);
     }
 
-    /// "Thème : Givre", as a theme's toast says each of its changes.
-    fn said_change(&self, slot: Slot, value: &Value) -> String {
-        let Some(setting) = slot.setting() else {
-            return String::new();
-        };
-        let name = setting.name.get(self.lang);
-        let now = setting.say(value, self.lang);
-        words::text(self.lang, words::TextArgs { name, now: &now })
+    /// The chip of a row whose key the theme lays (#998): what it says,
+    /// and whether it is adjusted there.
+    pub(super) fn theme_chip_said(&self, setting: &Setting) -> Option<(String, bool)> {
+        let key = setting.places.all().first()?.key;
+        self.layer_chip_said(key)
     }
 
-    /// What a theme's toast says of `key` set to `word` (`None`: its
-    /// default): "Couleur d'accent : Vert phosphore", "Fond d'écran : Pluie".
-    fn said_key(&self, key: [&str; 2], word: Option<&str>) -> String {
+    fn layer_chip_said<S: AsRef<str>>(&self, key: &[S]) -> Option<(String, bool)> {
+        let (layer, adjusted) = self.layered()?.at(key)?;
         let lang = self.lang;
-        if key == appearance::PICTURE_KEY {
-            let picture = word
-                .and_then(|w| hocus_link::wallpaper::Picture::of(w).ok())
-                .unwrap_or_default();
-            let name = crate::wallpaper::name_of(&picture, lang);
-            return words::wallpaper(lang, &name);
-        }
-        let id = if key == appearance::ACCENT_KEY {
-            appearance::ACCENT_ID
+        let name = appearance::layer_name(layer, lang);
+        Some(if adjusted {
+            (words::adjusted_for(lang, name), true)
         } else {
-            crate::desktops::ANIMATION
+            (words::for_theme(lang, name), false)
+        })
+    }
+
+    pub(super) fn theme_chip<'a>(&self, setting: &Setting) -> Option<El<'a>> {
+        let key = setting.places.all().first()?.key;
+        self.layer_chip(key)
+    }
+
+    /// The chip for `key`, while a themed theme lays it: "pour Matrix",
+    /// dim; "ajusté pour Matrix", in the accent.
+    pub(super) fn layer_chip<'a, S: AsRef<str>>(&self, key: &[S]) -> Option<El<'a>> {
+        let (said, adjusted) = self.layer_chip_said(key)?;
+        let ink = if adjusted { ACCENT.get() } else { DIM.get() };
+        Some(
+            container(t(said, 10.5, ink).font(BOLD))
+                .padding([1, 6])
+                .style(move |_: &Theme| container::Style {
+                    background: Some(Background::Color(if adjusted {
+                        Ink::Accent(0.14).get()
+                    } else {
+                        crate::theme::ink(rgba(255, 255, 255, 0.07))
+                    })),
+                    border: border(5.0, 0.0, Color::TRANSPARENT),
+                    ..container::Style::default()
+                })
+                .into(),
+        )
+    }
+
+    /// A screen's wallpaper as the Theme row's line names it: "le fond du
+    /// portable", "le fond de l’écran externe", else by its name.
+    fn screen_wallpaper_said(&self, output: &str) -> String {
+        let lang = self.lang;
+        let screen = self
+            .screens_list()
+            .and_then(|known| known.list.iter().find(|s| s.name == output));
+        match screen {
+            Some(s) if s.built_in => words::THE_LAPTOP_S_WALLPAPER.get(lang).to_owned(),
+            Some(s) if s.inches().is_some() => {
+                words::THE_EXTERNAL_SCREEN_S_WALLPAPER.get(lang).to_owned()
+            }
+            Some(s) => words::the_wallpaper_of(lang, s.title(lang)),
+            None => words::the_wallpaper_of(lang, output),
+        }
+    }
+
+    /// The Theme row's line (#998), while the theme laid has adjustments.
+    pub(super) fn theme_line(&self) -> Option<appearance::ThemeLine> {
+        appearance::theme_line(self.layered()?, self.lang, |o| {
+            self.screen_wallpaper_said(o)
+        })
+    }
+
+    /// Under the Theme row's segments: "Ajusté pour Matrix : …, ….
+    /// Rétablir Matrix", each name a link to its row.
+    pub(super) fn theme_row_extra(&self, setting: &Setting) -> Option<El<'_>> {
+        if setting.id != appearance::THEME_ID {
+            return None;
+        }
+        let line = self.theme_line()?;
+        let inert = !self.writable();
+        let link = |said: String, msg: Msg, enabled: bool, id: String| -> El<'_> {
+            let mut b = button(t(said, 12.5, MINT.get()).font(SEMIBOLD))
+                .padding([0, 2])
+                .style(|_, status| button::Style {
+                    background: matches!(status, button::Status::Hovered)
+                        .then(|| Background::Color(crate::theme::ink(rgba(255, 255, 255, 0.05)))),
+                    text_color: TEXT.get(),
+                    border: border(5.0, 0.0, Color::TRANSPARENT),
+                    ..button::Style::default()
+                });
+            if enabled {
+                b = b.on_press(Message::Appearance(msg));
+            }
+            container(b).id(id).into()
         };
-        let Some(setting) = crate::model::setting(id) else {
-            return String::new();
-        };
-        let default = setting.places.of(crate::model::Source::Ac).default.clone();
-        // The word as one of the setting's own (they are `'static`).
-        let value = word
-            .and_then(|w| match &setting.kind {
-                Kind::Segmented(choices) | Kind::Menu(choices) => choices
-                    .iter()
-                    .find(|c| matches!(c.value, Value::Word(v) if v == w))
-                    .map(|c| c.value.clone()),
-                Kind::Swatches => Accent::of(w).map(|a| Value::Word(a.word())),
-                _ => None,
-            })
-            .unwrap_or(default);
-        self.said_change(
-            Slot {
-                setting: id,
-                source: None,
-            },
-            &value,
+        let mut parts: Vec<El<'_>> = vec![t(line.lead, 12.5, DIM.get()).into()];
+        let count = line.items.len();
+        for (i, (name, row)) in line.items.into_iter().enumerate() {
+            let said = if i + 1 < count {
+                format!("{name},")
+            } else {
+                format!("{name}.")
+            };
+            parts.push(link(
+                said,
+                Msg::Link(row),
+                true,
+                format!("theme-link:{row}"),
+            ));
+        }
+        parts.push(link(
+            line.restore,
+            Msg::Restore,
+            !inert,
+            "theme-restore".to_owned(),
+        ));
+        Some(
+            iced::widget::Row::with_children(parts)
+                .spacing(2)
+                .align_y(Alignment::Center)
+                .wrap()
+                .into(),
         )
     }
 

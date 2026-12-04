@@ -1272,24 +1272,69 @@ desktop following; an accent among six (bar.md §13 gives every value).
   wallpaper's (6.3, below; Nuit's `#7A96E0` by default); the windows' rims and grips, drawn over the wallpaper, keep
   their colours; the screen around a capture stays dimmed dark.
 - **Givre and Matrix** (#740, #431, bar.md §13): themes of the shell's
-  own; the window keeps the dark look, only its accent changes. Choosing
-  one is one change of several keys (`theme_proposes` in
-  `appearance.rs`, called whenever the theme's segment changes), written
-  together:
+  own; the window keeps the dark look, only its accent changes. A themed
+  theme is **a layer over one's own look** (#998, decided 2026-12-04;
+  mockup `s998`): it is never written into one's own keys, so trying
+  themes loses nothing.
+  - **The keys it lays**, a fixed list in `hocus-config` (Dark and Light
+    lay none):
 
-  | Theme | `accent` | `[windows] animation` | `[wallpaper] picture` (over a built-in only) |
-  |---|---|---|---|
-  | Givre | `"ice"` | `"frost"` | `"aurora"` |
-  | Matrix | `"phosphor"` | `"rain"` | `"rain"` |
+    | Key | Givre | Matrix |
+    |---|---|---|
+    | `[appearance] accent` | `"ice"` | `"phosphor"` |
+    | `[windows] animation` | `"frost"` | `"rain"` |
+    | `[wallpaper] picture` and every `[outputs.NAME] wallpaper` | `"aurora"` | `"rain"` |
+    | `[effects] flames`, `shatter` (they close a window in the theme's place) | `false` | `false` |
+    | `[effects] rain-on-glass`, `koi`, `aurora` (drawn opaque in the wallpaper's place) | `false` | `false` |
 
-  What each replaced is kept in `$XDG_STATE_HOME/hocuspanda/theme-before`;
-  one toast says them all ("Thème : Matrix · Couleur d'accent : Vert
-  phosphore · Ouvrir et fermer : Pluie · Fond d'écran : Pluie") and its
-  "Annuler" (or `Ctrl+Z`) takes them all back. Leaving the theme gives
-  back each key that still holds the theme's value (its line taken out
-  where there was none); one changed meanwhile stays. A picture of one's
-  own is never replaced. From one themed theme to the other, the first's
-  are given back, then the second's set.
+  - **What a key reads** under a themed theme: the theme's adjustment if
+    `[themes.<theme>]` has one, else the theme's value above; every other
+    key, one's own, as under Dark and Light. One function of
+    `hocus-config` resolves it, and the compositor (closing effect,
+    wallpaper, effects), the shell (accent) and the Settings read
+    through it; nothing reads these keys directly.
+  - **Choosing a theme writes `[appearance] theme`, nothing else**: no
+    toast, the segment being its own undo. Leaving it shows one's own
+    keys as they were; coming back shows its adjustments again.
+  - **A change under a themed theme**, of a key it lays, is written in
+    its section, with the same key names, by every writer (the
+    Settings, `hocus`, the agents' `set_setting`; one function of
+    `hocus-config` says where):
+
+    ```toml
+    [themes.matrix]
+    effects.flames = true
+    outputs."HDMI-A-1".wallpaper = "night"
+    ```
+
+    A value set back to the theme's removes its line, the last one its
+    section. Any other key is one's own, shared by every theme.
+  - **Not laid**, because they add to the look and hide nothing of it:
+    snow, fireflies, daylight, desktops in depth, the garlands, jelly,
+    the moments, the creatures; the plain colour, the fit, the lock's own
+    picture, `[wallpaper] animate` and `on-battery` (the theme's
+    background then drawn still). Reduced motion and high contrast win as
+    they do. A picture of one's own is never replaced; one named in one's
+    own keys or in a theme's section is in use for the gallery.
+  - **The mark**: under Givre or Matrix, each row of a key it lays (the
+    accent and the five effects on this page, "Ouvrir et fermer" on
+    Desktops and windows, each screen's picture on the Wallpaper page)
+    carries a `--dim` chip "pour Matrix"; adjusted, "ajusté pour
+    Matrix", in the accent.
+  - **The Theme row's line**, under its segments, while the theme has
+    adjustments: "Ajusté pour Matrix : le fond de l’écran externe, Fermer
+    en flammes. Rétablir Matrix", each name a link to its row; absent
+    otherwise. "Rétablir Matrix" removes `[themes.matrix]`, with a toast
+    ("Matrix rétabli : ses ajustements sont effacés.") and its "Annuler"
+    (`Ctrl+Z`). The chips and the line are read from the file as it is:
+    a section written by hand shows. The search finds the Theme row by
+    "thème", "ajusté", "rétablir" while it has its line.
+  - **From the earlier model**: once, at the session's start, an
+    existing `$XDG_STATE_HOME/hocuspanda/theme-before` is taken over:
+    under Givre or Matrix, each key it remembers is written back as
+    one's own from it, and a key no longer holding the theme's value
+    goes into the theme's section; then the file is removed (removed
+    only under Dark or Light). `theme_proposes` and its toast go.
 
 ## Accessibilité (#422, #423, #424)
 

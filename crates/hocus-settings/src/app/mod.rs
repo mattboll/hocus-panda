@@ -371,6 +371,8 @@ pub enum Message {
     Account(account::Msg),
     /// The desktops and windows' page (6.14).
     Desktops(desktops_page::Msg),
+    /// The appearance page's (6.2): the Theme row's line (#998).
+    Appearance(appearance_page::Msg),
     /// The screenshots and clipboard's page (6.17).
     Captures(captures_page::Msg),
     /// The weather's page (#814).
@@ -957,8 +959,8 @@ impl App {
             }
             Message::Choose(slot, value) => {
                 self.menu = None;
-                if self.theme_chose(slot, &value) {
-                    return Task::none();
+                if let Some(task) = self.theme_chose(slot, &value) {
+                    return task;
                 }
                 self.bar_chose(slot, &value);
                 self.agents_chose(slot, &value);
@@ -1034,6 +1036,7 @@ impl App {
             Message::Time(msg) => self.time_update(msg),
             Message::Account(msg) => self.account_update(msg),
             Message::Desktops(msg) => self.desktops_update(msg),
+            Message::Appearance(msg) => self.appearance_update(msg),
             Message::Captures(msg) => self.captures_update(msg),
             Message::Weather(msg) => self.weather_update(msg),
             Message::Agenda(msg) => self.agenda_update(msg),
@@ -1340,7 +1343,12 @@ impl App {
 
     /// The same, its toast saying `say` instead of the setting and its
     /// value, when given.
-    fn change_saying(&mut self, slot: Slot, value: Value, say: Option<String>) -> Task<Message> {
+    pub(super) fn change_saying(
+        &mut self,
+        slot: Slot,
+        value: Value,
+        say: Option<String>,
+    ) -> Task<Message> {
         if !self.writable() {
             return Task::none();
         }
@@ -1768,7 +1776,17 @@ impl App {
     }
 
     fn search(&mut self, query: String) {
-        self.results = search::find(&query, self.lang);
+        // The Theme row is found by "ajusté", "rétablir" while it has its
+        // line (#998).
+        let also: &[(&str, &[&str])] = if self.theme_line().is_some() {
+            &[(
+                crate::appearance::THEME_ID,
+                crate::appearance::ADJUSTED_WORDS,
+            )]
+        } else {
+            &[]
+        };
+        self.results = search::find_also(&query, self.lang, also);
         self.query = query;
         self.selected = 0;
         self.opened = None;
@@ -1797,7 +1815,7 @@ impl App {
     }
 
     /// `setting`'s row centred on its page, then lit.
-    fn show_row(&mut self, setting: &'static str) -> Task<Message> {
+    pub(super) fn show_row(&mut self, setting: &'static str) -> Task<Message> {
         if let Some(s) = crate::model::setting(setting) {
             self.go(Page::Section(s.section));
             // A shortcut's row is on the shortcuts' sub-page.
