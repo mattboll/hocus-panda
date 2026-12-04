@@ -352,6 +352,52 @@ pub fn launch(launch: hocus_link::Launch, terminal: Option<String>, env: Env) {
     launch_watched(launch, terminal, env, |_| {});
 }
 
+/// How many applications [`launch_watched`] started in this process run
+/// still, from before their thread starts until they ended: the
+/// in-process harness waits for none to, so that a test's applications do
+/// not outlive it (#979).
+static LAUNCHED: (std::sync::Mutex<usize>, std::sync::Condvar) =
+    (std::sync::Mutex::new(0), std::sync::Condvar::new());
+
+/// One application of [`LAUNCHED`]; it ends when this is dropped, with its
+/// thread or with the closure a thread could not be started for.
+struct Launched;
+
+impl Launched {
+    fn start() -> Self {
+        *LAUNCHED
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) += 1;
+        Self
+    }
+}
+
+impl Drop for Launched {
+    fn drop(&mut self) {
+        let mut count = LAUNCHED
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *count = count.saturating_sub(1);
+        LAUNCHED.1.notify_all();
+    }
+}
+
+/// Waits until no application [`launch_watched`] started runs, `timeout`
+/// at most: whether none does.
+pub fn wait_none_launched(timeout: std::time::Duration) -> bool {
+    let count = LAUNCHED
+        .0
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (count, _) = LAUNCHED
+        .1
+        .wait_timeout_while(count, timeout, |n| *n > 0)
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    *count == 0
+}
+
 /// What became of an application started by [`launch_watched`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
@@ -372,7 +418,9 @@ pub fn launch_watched(
     env: Env,
     said: impl Fn(Outcome) + Send + 'static,
 ) {
+    let runs = Launched::start();
     on_a_thread(format!("launch {}", launch.id), move || {
+        let _runs = runs;
         let Some(mut cmd) = command_for(&launch, terminal, &env) else {
             said(Outcome::Failed);
             return;

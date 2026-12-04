@@ -472,6 +472,8 @@ enum Message {
     /// its new scale after this update.
     Fitted,
     Resized(window::Id, Size),
+    /// A lock surface closed, by the compositor too: the lock forgets it.
+    LockClosed(window::Id),
     /// A screen moved on in giving its name ([`outputs`]).
     Screens,
     /// A key went to another surface than the one holding the keyboard:
@@ -623,6 +625,10 @@ impl Shell {
                 Task::batch(ids.into_iter().map(|id| self.fit(id)))
             }
             Message::Screens => self.screens_named(),
+            Message::LockClosed(id) => {
+                let effects = self.lock.update(lock::Told::Closed(id), self.now);
+                Task::batch(popover::messages(effects).into_iter().map(Task::done))
+            }
             // Its update is the wake: iced_exwlshell redraws every surface
             // after one.
             Message::Keys | Message::Fitted => Task::none(),
@@ -719,7 +725,7 @@ impl Shell {
                     }
                 }
                 column::moved();
-                Task::batch(asked.into_iter().map(Task::done))
+                Task::batch(asked.into_iter().map(layer::when_open))
             }
             // The words and the formats: every surface draws again in them.
             ToShell::Locale(locale) => {
@@ -1699,7 +1705,18 @@ fn is_bar(id: window::Id) -> bool {
 /// opening is not: it would draw every surface again. The other surfaces'
 /// sizes, for those fitted to their screen (`layer::sized`).
 fn bar_sizes() -> Subscription<Message> {
-    iced::event::listen_with(|event, _, id| match event {
+    iced::event::listen_with(|event, _, id| {
+        // What the effects' streams ask of it waits for it (#993).
+        if let iced::Event::Window(window::Event::Opened { .. }) = event {
+            layer::opened(id);
+        }
+        sizes(event, id)
+    })
+}
+
+/// What a surface's opening, resizing or closing changes.
+fn sizes(event: iced::Event, id: window::Id) -> Option<Message> {
+    match event {
         // iced says a surface's size in the compositor's pixels: the bar's
         // in the pixels it lays itself out in, at the text size.
         iced::Event::Window(window::Event::Opened { size, .. }) if is_bar(id) => {
@@ -1724,13 +1741,13 @@ fn bar_sizes() -> Subscription<Message> {
             layer::sized(id, size).then_some(Message::Fitted)
         }
         // Closed by the compositor too (its screen gone): its anchor
-        // forgotten.
+        // forgotten, and a lock surface by the lock (an update draws every
+        // surface again: only then).
         iced::Event::Window(window::Event::Closed) => {
-            layer::closed(id);
-            None
+            layer::closed(id).then_some(Message::LockClosed(id))
         }
         _ => None,
-    })
+    }
 }
 
 /// The time zone, as it changes: a thread waits on the system's file.

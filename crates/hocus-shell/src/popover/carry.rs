@@ -9,8 +9,15 @@ use super::*;
 pub fn effects() -> impl iced::futures::Stream<Item = crate::Message> {
     use iced::futures::SinkExt;
     iced::stream::channel(16, async |mut output| {
-        let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
-        *EFFECTS.lock().unwrap_or_else(PoisonError::into_inner) = Some(sender);
+        let taken = EFFECTS
+            .receiver
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        let Some(mut receiver) = taken else {
+            tracing::warn!("the popovers' effects are carried already");
+            return;
+        };
         loop {
             let deadline = with(|c| c.deadline());
             let deadline = [
@@ -47,6 +54,7 @@ pub fn effects() -> impl iced::futures::Stream<Item = crate::Message> {
                 return;
             };
             for message in effects.into_iter().flat_map(carry_out) {
+                crate::layer::until_open(&message).await;
                 if output.send(message).await.is_err() {
                     return;
                 }

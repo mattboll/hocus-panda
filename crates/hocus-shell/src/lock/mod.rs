@@ -65,6 +65,10 @@ pub enum Told {
     /// The screens changed while locked: a new one gets the clock, one
     /// gone takes its surface with it.
     Screens(Known),
+    /// Surface `id` closed, by the compositor too (its screen gone or
+    /// turned off): if it was the lock's, the lock forgets it, so that its
+    /// screen back gets a new one (#989).
+    Closed(window::Id),
     /// The compositor's `unlocked`: the lock's surfaces go, what waited
     /// goes on.
     End,
@@ -95,6 +99,13 @@ impl Locked {
                 .as_mut()
                 .map(|lock| surfaces(lock, &screens))
                 .unwrap_or_default(),
+            Told::Closed(id) => {
+                if let Some(lock) = &mut self.lock {
+                    lock.surfaces.retain(|_, s| *s != id);
+                }
+                self.sizes.remove(&id);
+                Vec::new()
+            }
             Told::End => self.end(),
         };
         crate::a11y::shown(crate::a11y::Shown::Lock(self.lock.clone()));
@@ -177,11 +188,17 @@ impl Surface for Lent<Locked> {
     }
 }
 
-/// The surfaces opened or closed for `screens`.
+/// The surfaces opened or closed for `screens`: those of them on the
+/// desktop, as the compositor says (a screen off keeps its name).
 fn surfaces(lock: &mut Lock, screens: &Known) -> Vec<Effect> {
     let mut effects = Vec::new();
+    let on = &lock.shown.screens;
     let names: Vec<String> = match screens {
-        crate::outputs::Known::Names(names) => names.clone(),
+        crate::outputs::Known::Names(names) => names
+            .iter()
+            .filter(|n| on.is_empty() || on.contains(n))
+            .cloned()
+            .collect(),
         crate::outputs::Known::Unknowable => vec![crate::ALONE.to_owned()],
     };
     let gone: Vec<String> = lock
@@ -322,6 +339,7 @@ mod tests {
             live: false,
             motion: true,
             output: "eDP-1".into(),
+            screens: Vec::new(),
         }
     }
 
@@ -365,6 +383,48 @@ mod tests {
         assert!(locked.update(Told::Screens(one), now).is_empty());
     }
 
+    /// A screen off keeps its name (#989): the lock covers it only while
+    /// the compositor says it is on the desktop; its surface closed by the
+    /// compositor is forgotten, and the screen back gets a new one.
+    #[test]
+    fn a_screen_back_gets_a_new_surface() {
+        let mut locked = Locked::default();
+        let now = Instant::now();
+        let known = Known::Names(vec!["eDP-1".into(), "DP-1".into()]);
+        let on = |names: &[&str]| LockShown {
+            screens: names.iter().map(|n| (*n).to_owned()).collect(),
+            ..shown(LockPhase::Idle, 0)
+        };
+        let opened = |effects: Vec<Effect>| -> Vec<(window::Id, String)> {
+            effects
+                .into_iter()
+                .filter_map(|e| match e {
+                    Effect::LockSurface { id, output, .. } => Some((id, output)),
+                    _ => None,
+                })
+                .collect()
+        };
+        let first = opened(locked.update(Told::Shown(on(&["eDP-1", "DP-1"]), known.clone()), now));
+        assert_eq!(first.len(), 2);
+        let panel = first
+            .iter()
+            .find(|(_, o)| o == "eDP-1")
+            .map(|(id, _)| *id)
+            .expect("the panel's surface");
+        // The lid closed: the compositor closes the panel's surface, and
+        // says the panel is off.
+        assert!(locked.update(Told::Closed(panel), now).is_empty());
+        assert_eq!(locked.output_of(panel), None);
+        let off = locked.update(Told::Shown(on(&["DP-1"]), known.clone()), now);
+        assert!(opened(off).is_empty(), "a surface on a screen off");
+        // The lid opened: the panel gets a new surface.
+        let back = opened(locked.update(Told::Shown(on(&["eDP-1", "DP-1"]), known), now));
+        assert!(
+            matches!(back.as_slice(), [(id, o)] if *id != panel && o == "eDP-1"),
+            "{back:?}"
+        );
+    }
+
     #[test]
     fn a_surface_a_screen_new_ones_get_theirs() {
         let shown = LockShown {
@@ -378,6 +438,7 @@ mod tests {
             live: false,
             motion: false,
             output: "eDP-1".into(),
+            screens: Vec::new(),
         };
         let mut lock = Lock {
             shown,

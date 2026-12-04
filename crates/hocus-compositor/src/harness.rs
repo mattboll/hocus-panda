@@ -44,8 +44,25 @@ pub struct Headless {
     _runtime_dir: RuntimeDir,
     /// Milliseconds for input events' times.
     time: u32,
+    /// Dropped once the loop and its connections are.
+    _launched: LaunchedEnd,
     /// Last, so dropped once the loop and its connections are.
     _shell: ShellEnd,
+}
+
+/// Waits, when the harness is dropped, for the applications it started
+/// to end: they do once their connections close, a moment after the test
+/// that started them, which they would outlive otherwise, a leak to
+/// nextest (#979).
+#[derive(Debug)]
+struct LaunchedEnd;
+
+impl Drop for LaunchedEnd {
+    fn drop(&mut self) {
+        if !crate::programs::wait_none_launched(Duration::from_secs(5)) {
+            tracing::warn!("an application still runs 5 s after its compositor stopped");
+        }
+    }
 }
 
 /// Waits, when the harness is dropped, for its shell to end: it does once
@@ -66,6 +83,22 @@ impl Drop for Headless {
     /// holds its render node open now.
     fn drop(&mut self) {
         crate::test_gpu::check_none_open();
+        // Every client let go, as a compositor that ends lets them go: its
+        // copy of each connection's end (`ClientState::peer`) closes now.
+        // Left to the display's drop, it did not for a client whose data
+        // smithay still held (the seat's selection follows the keyboard,
+        // and the seat outlives the harness through its own resources):
+        // the Settings kept its connection, and ran on past its test
+        // (#979).
+        let backend = self.app.state.display_handle.backend_handle();
+        let mut clients = Vec::new();
+        backend.with_all_clients(|client| clients.push(client));
+        for client in clients {
+            backend.kill_client(
+                client,
+                smithay::reexports::wayland_server::backend::DisconnectReason::ConnectionClosed,
+            );
+        }
     }
 }
 
@@ -200,6 +233,9 @@ impl Headless {
             shell,
             session_bus: bus,
             system_bus: system,
+            // Not December: the garlands' question waits for the test's
+            // date (`holidays_date`), whatever the day it runs (#991).
+            date: Some(jiff::civil::date(2026, 6, 15)),
         })?;
         let shell = ShellEnd(started.app.state.shell.running.clone());
         Ok(Self {
@@ -207,6 +243,7 @@ impl Headless {
             app: started.app,
             _runtime_dir: started.runtime_dir,
             time: 0,
+            _launched: LaunchedEnd,
             _shell: shell,
         })
     }
@@ -3154,6 +3191,32 @@ impl Headless {
             .headless_mut()
             .context("not headless")?
             .plug(name, None, None, state)
+    }
+
+    /// A `wl_output` named `name` for no screen, as one that failed to
+    /// light left until #988 (its global made before it was lit): clients
+    /// that find a screen by its name may find that one.
+    pub fn leave_stray_output(&mut self, name: &str) {
+        let output = Output::new(
+            name.to_owned(),
+            smithay::output::PhysicalProperties {
+                size: (0, 0).into(),
+                subpixel: smithay::output::Subpixel::Unknown,
+                make: "Hocuspanda".into(),
+                model: "Headless".into(),
+            },
+        );
+        output.change_current_state(
+            Some(smithay::output::Mode {
+                size: (1920, 1080).into(),
+                refresh: 60_000,
+            }),
+            None,
+            None,
+            None,
+        );
+        // The global keeps the output: nothing removes it.
+        output.create_global::<State>(&self.app.state.display_handle);
     }
 
     /// A screen of `spec`, who `identity` says (its EDID's make, model and

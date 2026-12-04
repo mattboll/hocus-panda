@@ -962,9 +962,15 @@ As built (#536), in this order, in the same turn of the loop:
 Nothing names the screen's `wl_output` after its `global_remove`: a
 client that drops it then (kitty does) gets such an event's output as
 null, and kitty crashed on it. A layer surface asked for on that output
-meanwhile is closed at once. `tests/unplug_clients.rs` checks the order
-with a client bound to every output, and runs kitty and foot when they
-are installed.
+meanwhile goes to the screen of the same name if one is plugged back:
+a client that finds a screen by its name may still be given the old
+output (#988). Otherwise one of the bar's own surfaces goes where it
+would asked for on no screen (below), and any other is closed at once.
+A screen's global is made only once the screen is lit: one that fails
+to light leaves no `wl_output` of its name behind. `tests/unplug_clients.rs`
+checks the order with a client bound to every output, plugs a screen
+back while an old output of its name stays and checks that its bar is
+drawn there, and runs kitty and foot when they are installed.
 
 A screen plugged back gets its bar on it, wherever the pointer is
 (#540). The shell's toolkit finds a screen by its xdg-output name, which

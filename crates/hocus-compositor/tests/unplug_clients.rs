@@ -1016,11 +1016,18 @@ fn a_bar_surface_asked_on_no_screen_goes_to_the_screen_lacking_it() -> anyhow::R
     Ok(())
 }
 
-/// The shell's bar on the screen unplugged is closed there and drawn on
-/// the screen left; plugged back, the bar is that screen's again. The
-/// shell stays linked throughout.
-#[test]
-fn the_shells_bar_closed_with_its_screen_is_drawn_on_the_other() -> anyhow::Result<()> {
+/// The screens of each of the bar's surfaces.
+fn whole_on(hp: &Headless) -> Vec<Vec<String>> {
+    BAR_PARTS
+        .iter()
+        .map(|n| hp.layer_rects(n).into_iter().map(|(o, _)| o).collect())
+        .collect()
+}
+
+/// The compositor on two screens with the real shell, drawing on the CPU;
+/// the shell's home and configuration in the directory given back, to be
+/// kept as long as it runs.
+fn shell_on_two_screens() -> anyhow::Result<(Headless, tempfile::TempDir)> {
     let shell = common::shell_program();
     let dir = tempfile::tempdir()?;
     let mut env = vec![("ICED_BACKEND", "tiny-skia".to_owned())];
@@ -1035,7 +1042,7 @@ fn the_shells_bar_closed_with_its_screen_is_drawn_on_the_other() -> anyhow::Resu
         env.push((var, place.display().to_string()));
     }
     let shell = common::shell_script(dir.path(), &shell, &env)?;
-    let mut hp = Headless::start_with_shell(
+    let hp = Headless::start_with_shell(
         HeadlessConfig {
             outputs: vec![OutputSpec::new(1920, 1080), OutputSpec::new(1920, 1080)],
             renderer: RendererChoice::Pixman,
@@ -1044,6 +1051,20 @@ fn the_shells_bar_closed_with_its_screen_is_drawn_on_the_other() -> anyhow::Resu
         hocus_compositor::Config::default(),
         Some(shell),
     )?;
+    Ok((hp, dir))
+}
+
+/// Each of the bar's surfaces on `screen` alone.
+fn only(screen: &str) -> Vec<Vec<String>> {
+    vec![vec![screen.to_owned()]; BAR_PARTS.len()]
+}
+
+/// The shell's bar on the screen unplugged is closed there and drawn on
+/// the screen left; plugged back, the bar is that screen's again. The
+/// shell stays linked throughout.
+#[test]
+fn the_shells_bar_closed_with_its_screen_is_drawn_on_the_other() -> anyhow::Result<()> {
+    let (mut hp, _dir) = shell_on_two_screens()?;
     let bar_on =
         |hp: &Headless| -> Vec<String> { hp.bar_surfaces().into_iter().map(|(o, _)| o).collect() };
     // The screens of each of the bar's surfaces. Its first one shows before
@@ -1051,13 +1072,6 @@ fn the_shells_bar_closed_with_its_screen_is_drawn_on_the_other() -> anyhow::Resu
     // shell's toolkit no longer knows the name they are asked for by, and
     // asks for them on no screen (#751). So the test waits for the whole
     // bar before it unplugs a screen.
-    let whole_on = |hp: &Headless| -> Vec<Vec<String>> {
-        BAR_PARTS
-            .iter()
-            .map(|n| hp.layer_rects(n).into_iter().map(|(o, _)| o).collect())
-            .collect()
-    };
-    let only = |screen: &str| vec![vec![screen.to_owned()]; BAR_PARTS.len()];
     let drawn = hp.dispatch_until(Duration::from_secs(20), |hp| {
         hp.shell_connected() && whole_on(hp) == only(FIRST)
     })?;
@@ -1122,6 +1136,38 @@ fn the_shells_bar_closed_with_its_screen_is_drawn_on_the_other() -> anyhow::Resu
         hp.bar_parts_asked_nowhere(),
         0,
         "the bar's surfaces asked for on no screen"
+    );
+    assert!(hp.shell_connected(), "the shell went");
+    Ok(())
+}
+
+/// A screen that goes and comes back within a second while an old
+/// `wl_output` of its name is still there (#988: one left by the screen
+/// failing to light as the machine woke up). The shell's toolkit asks for
+/// the bar on that old output, found by the name: the bar is drawn on the
+/// screen that came back, not closed and gone from every screen.
+#[test]
+fn a_screen_back_while_an_old_output_of_its_name_stays_gets_its_bar() -> anyhow::Result<()> {
+    let (mut hp, _dir) = shell_on_two_screens()?;
+    let drawn = hp.dispatch_until(Duration::from_secs(20), |hp| {
+        hp.shell_connected() && whole_on(hp) == only(FIRST)
+    })?;
+    assert!(drawn, "the bar on the first screen: {:?}", whole_on(&hp));
+
+    hp.unplug(FIRST)?;
+    let moved = hp.dispatch_until(WAIT, |hp| whole_on(hp) == only(SECOND))?;
+    assert!(moved, "the bar on the second screen: {:?}", whole_on(&hp));
+    hp.leave_stray_output(FIRST);
+    // The shell learns the old output's name before the screen is back.
+    wait(&mut hp, Duration::from_millis(300))?;
+    hp.plug(FIRST)?;
+    let back = hp.dispatch_until(WAIT, |hp| whole_on(hp) == only(FIRST))?;
+    assert!(back, "the bar on the screen back: {:?}", whole_on(&hp));
+    wait(&mut hp, Duration::from_millis(300))?;
+    assert_eq!(
+        whole_on(&hp),
+        only(FIRST),
+        "the bar stays on the screen back"
     );
     assert!(hp.shell_connected(), "the shell went");
     Ok(())

@@ -2315,6 +2315,82 @@ pub fn click_on(hp: &mut Headless, at: (f64, f64), namespace: &str) -> anyhow::R
     Ok(())
 }
 
+/// A click at `at` from the top left of the shell's surface of
+/// `namespace`, wherever that surface is when it takes the pointer there:
+/// for one that moves after it shows. A bubble opened while the one
+/// above leaves goes under it, and moves up once it is gone: a click
+/// where it showed first missed it (#996).
+pub fn click_in(hp: &mut Headless, namespace: &str, at: (f64, f64)) -> anyhow::Result<()> {
+    let start = std::time::Instant::now();
+    loop {
+        let place = hp.layer_rects(namespace).first().map(|(_, r)| *r);
+        if let Some(r) = place {
+            let point = (f64::from(r.x) + at.0, f64::from(r.y) + at.1);
+            hp.pointer_move(point.0 - 1.0, point.1);
+            hp.pointer_move(point.0, point.1);
+            wait(hp, Duration::from_millis(30))?;
+            // Still there, drawn there, and taking the pointer ([`over`]).
+            let still = hp.layer_rects(namespace).first().map(|(_, r)| *r) == place;
+            if still
+                && hp.pointer_layer().as_deref() == Some(namespace)
+                && hp.undrawn_at(point.0, point.1).is_empty()
+            {
+                hp.button(BTN_LEFT, true);
+                hp.button(BTN_LEFT, false);
+                return Ok(());
+            }
+        } else {
+            wait(hp, Duration::from_millis(30))?;
+        }
+        anyhow::ensure!(
+            start.elapsed() < Duration::from_secs(15),
+            "{namespace} never took the pointer at {at:?} in it: {:?}; placed: {place:?}",
+            hp.pointer_layer(),
+        );
+    }
+}
+
+/// The bubble that shows saying `summary`: its namespace, and the kit's
+/// dump of it once it is drawn. The stack says its title and number, the
+/// kit its controls after it; by its number, its own surface's, another
+/// may show beside it.
+pub fn bubble_dump(log: &Path, summary: &str) -> Option<(String, serde_json::Value)> {
+    let text = logged(log);
+    let title = format!("title=\"{summary}\"");
+    let lines: Vec<&str> = text.lines().collect();
+    let shows = lines
+        .iter()
+        .rposition(|l| l.contains("a bubble shows") && l.contains(&title))?;
+    let line = lines[shows..]
+        .iter()
+        .rev()
+        .find(|l| l.contains(" shows {") && l.contains("bubble:Close"))?;
+    let at = line.find(" shows {")? + " shows ".len();
+    let dump = serde_json::from_str(&line[at..]).ok()?;
+    let serial = lines[shows].split(" serial=").nth(1)?;
+    let serial = serial
+        .split(|c: char| !c.is_ascii_digit())
+        .next()?
+        .parse()
+        .ok()?;
+    Some((hocus_link::bubble_namespace(serial), dump))
+}
+
+/// A click on the control `id` (`bubble:Action(open)`) of `bubble`
+/// ([`bubble_dump`]), where the bubble is as it is clicked: it moves up as
+/// one above it goes (#996).
+pub fn press_in_bubble(
+    hp: &mut Headless,
+    (namespace, dump): &(String, serde_json::Value),
+    id: &str,
+) -> anyhow::Result<()> {
+    let at = dump[id]["at"]
+        .as_array()
+        .ok_or_else(|| anyhow::anyhow!("no {id} in {dump}"))?;
+    let n = |i: usize| at.get(i).and_then(serde_json::Value::as_f64).unwrap_or(0.0);
+    click_in(hp, namespace, (n(0) + n(2) / 2.0, n(1) + n(3) / 2.0))
+}
+
 /// The shell's surfaces of `namespace`, once one at least shows what was
 /// asked of it ([`Headless::drawn_layers`]): where they are.
 pub fn drawn(hp: &mut Headless, namespace: &str) -> anyhow::Result<Vec<(String, Rect)>> {

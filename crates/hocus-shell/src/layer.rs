@@ -53,6 +53,20 @@ use crate::Message;
 struct Placed {
     anchor: Anchor,
     zoomed: Option<Asked>,
+    /// One of the lock's: closed by the compositor, the lock forgets it.
+    lock: bool,
+    /// Until iced has opened it, what is asked of it waits
+    /// ([`until_open`]).
+    life: Life,
+}
+
+/// Where a surface the shell asked for is in its opening.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Life {
+    /// Asked of iced, not opened yet.
+    Opening,
+    /// iced said it opened.
+    Open,
 }
 
 #[derive(Debug, Clone)]
@@ -334,7 +348,18 @@ fn open_with(id: window::Id, mut settings: NewLayerShellSettings, fit: Option<Fi
         settings.margin = settings.margin.map(|m| scaled_margin(m, k));
     }
     let anchor = settings.anchor;
-    placed(|placed| placed.insert(id, Placed { anchor, zoomed }));
+    let lock = settings.namespace.as_deref() == Some(hocus_link::LOCK_NAMESPACE);
+    placed(|placed| {
+        placed.insert(
+            id,
+            Placed {
+                anchor,
+                zoomed,
+                lock,
+                life: Life::Opening,
+            },
+        )
+    });
     Message::NewLayerShell { settings, id }
 }
 
@@ -462,13 +487,107 @@ fn region(id: window::Id, rects: impl IntoIterator<Item = Rectangle>) -> Message
 
 /// Closes surface `id`.
 pub fn close(id: window::Id) -> Message {
-    closed(id);
+    let _ = closed(id);
     Message::RemoveWindow(id)
 }
 
-/// Surface `id` is gone, closed by the shell or by the compositor.
-pub fn closed(id: window::Id) {
-    placed(|placed| placed.remove(&id));
+/// Surface `id` is gone, closed by the shell or by the compositor:
+/// whether it was one of the lock's.
+pub fn closed(id: window::Id) -> bool {
+    let lock = placed(|placed| placed.remove(&id)).is_some_and(|p| p.lock);
+    OPENED.notify_waiters();
+    lock
+}
+
+// --- What is asked of a surface before it opens -----------------------------
+
+/// Woken as a surface opens or closes.
+static OPENED: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
+/// Surface `id` is open: iced says so (`window::Event::Opened`).
+pub fn opened(id: window::Id) {
+    placed(|placed| {
+        if let Some(p) = placed.get_mut(&id) {
+            p.life = Life::Open;
+        }
+    });
+    OPENED.notify_waiters();
+}
+
+/// The surface `message` asks something of (its size, margins, input
+/// region, keyboard, …), if the shell asked to open it and iced has not
+/// yet: iced_exwlshell drops what is asked of a surface it was not yet
+/// asked to open. The bar's surfaces open one after the other (each in
+/// front of the one before), so a surface's opening reaches iced a moment
+/// after the shell decided it, and what an effects' stream asked of it
+/// meanwhile was lost: the desktops' surface, opened one row tall and told
+/// a second screen's row then, stayed one row tall for good, its first row
+/// out of it, under the levels' surface (#993).
+fn unopened(message: &Message) -> Option<window::Id> {
+    let id = match message {
+        Message::LayoutChange { id, .. }
+        | Message::MarginChange { id, .. }
+        | Message::SetInputRegion { id, .. }
+        | Message::KeyboardInteractivityChange { id, .. }
+        | Message::LayerChange { id, .. }
+        | Message::ExclusiveZoneChange { id, .. }
+        | Message::BlurOptionChange { id, .. } => *id,
+        _ => return None,
+    };
+    opening(id).then_some(id)
+}
+
+/// Whether the shell asked to open surface `id` and iced has not yet.
+fn opening(id: window::Id) -> bool {
+    placed(|placed| placed.get(&id).is_some_and(|p| p.life == Life::Opening))
+}
+
+/// How long an effects' stream waits at most for a surface to open: never
+/// in practice (iced opens it, or the compositor closes it); a surface
+/// that neither opens nor closes must not hold every effect behind it.
+const OPEN_AT_MOST: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Waits, if `message` asks something of a surface the shell asked to open
+/// and iced has not opened yet, until it has (or is closed): for the
+/// effects' streams, before they hand iced a message, so that it reaches
+/// iced after the surface's opening and is not dropped. Nothing waits for
+/// a surface open, or not one of the shell's layer surfaces.
+pub async fn until_open(message: &Message) {
+    let Some(id) = unopened(message) else {
+        return;
+    };
+    let waited = tokio::time::timeout(OPEN_AT_MOST, async {
+        loop {
+            let woken = OPENED.notified();
+            let mut woken = std::pin::pin!(woken);
+            woken.as_mut().enable();
+            if !opening(id) {
+                return;
+            }
+            woken.await;
+        }
+    })
+    .await;
+    if waited.is_err() {
+        tracing::warn!(
+            ?id,
+            "a surface never opened: what was asked of it goes anyway"
+        );
+    }
+}
+
+/// `message` handed iced once [`until_open`] lets it go: for what the
+/// shell's update asks of its surfaces, as the effects' streams do. A text
+/// size changed while a surface opens resizes it too, which iced would
+/// drop (#996).
+pub fn when_open(message: Message) -> iced::Task<Message> {
+    if unopened(&message).is_none() {
+        return iced::Task::done(message);
+    }
+    iced::Task::future(async move {
+        until_open(&message).await;
+        message
+    })
 }
 
 #[cfg(test)]
@@ -630,5 +749,48 @@ mod tests {
         // A smaller text size than fits: the text size.
         let _ = text_scale(TextScale(120));
         assert!((zoom(id) - 1.2).abs() < 1e-6);
+    }
+
+    /// #993: what is asked of a surface the shell asked to open waits
+    /// until iced opened it, or it closed; nothing waits for one open.
+    #[test]
+    fn what_is_asked_of_a_surface_waits_for_it_to_open() {
+        use iced::futures::FutureExt;
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .expect("a runtime");
+        let _in = runtime.enter();
+        let open_one = || {
+            let id = window::Id::unique();
+            let _ = open(
+                id,
+                NewLayerShellSettings {
+                    size: size((194, 40)),
+                    namespace: Some(hocus_link::DESKTOPS_NAMESPACE.to_owned()),
+                    ..NewLayerShellSettings::default()
+                },
+            );
+            id
+        };
+        let id = open_one();
+        let asked = resize(id, (194, 70)).expect("a resize");
+        assert!(until_open(&asked).now_or_never().is_none(), "it waits");
+        opened(id);
+        assert!(until_open(&asked).now_or_never().is_some(), "open: it goes");
+        let gone = open_one();
+        let asked = moved(gone, (0, 9, 78, 0));
+        assert!(until_open(&asked).now_or_never().is_none(), "it waits");
+        let _ = closed(gone);
+        assert!(
+            until_open(&asked).now_or_never().is_some(),
+            "closed: it goes"
+        );
+        let other = window::Id::unique();
+        assert!(
+            until_open(&Message::RemoveWindow(other))
+                .now_or_never()
+                .is_some()
+        );
     }
 }

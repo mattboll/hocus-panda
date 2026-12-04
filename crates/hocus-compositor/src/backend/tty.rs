@@ -850,8 +850,6 @@ impl TtyBackend {
                 .user_data()
                 .insert_if_missing(|| crate::panel::ScreenModel(model));
         }
-        let global = output.create_global::<State>(&state.display_handle);
-        crate::mirror::keep_global(&output, global.clone());
         // To the right of the screens already lit, until the settings
         // arrange them (several-screens slice).
         let x = state
@@ -925,6 +923,11 @@ impl TtyBackend {
         facts.placed = (x, 0);
         facts.placed_size = crate::displays::logical_size(&output).unwrap_or((1, 1));
         output.user_data().insert_if_missing(|| facts);
+        // Its global once it is lit, nothing left to fail: one made before
+        // a screen that then failed to light stayed, of no screen, and the
+        // shell's toolkit found the bar's screen by its name there (#988).
+        let global = output.create_global::<State>(&state.display_handle);
+        crate::mirror::keep_global(&output, global.clone());
         add_output(state, &output, (x, 0));
         tracing::info!(
             "output {name} {}x{}@{:.2} {width_mm}x{height_mm} mm scale {output_scale} {}",
