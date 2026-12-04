@@ -96,6 +96,61 @@ const AWAY_EVERY: u64 = 10;
 /// Every this many frames for the hair's top alone (an accessory on it).
 const HAIR_EVERY: u64 = 5;
 const SLOW: Duration = Duration::from_millis(20);
+/// What « Je reviens » does to the call's picture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Hidden {
+    /// Nothing: the person shows, or no call reads the picture.
+    No,
+    /// The card stands in for the person until someone is in the
+    /// picture again.
+    Away,
+    /// The card stands in until the screen unlocks, whoever is there.
+    Locked,
+}
+
+/// What a frame asks of the person.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Asked {
+    /// Their shape (Fond, the presenter, the panda).
+    shaped: bool,
+    /// Their hair's top (an accessory on it).
+    hair: bool,
+    /// Whether they are there (« Je reviens » on).
+    away: bool,
+}
+
+/// What the person's model makes of a frame it runs on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Job {
+    shaped: bool,
+    hair: bool,
+}
+
+/// What the person's model does in frame number `frame`: nothing (`None`)
+/// unless something needs the person and it is time. Under « Je reviens »'s
+/// card only whether someone came back matters, three times a second;
+/// while the screen is locked not even that, since only the unlock takes
+/// the card away (`owed`: a look missed for it, made at once).
+fn person_job(asked: Asked, hidden: Hidden, slow: bool, frame: u64, owed: bool) -> Option<Job> {
+    let job = Job {
+        shaped: asked.shaped,
+        hair: asked.hair,
+    };
+    let every = match hidden {
+        Hidden::Locked => return None,
+        Hidden::Away if owed => return Some(job),
+        Hidden::Away => AWAY_EVERY,
+        Hidden::No if !asked.shaped && !asked.hair && !asked.away => return None,
+        Hidden::No => match (asked.shaped, slow) {
+            (false, _) if asked.hair => HAIR_EVERY,
+            (false, _) => AWAY_EVERY,
+            (true, false) => 1,
+            (true, true) => 2,
+        },
+    };
+    frame.is_multiple_of(every).then_some(job)
+}
+
 /// Without the v4l2loopback device, it is looked for again every this
 /// many ticks (ten seconds).
 const LOOPBACK_AGAIN: u32 = 20;
@@ -190,6 +245,17 @@ impl Maker {
             Self::Cpu(cpu) => cpu.make(frame, making, out),
         }
     }
+
+    /// No frame made for a while: the next one is denoised with none.
+    fn forget(&mut self) {
+        match self {
+            Self::Gpu(gpu, cpu) => {
+                gpu.forget();
+                cpu.forget();
+            }
+            Self::Cpu(cpu) => cpu.forget(),
+        }
+    }
 }
 
 struct State {
@@ -222,6 +288,9 @@ struct State {
     watch: Watch,
     card: Option<Card>,
     away_told: Option<AwayWhy>,
+    /// The person not looked for while the screen was locked: looked for
+    /// as soon as it opens.
+    look_owed: bool,
     /// The face and the hands (lot 4): their models' threads, Visage,
     /// Cadrage, the gestures and the confetti.
     sight: Sight,
@@ -316,6 +385,7 @@ pub fn run(
             watch: Watch::default(),
             card: None,
             away_told: None,
+            look_owed: false,
             sight: Sight::default(),
             started: Instant::now(),
             cutout,
@@ -880,10 +950,18 @@ impl State {
             let _ = stream.dequeue_buffer();
             return;
         };
+        let hidden = self.hidden();
+        let job = self.person_job(hidden);
+        // Under « Je reviens »'s card the camera's frame is decoded only
+        // when the person is looked for in it.
+        let decode = hidden == Hidden::No || job.is_some();
         let read = 'read: {
             let Some(mut buffer) = stream.dequeue_buffer() else {
                 return;
             };
+            if !decode {
+                break 'read Ok(());
+            }
             let Some(data) = buffer.datas_mut().first_mut() else {
                 break 'read Err("a buffer without data");
             };
@@ -927,28 +1005,12 @@ impl State {
             return;
         }
         self.unread = false;
-        let stats = look::stats(&self.rgba, W, H);
         self.frames += 1;
-        if self.frames == 1 {
-            tracing::debug!(?stats, "the camera's first frame");
+        if decode {
+            self.light();
         }
-        let face = self
-            .face
-            .map_or(stats.face, |f| f + (stats.face - f) * FACE_FOLLOW);
-        self.face = Some(face);
-        if self.frames.is_multiple_of(FACE_EVERY)
-            && self.face_told.is_none_or(|t| (t - face).abs() > FACE_STEP)
-        {
-            self.face_told = Some(face);
-            self.tell(FromCamera::Face(face));
-        }
-        let wanted = Correction::of(&stats);
-        let correction = self
-            .correction
-            .map_or(wanted, |c| c.towards(wanted, FOLLOW));
-        self.correction = Some(correction);
         let now = Instant::now();
-        let cover = self.look_for_the_person();
+        let cover = job.and_then(|job| self.look_for_the_person(job));
         let away = match &self.look.away {
             Some(_) => self.watch.update(cover, self.look.locked, now),
             None => {
@@ -970,13 +1032,19 @@ impl State {
         let plain = away.is_none()
             && self.look.backdrop == Backdrop::Room
             && !(seen && self.sight.draws(&self.look));
-        let making = Making {
-            lighting: self.look.lighting,
-            correction,
-            overlay: if plain { self.overlay.as_ref() } else { None },
-        };
-        if let Some(maker) = &mut self.maker {
-            maker.make(&self.rgba, &making, &mut self.made);
+        if let (Some(maker), Some(correction)) = (&mut self.maker, self.correction) {
+            if self.read && away.is_some() {
+                // The card stands in for the whole picture: the camera's
+                // frame is not made, and the denoise starts afresh after.
+                maker.forget();
+            } else {
+                let making = Making {
+                    lighting: self.look.lighting,
+                    correction,
+                    overlay: if plain { self.overlay.as_ref() } else { None },
+                };
+                maker.make(&self.rgba, &making, &mut self.made);
+            }
         }
         let scene = match (&away, &self.look.away, self.look.backdrop) {
             _ if !self.read => None,
@@ -1048,26 +1116,65 @@ impl State {
         self.look.face == Some(hocus_link::camera::Wear::Panda)
     }
 
-    /// The person looked for in this frame, when something needs them and
-    /// it is time: their share of the picture. Their mask follows what the
-    /// model said, and their alpha over the frame with it.
-    fn look_for_the_person(&mut self) -> Option<f32> {
-        // The panda takes the person's place: what is behind them, without
-        // them.
-        let shaped = self.look.backdrop != Backdrop::Room || self.look.presenter || self.panda();
-        let hair = self.read && Sight::wants_hair(&self.look);
-        if !shaped && !hair && self.look.away.is_none() {
-            return None;
+    /// The light on the decoded frame: the face's, told the compositor
+    /// now and then, and Lumière's correction following it.
+    fn light(&mut self) {
+        let stats = look::stats(&self.rgba, W, H);
+        if self.frames == 1 {
+            tracing::debug!(?stats, "the camera's first frame");
         }
-        let every = match (shaped, self.slow) {
-            (false, _) if hair => HAIR_EVERY,
-            (false, _) => AWAY_EVERY,
-            (true, false) => 1,
-            (true, true) => 2,
+        let face = self
+            .face
+            .map_or(stats.face, |f| f + (stats.face - f) * FACE_FOLLOW);
+        self.face = Some(face);
+        if self.frames.is_multiple_of(FACE_EVERY)
+            && self.face_told.is_none_or(|t| (t - face).abs() > FACE_STEP)
+        {
+            self.face_told = Some(face);
+            self.tell(FromCamera::Face(face));
+        }
+        let wanted = Correction::of(&stats);
+        self.correction = Some(
+            self.correction
+                .map_or(wanted, |c| c.towards(wanted, FOLLOW)),
+        );
+    }
+
+    /// What « Je reviens » does to the call's picture, as the last frame
+    /// left it.
+    fn hidden(&self) -> Hidden {
+        if !self.read || self.look.away.is_none() || self.away_told.is_none() {
+            Hidden::No
+        } else if self.look.locked {
+            Hidden::Locked
+        } else {
+            Hidden::Away
+        }
+    }
+
+    /// What the person's model does in the next frame; a look missed for
+    /// the lock is made up for as soon as it opens.
+    fn person_job(&mut self, hidden: Hidden) -> Option<Job> {
+        let asked = Asked {
+            // The panda takes the person's place: what is behind them,
+            // without them.
+            shaped: self.look.backdrop != Backdrop::Room || self.look.presenter || self.panda(),
+            hair: self.read && Sight::wants_hair(&self.look),
+            away: self.look.away.is_some(),
         };
-        if !self.frames.is_multiple_of(every) {
-            return None;
-        }
+        let job = person_job(asked, hidden, self.slow, self.frames + 1, self.look_owed);
+        self.look_owed = match hidden {
+            Hidden::Locked => true,
+            Hidden::No | Hidden::Away => self.look_owed && job.is_none(),
+        };
+        job
+    }
+
+    /// The person looked for in this frame, as `job` asks: their share of
+    /// the picture. Their mask follows what the model said, and their
+    /// alpha over the frame with it.
+    fn look_for_the_person(&mut self, job: Job) -> Option<f32> {
+        let Job { shaped, hair } = job;
         if self.segmenter.is_none() {
             match Segmenter::new() {
                 Ok(model) => self.segmenter = Some(model),
@@ -1188,5 +1295,73 @@ impl State {
         if out.stream.is_driving() {
             let _ = out.stream.trigger_process();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The frames the person's model runs on out of the next `n`, and
+    /// what it makes of them.
+    fn runs(asked: Asked, hidden: Hidden, n: u64) -> Vec<Job> {
+        (1..=n)
+            .filter_map(|frame| person_job(asked, hidden, false, frame, false))
+            .collect()
+    }
+
+    const FOND: Asked = Asked {
+        shaped: true,
+        hair: false,
+        away: true,
+    };
+
+    /// Fond needs the person every frame; under « Je reviens »'s card only
+    /// whether someone came back, three times a second (#987).
+    #[test]
+    fn under_the_card_the_person_is_looked_for_three_times_a_second() {
+        assert_eq!(runs(FOND, Hidden::No, 30).len(), 30);
+        let away = runs(FOND, Hidden::Away, 30);
+        assert_eq!(away.len(), 3, "{away:?}");
+    }
+
+    /// Locked during a call the card stays whoever is there: the person's
+    /// model does not run at all, and looks at once as the screen opens.
+    #[test]
+    fn while_locked_the_person_s_model_does_not_run() {
+        for asked in [
+            FOND,
+            Asked {
+                shaped: false,
+                hair: false,
+                away: true,
+            },
+            Asked {
+                shaped: true,
+                hair: true,
+                away: true,
+            },
+        ] {
+            assert_eq!(runs(asked, Hidden::Locked, 300), [], "{asked:?}");
+        }
+        // The frame after the unlock, whatever its number.
+        assert_eq!(
+            person_job(FOND, Hidden::Away, false, 7, true),
+            Some(Job {
+                shaped: true,
+                hair: false,
+            })
+        );
+    }
+
+    /// Nothing needs the person: the model never runs.
+    #[test]
+    fn nothing_asked_nothing_run() {
+        let nothing = Asked {
+            shaped: false,
+            hair: false,
+            away: false,
+        };
+        assert_eq!(runs(nothing, Hidden::No, 300), []);
     }
 }

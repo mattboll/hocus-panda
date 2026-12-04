@@ -392,9 +392,13 @@ shares a screen, they can stand on it like a weather presenter.
   package's copyright names it).
 - **When**: only while the camera is read. Every frame while Fond or the
   presenter needs the person (every other one while the model takes over
-  20 ms), three times a second while only « Je reviens » does, never
-  otherwise. Measured: some 9 ms a frame on one core of a laptop's
-  processor, the frame scaled to 256 × 144 included.
+  20 ms), three times a second while only « Je reviens » does or while
+  its card shows (only whether someone came back matters then), not at
+  all while the screen is locked during a call (only the unlock takes the
+  card away; the person is looked for at once as it opens), never
+  otherwise. Under the card the camera's frame is decoded only for the
+  model, and not made (#987). Measured: some 9 ms a frame on one core of
+  a laptop's processor, the frame scaled to 256 × 144 included.
 - **The mask**: each pixel follows the model a part of the way (most of
   it where it changed much, a third where it hesitates), so that an edge
   does not flicker and a move is followed. At the frame's size: its
