@@ -143,7 +143,7 @@ impl Bed {
         let log = self.log.clone();
         let mut seen = None;
         self.hp.dispatch_until(WAIT, |hp| {
-            let dump = bubble_dump(&log, summary);
+            let dump = common::bubble_dump(&log, summary);
             if let Some((namespace, dump)) = dump
                 && let [(shown, _, _)] = hp.bubble_surfaces().as_slice()
                 && *shown == namespace
@@ -168,20 +168,9 @@ impl Bed {
         Ok(seen)
     }
 
-    /// A click on the bubble's control `id` (`bubble:Action(open)`).
+    /// A click on the bubble's control `id` ([`common::press_in_bubble`]).
     fn press(&mut self, bubble: &(String, serde_json::Value), id: &str) -> anyhow::Result<()> {
-        let (namespace, dump) = bubble;
-        let at = dump[id]["at"]
-            .as_array()
-            .ok_or_else(|| anyhow::anyhow!("no {id} in {dump}"))?;
-        let n = |i: usize| at.get(i).and_then(serde_json::Value::as_f64).unwrap_or(0.0);
-        // Where the bubble is as it is clicked: it moves up as one above
-        // it goes (#996).
-        common::click_in(
-            &mut self.hp,
-            namespace,
-            (n(0) + n(2) / 2.0, n(1) + n(3) / 2.0),
-        )
+        common::press_in_bubble(&mut self.hp, bubble, id)
     }
 
     /// The drive's row's ⏏: the middle row of three, its button on the
@@ -200,32 +189,6 @@ impl Bed {
     fn opened(&self) -> String {
         std::fs::read_to_string(self.fakes.dir.path().join("opened")).unwrap_or_default()
     }
-}
-
-/// The namespace of the bubble that shows saying `summary`, and the kit's
-/// dump of it once it is drawn: the stack says its title and number, the
-/// kit its controls after it.
-fn bubble_dump(log: &Path, summary: &str) -> Option<(String, serde_json::Value)> {
-    let text = common::logged(log);
-    let title = format!("title=\"{summary}\"");
-    let lines: Vec<&str> = text.lines().collect();
-    let shows = lines
-        .iter()
-        .rposition(|l| l.contains("a bubble shows") && l.contains(&title))?;
-    let line = lines[shows..]
-        .iter()
-        .rev()
-        .find(|l| l.contains(" shows {") && l.contains("bubble:Close"))?;
-    let at = line.find(" shows {")? + " shows ".len();
-    let dump = serde_json::from_str(&line[at..]).ok()?;
-    // Its own surface's, by its number: another may show beside it.
-    let serial = lines[shows].split(" serial=").nth(1)?;
-    let serial = serial
-        .split(|c: char| !c.is_ascii_digit())
-        .next()?
-        .parse()
-        .ok()?;
-    Some((hocus_link::bubble_namespace(serial), dump))
 }
 
 #[test]
