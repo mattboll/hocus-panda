@@ -56,7 +56,6 @@ not (
         | test(=unplug_clients::kitty_keeps_running_on_an_unplugged_screen)
         | test(=unplug_clients::foot_keeps_running_on_an_unplugged_screen)
         | test(=settings_appearance::twelve_hours_shows_2_25_pm_in_the_bar_the_calendar_and_the_lock)
-        | test(=voice::the_call_hears_the_microphone_through_the_voice_and_it_is_read_only_meanwhile)
         | test(=phone::its_cross_dismisses_it_on_the_phone_when_it_lets_go)
     ))
 )

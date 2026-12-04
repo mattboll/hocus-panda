@@ -41,10 +41,11 @@ const MIC: &str = "hocus-test-mic";
 struct Deck {
     tape: Vec<f32>,
     at: usize,
-    /// A click asked: the next quantum starts with one, and the graph's
-    /// time of the cycle it went in (`pw_time.now`, nanoseconds).
-    click: bool,
-    clicked: Option<i64>,
+    /// A click asked, its height: the next quantum starts with one.
+    click: Option<f32>,
+    /// The clicks that went: their heights, and the graph's time of the
+    /// cycle each went in (`pw_time.now`, nanoseconds).
+    clicked: Vec<(f32, i64)>,
 }
 
 /// The fake microphone: a source node on `remote`, as PipeWire's would be,
@@ -68,17 +69,24 @@ impl FakeMic {
         deck.at = 0;
     }
 
-    fn click(&self) {
-        let mut deck = self.deck.lock().unwrap_or_else(PoisonError::into_inner);
-        deck.click = true;
-        deck.clicked = None;
-    }
-
-    fn clicked(&self) -> Option<i64> {
+    /// A click `height` high, told from the others by it.
+    fn click(&self, height: f32) {
         self.deck
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .clicked
+            .click = Some(height);
+    }
+
+    /// When the click `height` high went, if it did.
+    fn clicked(&self, height: f32) -> Option<i64> {
+        at_height(
+            &self
+                .deck
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clicked,
+            height,
+        )
     }
 
     fn streams(&self) -> bool {
@@ -133,10 +141,10 @@ pub(crate) fn fake_mic(remote: &std::path::Path) -> FakeMic {
                             v
                         };
                     }
-                    if first && deck.click {
-                        out[0] = 0.9;
-                        deck.click = false;
-                        deck.clicked = Some(stream.time().map_or(0, |t| t.now()));
+                    if first && let Some(height) = deck.click.take() {
+                        out[0] = height;
+                        let now = stream.time().map_or(0, |t| t.now());
+                        deck.clicked.push((height, now));
                     }
                     first = false;
                 });
@@ -171,12 +179,20 @@ pub(crate) fn fake_mic(remote: &std::path::Path) -> FakeMic {
     }
 }
 
-/// What the call heard, and when it heard a click: the graph's time of
-/// its sample, nanoseconds.
+/// What the call heard, and the clicks it heard: their heights, and the
+/// graph's time of their samples, nanoseconds.
 #[derive(Default)]
 struct Heard {
     samples: Vec<f32>,
-    click: Option<i64>,
+    clicks: Vec<(f32, i64)>,
+}
+
+/// When the click `height` high was, among `clicks`.
+fn at_height(clicks: &[(f32, i64)], height: f32) -> Option<i64> {
+    clicks
+        .iter()
+        .find(|(h, _)| (h - height).abs() < 1e-6)
+        .map(|(_, at)| *at)
 }
 
 /// The call: a reader of the Hocuspanda source, as an application's.
@@ -194,11 +210,12 @@ impl Call {
             ("hocus-test-call", "Visio"),
             move |samples, now| {
                 let mut heard = into.lock().unwrap_or_else(PoisonError::into_inner);
-                if heard.click.is_none()
-                    && let Some(at) = samples.iter().position(|s| s.abs() > 0.5)
-                {
+                // One a quantum at most: the clicks go a quantum apart at
+                // the least.
+                if let Some((at, s)) = samples.iter().enumerate().find(|(_, s)| s.abs() > 0.5) {
                     // When its sample was: the cycle's time plus its place.
-                    heard.click = Some(now + (at as i64 * 1_000_000_000) / RATE as i64);
+                    let when = now + (at as i64 * 1_000_000_000) / RATE as i64;
+                    heard.clicks.push((*s, when));
                 }
                 heard.samples.extend_from_slice(samples);
             },
@@ -228,18 +245,25 @@ impl Call {
             .len()
     }
 
-    fn forget_click(&self) {
+    /// The speech's loud samples heard before the clicks, forgotten.
+    fn forget_clicks(&self) {
         self.heard
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .click = None;
+            .clicks
+            .clear();
     }
 
-    fn click(&self) -> Option<i64> {
-        self.heard
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .click
+    /// When it heard the click `height` high, if it did.
+    fn click(&self, height: f32) -> Option<i64> {
+        at_height(
+            &self
+                .heard
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clicks,
+            height,
+        )
     }
 }
 
@@ -591,30 +615,42 @@ fn the_call_hears_the_microphone_through_the_voice_and_it_is_read_only_meanwhile
     assert!(worst < 1e-5, "Telle quelle changed the samples by {worst}");
     assert!(same >= RATE, "only {same} samples heard as they were");
 
-    // Its delay: a click from the microphone, heard by the call, in the
+    // Its delay: clicks from the microphone, heard by the call, in the
     // graph's time (the cycles' times), not when a busy machine gets round
     // to the test's threads (#982): Telle quelle adds nothing, and the
     // queue between the microphone's quantum and the source's keeps one
-    // quantum at most (docs/design/voice.md, "Each quantum").
+    // quantum at most (docs/design/voice.md, "Each quantum"). A cycle the
+    // graph could not finish in time, on a loaded machine, is dropped
+    // whole, a click in it with it (#995: a thread held 50 ms in it loses
+    // the click, and the next ones come a quantum late as before): each
+    // click has its own height, and one lost is clicked again.
     bed.mic.play(Vec::new());
-    let mut worst = 0;
-    for _ in 0..5 {
-        call.forget_click();
-        bed.mic.click();
-        bed.until(Duration::from_secs(5), "no click heard", |_| {
-            call.click().is_some()
-        })?;
-        let (Some(went), Some(came)) = (bed.mic.clicked(), call.click()) else {
-            anyhow::bail!("no click");
+    call.forget_clicks();
+    let (mut heard, mut lost, mut worst) = (0, 0, 0);
+    for n in 0..20 {
+        let height = 0.52 + 0.02 * n as f32;
+        bed.mic.click(height);
+        let started = Instant::now();
+        while call.click(height).is_none() && started.elapsed() < Duration::from_secs(2) {
+            wait(&mut bed.hp, Duration::from_millis(20))?;
+        }
+        let (Some(went), Some(came)) = (bed.mic.clicked(height), call.click(height)) else {
+            lost += 1;
+            continue;
         };
         anyhow::ensure!(came >= went, "the click heard {} ns early", went - came);
         worst = worst.max(came - went);
+        heard += 1;
+        if heard == 5 {
+            break;
+        }
         wait(&mut bed.hp, Duration::from_millis(200))?;
     }
     eprintln!(
-        "Telle quelle: {:.2} ms from the microphone to the call",
+        "Telle quelle: {heard} clicks heard, {lost} lost, at most {:.2} ms from the microphone to the call",
         worst as f64 / 1e6
     );
+    anyhow::ensure!(heard == 5, "{heard} clicks heard, {lost} lost");
     // A quantum: 256 samples (the streams' `node.latency`), within the
     // nanosecond the cycles' times are rounded to.
     let quantum = 256 * 1_000_000_000 / RATE as i64;
