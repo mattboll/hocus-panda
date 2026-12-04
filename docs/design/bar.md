@@ -1058,12 +1058,12 @@ action palette take it; the Settings window and the applications do not
   theme's high-contrast tokens, without its marks, glow or visor.
   **Reduced transparency** (or the CPU) gives the opaque tints above, the
   marks kept.
-- **What choosing it changes**: in the Settings, Givre sets `accent =
-  "ice"` and `[windows] animation = "frost"` and proposes `[wallpaper]
-  picture = "aurora"` (over a built-in wallpaper only); leaving it gives
-  back what they were (settings.md, "The themes and the accent"). `ice`
-  stays one of the accents to choose, and a file may name another with
-  Givre.
+- **What choosing it changes**: Givre is laid over one's own look
+  (settings.md, "The themes and the accent", #998): its accent `ice`,
+  `[windows] animation = "frost"`, `"aurora"` on every screen, and the
+  effects that would hide it off, none of them written into one's own
+  keys; what is changed under it is kept in `[themes.frost]`. `ice`
+  stays one of the accents to choose.
 - **The compositor's own drawings** (the radial menu, the overview's
   words, marks and boxes, the focused window's rim) read the dark
   colours they are drawn in by the same rule, and take the theme's
@@ -1108,10 +1108,11 @@ only the accent is Matrix's. Its tokens are `hocus_link::theme::MATRIX`:
   a grey text a barely green grey at the same lightness; white veils, the
   states, the gauges and the accents as drawn; a surface's faint white rim
   the green rim.
-- **What choosing it changes**: the Settings set `accent = "phosphor"`,
-  `[windows] animation = "rain"` and, over a built-in wallpaper, `picture
-  = "rain"`; leaving it gives them back. The compositor's drawings take
-  its colours and accent, as in Givre.
+- **What choosing it changes**: Matrix is laid over one's own look as
+  Givre is: `phosphor`, `[windows] animation = "rain"`, `"rain"` on every
+  screen, the effects that would hide it off; what is changed under it
+  is kept in `[themes.matrix]`. The compositor's drawings take its
+  colours and accent, as in Givre.
 - **High contrast wins** (the dark theme's high-contrast tokens, no
   marks, no glasses); reduced transparency or the CPU: the opaque tints,
   the marks kept.
