@@ -328,16 +328,17 @@ impl Bed {
         common::click_on(&mut self.hp, point, hocus_link::POPOVER_NAMESPACE)
     }
 
-    /// Waits until one bubble shows, saying `summary`: its namespace,
-    /// where it is, and the kit's dump of it.
-    fn bubble(&mut self, summary: &str) -> anyhow::Result<(String, Rect, serde_json::Value)> {
+    /// Waits until the bubble saying `summary` shows: its namespace, and
+    /// the kit's dump of it.
+    fn bubble(&mut self, summary: &str) -> anyhow::Result<(String, serde_json::Value)> {
         let log = self.log.clone();
         let mut seen = None;
         self.hp.dispatch_until(WAIT, |hp| {
             let dump = bubble_dump(&log, summary);
-            let shown = hp.bubble_surfaces();
-            if let (Some(dump), Some((namespace, _, rect))) = (dump, shown.last()) {
-                seen = Some((namespace.clone(), *rect, dump));
+            if let Some((namespace, dump)) = dump
+                && hp.bubble_surfaces().iter().any(|(n, _, _)| *n == namespace)
+            {
+                seen = Some((namespace, dump));
             }
             seen.is_some()
         })?;
@@ -360,21 +361,19 @@ impl Bed {
     }
 
     /// A click on the bubble's control `id` (`bubble:Action(1)`).
-    fn press(
-        &mut self,
-        bubble: &(String, Rect, serde_json::Value),
-        id: &str,
-    ) -> anyhow::Result<()> {
-        let (namespace, rect, dump) = bubble;
+    fn press(&mut self, bubble: &(String, serde_json::Value), id: &str) -> anyhow::Result<()> {
+        let (namespace, dump) = bubble;
         let at = dump[id]["at"]
             .as_array()
             .ok_or_else(|| anyhow::anyhow!("no {id} in {dump}"))?;
         let n = |i: usize| at.get(i).and_then(serde_json::Value::as_f64).unwrap_or(0.0);
-        let point = (
-            f64::from(rect.x) + n(0) + n(2) / 2.0,
-            f64::from(rect.y) + n(1) + n(3) / 2.0,
-        );
-        common::click_on(&mut self.hp, point, namespace)
+        // Where the bubble is as it is clicked: it moves up as one above
+        // it goes (#996).
+        common::click_in(
+            &mut self.hp,
+            namespace,
+            (n(0) + n(2) / 2.0, n(1) + n(3) / 2.0),
+        )
     }
 
     /// Whether a pixel of the box from `(x, y)`, `w` × `h`, is `like`.
@@ -461,8 +460,9 @@ impl Bed {
     }
 }
 
-/// The kit's dump of the bubble that shows saying `summary`, once drawn.
-fn bubble_dump(log: &Path, summary: &str) -> Option<serde_json::Value> {
+/// The namespace of the bubble that shows saying `summary`, and the
+/// kit's dump of it once drawn.
+fn bubble_dump(log: &Path, summary: &str) -> Option<(String, serde_json::Value)> {
     let text = common::logged(log);
     let title = format!("title=\"{summary}\"");
     let lines: Vec<&str> = text.lines().collect();
@@ -474,7 +474,15 @@ fn bubble_dump(log: &Path, summary: &str) -> Option<serde_json::Value> {
         .rev()
         .find(|l| l.contains(" shows {") && l.contains("bubble:Close"))?;
     let at = line.find(" shows {")? + " shows ".len();
-    serde_json::from_str(&line[at..]).ok()
+    let dump = serde_json::from_str(&line[at..]).ok()?;
+    // Its own surface's, by its number: another may show beside it.
+    let serial = lines[shows].split(" serial=").nth(1)?;
+    let serial = serial
+        .split(|c: char| !c.is_ascii_digit())
+        .next()?
+        .parse()
+        .ok()?;
+    Some((hocus_link::bubble_namespace(serial), dump))
 }
 
 fn orange((r, g, b): (u8, u8, u8)) -> bool {
@@ -1280,12 +1288,12 @@ fn a_reply_typed_in_the_bubble_goes_to_the_phone() -> anyhow::Result<()> {
     )?;
     let bubble = bed.bubble("Camille")?;
     anyhow::ensure!(
-        bubble.2["bubble:Reply"].is_object(),
+        bubble.1["bubble:Reply"].is_object(),
         "no reply field: {}",
-        bubble.2
+        bubble.1
     );
     // Its `inline-reply` is the field, not a button.
-    assert!(bubble.2.get("bubble:Action(inline-reply)").is_none());
+    assert!(bubble.1.get("bubble:Action(inline-reply)").is_none());
     bed.shot(&bubble.0, "957-reply")?;
     bed.press(&bubble, "bubble:Reply")?;
     let held = bed.hp.dispatch_until(WAIT, |hp| {

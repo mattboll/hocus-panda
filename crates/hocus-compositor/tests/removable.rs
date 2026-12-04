@@ -137,16 +137,18 @@ impl Bed {
         Ok(())
     }
 
-    /// Waits until one bubble shows, saying `summary`: its namespace,
-    /// where it is, and what the kit's dump says of it.
-    fn bubble(&mut self, summary: &str) -> anyhow::Result<(String, Rect, serde_json::Value)> {
+    /// Waits until one bubble shows, saying `summary`: its namespace, and
+    /// what the kit's dump says of it.
+    fn bubble(&mut self, summary: &str) -> anyhow::Result<(String, serde_json::Value)> {
         let log = self.log.clone();
         let mut seen = None;
         self.hp.dispatch_until(WAIT, |hp| {
             let dump = bubble_dump(&log, summary);
-            let shown = hp.bubble_surfaces();
-            if let (Some(dump), [(namespace, _, rect)]) = (dump, shown.as_slice()) {
-                seen = Some((namespace.clone(), *rect, dump));
+            if let Some((namespace, dump)) = dump
+                && let [(shown, _, _)] = hp.bubble_surfaces().as_slice()
+                && *shown == namespace
+            {
+                seen = Some((namespace, dump));
             }
             seen.is_some()
         })?;
@@ -167,21 +169,19 @@ impl Bed {
     }
 
     /// A click on the bubble's control `id` (`bubble:Action(open)`).
-    fn press(
-        &mut self,
-        bubble: &(String, Rect, serde_json::Value),
-        id: &str,
-    ) -> anyhow::Result<()> {
-        let (namespace, rect, dump) = bubble;
+    fn press(&mut self, bubble: &(String, serde_json::Value), id: &str) -> anyhow::Result<()> {
+        let (namespace, dump) = bubble;
         let at = dump[id]["at"]
             .as_array()
             .ok_or_else(|| anyhow::anyhow!("no {id} in {dump}"))?;
         let n = |i: usize| at.get(i).and_then(serde_json::Value::as_f64).unwrap_or(0.0);
-        let point = (
-            f64::from(rect.x) + n(0) + n(2) / 2.0,
-            f64::from(rect.y) + n(1) + n(3) / 2.0,
-        );
-        common::click_on(&mut self.hp, point, namespace)
+        // Where the bubble is as it is clicked: it moves up as one above
+        // it goes (#996).
+        common::click_in(
+            &mut self.hp,
+            namespace,
+            (n(0) + n(2) / 2.0, n(1) + n(3) / 2.0),
+        )
     }
 
     /// The drive's row's ⏏: the middle row of three, its button on the
@@ -202,9 +202,10 @@ impl Bed {
     }
 }
 
-/// The kit's dump of the bubble that shows saying `summary`, once it is
-/// drawn: the stack says its title, the kit its controls after it.
-fn bubble_dump(log: &Path, summary: &str) -> Option<serde_json::Value> {
+/// The namespace of the bubble that shows saying `summary`, and the kit's
+/// dump of it once it is drawn: the stack says its title and number, the
+/// kit its controls after it.
+fn bubble_dump(log: &Path, summary: &str) -> Option<(String, serde_json::Value)> {
     let text = common::logged(log);
     let title = format!("title=\"{summary}\"");
     let lines: Vec<&str> = text.lines().collect();
@@ -216,7 +217,15 @@ fn bubble_dump(log: &Path, summary: &str) -> Option<serde_json::Value> {
         .rev()
         .find(|l| l.contains(" shows {") && l.contains("bubble:Close"))?;
     let at = line.find(" shows {")? + " shows ".len();
-    serde_json::from_str(&line[at..]).ok()
+    let dump = serde_json::from_str(&line[at..]).ok()?;
+    // Its own surface's, by its number: another may show beside it.
+    let serial = lines[shows].split(" serial=").nth(1)?;
+    let serial = serial
+        .split(|c: char| !c.is_ascii_digit())
+        .next()?
+        .parse()
+        .ok()?;
+    Some((hocus_link::bubble_namespace(serial), dump))
 }
 
 #[test]
@@ -232,8 +241,8 @@ fn a_stick_plugged_in_opens_shows_its_row_and_ejects() -> anyhow::Result<()> {
     // Plugged in: its bubble, its size alone (not mounted yet).
     bed.udisks.plug()?;
     let bubble = bed.bubble("Clé USB « KINGSTON » branchée")?;
-    let said = bubble.2.to_string();
-    assert!(bubble.2["bubble:Action(eject)"].is_object(), "{said}");
+    let said = bubble.1.to_string();
+    assert!(bubble.1["bubble:Action(eject)"].is_object(), "{said}");
     bed.shot(&bubble.0, "898-bubble")?;
     // "Ouvrir": mounted, opened in the file manager.
     bed.press(&bubble, "bubble:Action(open)")?;
@@ -264,8 +273,8 @@ fn a_stick_plugged_in_opens_shows_its_row_and_ejects() -> anyhow::Result<()> {
     bed.eject()?;
     bed.asked(&Call::Unmount("sdb1".to_owned()), 1)?;
     let busy = bed.bubble("KINGSTON est encore utilisée")?;
-    let said = busy.2.to_string();
-    assert!(busy.2["bubble:Action(retry)"].is_object(), "{said}");
+    let said = busy.1.to_string();
+    assert!(busy.1["bubble:Action(retry)"].is_object(), "{said}");
     bed.shot(&busy.0, "898-busy")?;
     assert!(bed.udisks.plugged());
     assert_eq!(bed.surface().height, 104);
