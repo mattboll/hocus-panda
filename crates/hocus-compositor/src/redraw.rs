@@ -362,6 +362,13 @@ impl State {
             let around = Rectangle::new(at - reach, Size::from((2.0, 2.0)).upscale(CURSOR_REACH));
             return Some(self.screens_over(around));
         }
+        if self.drag_icon_surface() == Some(&root) {
+            return Some(
+                self.drag_icon_area()
+                    .map(|area| self.screens_over(area.to_f64()))
+                    .unwrap_or_default(),
+            );
+        }
         self.space
             .outputs()
             .find(|o| {

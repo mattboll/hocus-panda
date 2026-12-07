@@ -380,6 +380,15 @@ pub fn two_screens() -> anyhow::Result<Headless> {
     })
 }
 
+/// A drag's icon ([`Shows::Dragging`]): a solid colour (ARGB) `size`
+/// large, its top left corner `offset` from the pointer.
+#[derive(Debug, Clone, Copy)]
+pub struct DragImage {
+    pub size: (u32, u32),
+    pub argb: u32,
+    pub offset: (i32, i32),
+}
+
 /// What a test client shows.
 #[derive(Debug, Clone)]
 pub enum Shows {
@@ -521,11 +530,13 @@ pub enum Shows {
     /// An xdg toplevel of this size that drags files as a file manager
     /// does: pressed with the left button, at the first motion after, it
     /// starts a drag offering `text/uri-list` (copied), and writes `uris`
-    /// when asked; [`Event::DragEnded`] says how it ended.
+    /// when asked; [`Event::DragEnded`] says how it ended. With an
+    /// `icon`, its drag shows it.
     Dragging {
         app_id: &'static str,
         size: (u32, u32),
         uris: String,
+        icon: Option<DragImage>,
     },
     /// An xdg toplevel of this size without xdg-decoration that asks for
     /// the server's decorations (`server`) or draws its own through KDE's
@@ -810,6 +821,8 @@ fn run_client(
         moving: None,
         dragging: None,
         drag: None,
+        drag_image: None,
+        drag_icon: None,
         margin: 0,
         cell: 0,
         seat: None,
@@ -950,7 +963,12 @@ fn run_client(
             client.window = Some(window);
             client.moving = Some(None);
         }
-        Some(Shows::Dragging { app_id, size, uris }) => {
+        Some(Shows::Dragging {
+            app_id,
+            size,
+            uris,
+            icon,
+        }) => {
             let xdg = client.xdg.as_ref().context("no xdg_wm_base")?;
             let surface = client.compositor.create_surface(&qh);
             let window = xdg.create_window(surface, WindowDecorations::RequestServer, &qh);
@@ -959,6 +977,7 @@ fn run_client(
             client.size = size;
             client.window = Some(window);
             client.dragging = Some((uris, None));
+            client.drag_image = icon;
         }
         Some(Shows::Checkered { app_id, size }) => {
             let xdg = client.xdg.as_ref().context("no xdg_wm_base")?;
@@ -1349,6 +1368,9 @@ struct Client {
     dragging: Option<(String, Option<u32>)>,
     /// Its drag's source, while it drags.
     drag: Option<DragSource>,
+    /// The icon its drags show, and its surface once one began.
+    drag_image: Option<DragImage>,
+    drag_icon: Option<wl_surface::WlSurface>,
     /// The shadow around the window, outside its geometry.
     margin: u32,
     /// Floating, its sizes are whole multiples of this.
@@ -1434,8 +1456,46 @@ impl Client {
             ["text/uri-list"],
             wl_data_device_manager::DndAction::Copy,
         );
-        source.start_drag(device, window.wl_surface(), None, serial);
+        let icon = self
+            .drag_image
+            .map(|image| (image, self.compositor.create_surface(qh)));
+        source.start_drag(
+            device,
+            window.wl_surface(),
+            icon.as_ref().map(|(_, surface)| surface),
+            serial,
+        );
         self.drag = Some(source);
+        if let Some((image, surface)) = icon {
+            self.draw_drag_icon(&surface, image);
+            self.drag_icon = Some(surface);
+        }
+    }
+
+    /// Draws `image` on its drag's icon `surface`, at its offset:
+    /// `wl_surface.offset` where the compositor has it, else `attach`'s.
+    fn draw_drag_icon(&mut self, surface: &wl_surface::WlSurface, image: DragImage) {
+        let (w, h) = (image.size.0 as i32, image.size.1 as i32);
+        let Ok((buffer, canvas)) = self
+            .pool
+            .create_buffer(w, h, w * 4, wl_shm::Format::Argb8888)
+        else {
+            return;
+        };
+        for pixel in canvas.as_chunks_mut::<4>().0 {
+            pixel.copy_from_slice(&image.argb.to_le_bytes());
+        }
+        let (x, y) = image.offset;
+        surface.damage_buffer(0, 0, w, h);
+        if surface.version() >= 5 {
+            surface.offset(x, y);
+            if buffer.attach_to(surface).is_err() {
+                return;
+            }
+        } else {
+            surface.attach(Some(buffer.wl_buffer()), x, y);
+        }
+        surface.commit();
     }
 
     /// Its drag from `source` ended, `finished` or cancelled.

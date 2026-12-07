@@ -1893,6 +1893,19 @@ impl State {
             }
             send_frames_surface_tree(cursor, output, now, throttle, |_, _| Some(output.clone()));
         }
+        // A drag's icon, as the cursor (#1000).
+        if let Some(icon) = self.drag_icon_surface() {
+            if self.output_under_pointer().as_ref() == Some(output) {
+                with_surface_tree_downward(
+                    icon,
+                    (),
+                    |_, _, ()| TraversalAction::DoChildren(()),
+                    |surface, data, ()| tell_scale(surface, data, Some(output)),
+                    |_, _, ()| true,
+                );
+            }
+            send_frames_surface_tree(icon, output, now, throttle, |_, _| Some(output.clone()));
+        }
     }
 
     /// Tells the windows on `output` that the frame drawn at `time` is on

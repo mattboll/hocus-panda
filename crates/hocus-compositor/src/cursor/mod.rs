@@ -20,6 +20,7 @@
 //! theme and size (`XCURSOR_THEME`, `XCURSOR_SIZE`), so that theirs
 //! match.
 
+mod drag_icon;
 mod drawn;
 pub mod theme;
 
@@ -51,6 +52,7 @@ use smithay::{
     wayland::compositor::with_states,
 };
 
+pub use drag_icon::DragIcon;
 pub use theme::{Choice, CursorEnv};
 
 use crate::{App, State};
@@ -444,9 +446,31 @@ impl State {
 
     /// The cursor's elements in a picture of `area` (of the desktop,
     /// logical pixels) drawn at `scale`, placed from its top left corner,
-    /// front first: a screen's, or a window's in its capture (5.8b). None
-    /// when the pointer is not near it or the client hid it.
+    /// front first: a screen's, or a window's in its capture (5.8b); a
+    /// client's drag icon under it (#1000). None when the pointer is not
+    /// near it or the client hid it.
     pub(crate) fn cursor_elements_in<R>(
+        &self,
+        renderer: &mut R,
+        area: Rectangle<f64, Logical>,
+        scale: f64,
+    ) -> Vec<CursorElement<R>>
+    where
+        R: Renderer + ImportAll + ImportMem,
+        R::TextureId: Send + Clone + Texture + 'static,
+    {
+        let mut elements = self.arrow_elements_in(renderer, area, scale);
+        elements.extend(
+            self.drag_icon_elements_in(renderer, area, scale)
+                .into_iter()
+                .map(CursorElement::Surface),
+        );
+        elements
+    }
+
+    /// The cursor itself in a picture of `area`, as
+    /// [`Self::cursor_elements_in`].
+    fn arrow_elements_in<R>(
         &self,
         renderer: &mut R,
         area: Rectangle<f64, Logical>,
