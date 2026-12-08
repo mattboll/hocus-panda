@@ -80,6 +80,7 @@ mod desktops_linked;
 mod desktops_live;
 mod desktops_screens;
 mod desktops_shots;
+mod drag_icon;
 mod effects;
 mod effects_pace;
 mod emoji;

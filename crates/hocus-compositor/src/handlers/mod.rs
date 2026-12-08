@@ -145,19 +145,23 @@ impl DataDeviceHandler for State {
         &self.protocols.data_device_state
     }
 }
-/// A client's drags: one of files over a bar's connections (#957).
+/// A client's drags: one of files over a bar's connections (#957); its
+/// icon drawn with the cursor (#1000).
 impl ClientDndGrabHandler for State {
     fn started(
         &mut self,
         source: Option<WlDataSource>,
-        _icon: Option<WlSurface>,
+        icon: Option<WlSurface>,
         _seat: Seat<Self>,
     ) {
         self.file_drag_started(source.as_ref());
+        self.drag_icon_started(icon);
     }
 
+    /// Dropped, or cancelled: smithay ends every client drag here.
     fn dropped(&mut self, target: Option<WlSurface>, validated: bool, _seat: Seat<Self>) {
         self.file_drag_ended(target.as_ref(), validated);
+        self.drag_icon_ended();
     }
 }
 /// The compositor's own drags: a capture's thumbnail (5.9).

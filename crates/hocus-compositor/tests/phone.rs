@@ -796,6 +796,7 @@ fn drag_to(
             app_id,
             size: (400, 300),
             uris,
+            icon: None,
         },
     )?;
     let from = (f64::from(rect.x + 60), f64::from(rect.y + 60));

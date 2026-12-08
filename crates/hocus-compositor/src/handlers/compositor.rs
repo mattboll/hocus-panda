@@ -55,6 +55,7 @@ impl CompositorHandler for State {
             self.surface_going(surface);
         }
         on_commit_buffer_handler::<Self>(surface);
+        self.drag_icon_committed(surface);
         self.xwayland_surface_committed(surface);
         if !is_sync_subsurface(surface) {
             let mut root = surface.clone();
@@ -95,6 +96,7 @@ impl CompositorHandler for State {
     /// callbacks are answered.
     fn destroyed(&mut self, surface: &WlSurface) {
         self.redraw = true;
+        self.drag_icon_destroyed(surface);
         self.xwayland_surface_destroyed(surface);
         // Its frame callbacks not yet answered are answered now: a
         // callback is gone only once answered (it has no request to

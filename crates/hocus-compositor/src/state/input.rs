@@ -14,7 +14,11 @@ use smithay::{
     utils::{Logical, Point, Serial},
 };
 
-use crate::{cursor::CursorImages, model::WindowId, popups::PopupGrab};
+use crate::{
+    cursor::{CursorImages, DragIcon},
+    model::WindowId,
+    popups::PopupGrab,
+};
 
 #[derive(Debug)]
 pub struct Pointer {
@@ -38,6 +42,8 @@ pub struct Pointer {
     /// What the pointer shows, as the client under it sets it.
     pub cursor: CursorImageStatus,
     pub cursor_images: CursorImages,
+    /// A client's drag's icon, while it drags (#1000).
+    pub drag_icon: Option<DragIcon>,
     /// Something the user opened has not shown yet (#966).
     pub busy: crate::busy::Busy,
     /// The last press that gave a client the keyboard, and the keyboard's
@@ -125,6 +131,7 @@ impl Pointer {
             popup_grab: None,
             cursor: CursorImageStatus::default_named(),
             cursor_images,
+            drag_icon: None,
             busy: crate::busy::Busy::Idle,
             focusing_press: None,
             last_input: None,
