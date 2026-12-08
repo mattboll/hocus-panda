@@ -131,6 +131,25 @@ pub fn seen_on_focus(id: &str, name: &str, on: bool) {
     write_key("seen-on-focus", id, name, value);
 }
 
+/// Whether application `id` lights the bar, as the stack has it (#1002).
+pub fn lights_the_bar(id: &str) -> bool {
+    super::with(|c| c.stack.lights_the_bar(id))
+}
+
+/// The user ticked or unticked « Allume la barre » for application `id`
+/// (named `name`) from a bubble or the history (#1002): it applies at once
+/// (the halo told), and is written into `[notifications.halo]` (its id
+/// `= false`; ticked takes the key out), on a thread of its own.
+pub fn halo(id: &str, name: &str, on: bool) {
+    tracing::info!(app = id, on, "whether an application lights the bar chosen");
+    input(Input::Halo {
+        id: id.to_owned(),
+        on,
+    });
+    let value = (!on).then(|| hocus_config::toml_edit::value(false));
+    write_key("halo", id, name, value);
+}
+
 /// Application `id`'s key in `[notifications.TABLE]` set to `value`, or
 /// taken out, on a thread of its own.
 fn write_key(

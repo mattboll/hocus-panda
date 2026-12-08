@@ -36,6 +36,8 @@
 //! - A bubble goes over [`BUBBLE_OUT`] (the compositor fades it out),
 //!   then its surface; the ones under it move up, and the next waiting
 //!   one shows.
+//! - Something unread lights the bar (#1002, [`unread`]): the compositor
+//!   is told, its halo shows it.
 //! - Each application's level (#899, `[notifications.apps]`) comes
 //!   first: "none" drops its notifications, "history" sends them to the
 //!   history only (counted), unless critical; "all" plays the sound a
@@ -62,6 +64,9 @@ use super::{
 };
 
 mod sorting;
+mod unread;
+
+pub use unread::Wants;
 
 /// The most bubbles shown at once.
 pub const MOST: usize = 3;
@@ -140,6 +145,11 @@ pub enum Input {
     /// Whether opening application `id` folds its notifications, as the
     /// user chose it from a bubble or the history (#923).
     SeenOnFocus { id: String, on: bool },
+    /// Whether application `id` lights the bar, as the user chose it from
+    /// a bubble or the history (#1002).
+    Halo { id: String, on: bool },
+    /// The tray items asking for attention, as they are now (#1002).
+    Attention(Vec<Wants>),
     /// A window took the user's focus (#923).
     AppFocus(AppFocus),
     /// An agent's ask (#923), answered by [`Effect::Answer`] of `token`.
@@ -219,6 +229,8 @@ pub enum Effect {
         search: journal::Search,
         states: Vec<(u64, NoteState)>,
     },
+    /// The compositor's halo is told what is unread (#1002).
+    Unread(hocus_link::Unread),
 }
 
 /// A bubble's countdown.
@@ -377,6 +389,15 @@ pub struct Stack {
     /// The journal's lines that came before what was kept is read back:
     /// written then, their numbers after those kept.
     unwritten: Vec<journal::Line>,
+    /// The window holding the user's focus, as last told (#923).
+    app_focus: Option<AppFocus>,
+    /// The notifications that came while their application held the
+    /// focus: they light nothing (#1002).
+    quiet: BTreeSet<u64>,
+    /// The tray items asking for attention.
+    attention: Vec<Wants>,
+    /// What the halo was told.
+    told: unread::Told,
 }
 
 /// What a click on `note` asks the compositor: its application's window,
@@ -420,6 +441,10 @@ impl Stack {
             levels: NotifyLevels::default(),
             number: 1,
             unwritten: Vec::new(),
+            app_focus: None,
+            quiet: BTreeSet::new(),
+            attention: Vec::new(),
+            told: unread::Told::default(),
         }
     }
 
@@ -431,6 +456,11 @@ impl Stack {
     /// Whether opening application `id` folds its notifications (#923).
     pub fn folds_on_focus(&self, id: &str) -> bool {
         self.levels.folds_on_focus(id)
+    }
+
+    /// Whether application `id` lights the bar (#1002).
+    pub fn lights_the_bar(&self, id: &str) -> bool {
+        self.levels.lights_the_bar(id)
     }
 
     /// The bubbles showing, from the first.
@@ -514,6 +544,7 @@ impl Stack {
                 effects.push(Effect::SaveDnd(dnd));
             }
         }
+        self.tell_unread(effects);
     }
 
     /// What `input` at `now` does.
@@ -529,6 +560,7 @@ impl Stack {
         match input {
             Input::Notify(mut note) => {
                 note.number = self.number_of(note.id);
+                self.came_focused(note.number, |focus| sorting::belongs(&note, focus));
                 self.notify(*note, now, effects);
             }
             // The desktop's own: noticed, and never folded (#923).
@@ -706,7 +738,25 @@ impl Stack {
                     self.levels.seen_on_focus.insert(id, false);
                 }
             }
-            Input::AppFocus(focus) => self.app_focused(&focus),
+            Input::Halo { id, on } => {
+                tracing::debug!(app = id, on, "whether an application lights the bar chosen");
+                self.levels
+                    .halo
+                    .retain(|named, _| !named.eq_ignore_ascii_case(&id));
+                if !on {
+                    self.levels.halo.insert(id, false);
+                }
+            }
+            Input::Attention(items) => {
+                if items != self.attention {
+                    tracing::debug!(count = items.len(), "tray items asking for attention");
+                    self.attention = items;
+                }
+            }
+            Input::AppFocus(focus) => {
+                self.app_focused(&focus);
+                self.app_focus = Some(focus);
+            }
             Input::Ask { token, ask } => self.ask(token, ask, effects),
             Input::Undo(befores) => {
                 let back = self.history.undo(&befores);
@@ -1594,6 +1644,7 @@ mod tests {
             Input::Levels(NotifyLevels {
                 apps: apps.iter().map(|(a, l)| ((*a).to_owned(), *l)).collect(),
                 seen_on_focus: std::collections::BTreeMap::new(),
+                halo: std::collections::BTreeMap::new(),
             })
         };
         let from = |id: u32, app: &str, entry: Option<&str>, critical: bool| {

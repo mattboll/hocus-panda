@@ -14,7 +14,9 @@
 //! no shaders, and no halo.
 //!
 //! Its states come from the agents' model (4.0, 4.1) and, with the
-//! calendar later, from the meetings ([`State::meeting_near`]). Each agent
+//! calendar later, from the meetings ([`State::meeting_near`]), and from
+//! something unread, as the shell decides it ([`State::unread`], #1002).
+//! Each agent
 //! that concerns the user is an episode, from its state's start: going to
 //! it, or its window getting the keyboard, acknowledges it, and the halo
 //! no longer counts it. The reminder of a waiting agent is a timer of the
@@ -75,6 +77,9 @@ pub enum Concern {
     Waiting,
     /// A meeting in 10 min or less.
     MeetingSoon,
+    /// Something unread: a new notification, a tray item asking for
+    /// attention (#1002).
+    Unread,
     /// An agent is stuck (failed).
     Stuck,
     /// A finished agent not seen yet (variant B).
@@ -101,6 +106,7 @@ impl Concern {
         match self {
             Self::MeetingNow | Self::MeetingSoon => [0x8F, 0xB3, 0xFF],
             Self::Waiting => [0xF5, 0xB4, 0x4A],
+            Self::Unread => [0xF0, 0x8D, 0xB2],
             Self::Stuck => [0xF2, 0x94, 0x5B],
             Self::ToSee => [0x6C, 0xC2, 0x87],
         }
@@ -111,7 +117,9 @@ impl Concern {
         let colour = self.colour().map(|c| f32::from(c) / 255.0);
         let (border, outer, inner) = match self {
             Self::MeetingNow => (0.85, (44.0, 0.60), (22.0, 0.18)),
-            Self::Waiting | Self::MeetingSoon | Self::Stuck => (0.85, (34.0, 0.45), (22.0, 0.18)),
+            Self::Waiting | Self::MeetingSoon | Self::Unread | Self::Stuck => {
+                (0.85, (34.0, 0.45), (22.0, 0.18))
+            }
             Self::ToSee => (0.45, (20.0, 0.25), (14.0, 0.10)),
         };
         Glow {
@@ -134,6 +142,8 @@ impl Concern {
             Self::MeetingNow => Some(0.42),
             Self::Waiting => Some(0.38),
             Self::MeetingSoon => Some(0.22),
+            // Less pressing than an agent blocked on the user.
+            Self::Unread => Some(0.30),
             Self::Stuck | Self::ToSee => None,
         }
     }
@@ -308,6 +318,14 @@ struct Episode {
     reminded: bool,
 }
 
+/// Something unread, from its start (#1002).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Unread {
+    since: Duration,
+    /// Its reminder came (shown or not): once an episode.
+    reminded: bool,
+}
+
 /// The glow going from what it was to what it becomes.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Change {
@@ -331,6 +349,9 @@ impl Default for Change {
 pub struct Halo {
     episodes: BTreeMap<u64, Episode>,
     meeting: Option<Concern>,
+    unread: Option<Unread>,
+    /// How many times the shell said `unread new`, for tests.
+    pub unread_news: u64,
     /// What it shows (or `None`, fading out).
     shown: Option<Concern>,
     change: Change,
@@ -368,7 +389,9 @@ impl Rules {
     /// Whether the halo shows `concern`.
     pub const fn shows(self, concern: Concern) -> bool {
         match (self.halo, concern) {
-            (_, Concern::MeetingNow | Concern::MeetingSoon) | (HaloRule::All, _) => true,
+            // The meetings and what is unread are not the agents'.
+            (_, Concern::MeetingNow | Concern::MeetingSoon | Concern::Unread)
+            | (HaloRule::All, _) => true,
             (HaloRule::Waiting, c) => matches!(c, Concern::Waiting),
             (HaloRule::Off, _) => false,
         }
@@ -400,6 +423,7 @@ impl Halo {
             .filter(|e| !e.acknowledged)
             .map(|e| e.concern)
             .chain(self.meeting)
+            .chain(self.unread.map(|_| Concern::Unread))
             .filter(|&c| self.rules.shows(c))
             .min()
     }
@@ -487,25 +511,79 @@ impl Halo {
         self.show(now, motion, concern)
     }
 
+    /// Something unread, as the shell says (#1002): `New` starts it, or
+    /// runs a wave for a further notification; `On` brings it back without
+    /// one; `Off` ends it. Whether what shows changed.
+    pub fn unread(&mut self, said: hocus_link::Unread, now: Duration, motion: Motion) -> bool {
+        use hocus_link::Unread as U;
+        let wave = match said {
+            U::Off => {
+                if self.unread.take().is_none() {
+                    return false;
+                }
+                None
+            }
+            U::New | U::On => {
+                if said == U::New {
+                    self.unread_news += 1;
+                }
+                if self.unread.is_none() {
+                    self.unread = Some(Unread {
+                        since: now,
+                        reminded: false,
+                    });
+                }
+                (said == U::New).then_some(Concern::Unread)
+            }
+        };
+        self.show(now, motion, wave)
+    }
+
     /// When the next reminder is due: the fifth minute (`[agents]
-    /// remind`) of an agent waiting, not reminded yet.
+    /// remind`) of an agent waiting, not reminded yet; the fifth minute of
+    /// something unread, whatever `[agents]` says.
     pub fn next_reminder(&self) -> Option<Duration> {
-        let after = self.rules.reminder()?;
-        self.episodes
-            .values()
-            .filter(|e| e.concern == Concern::Waiting && !e.acknowledged && !e.reminded)
-            .map(|e| e.since + after)
-            .min()
+        let agents = self.rules.reminder().and_then(|after| {
+            self.episodes
+                .values()
+                .filter(|e| e.concern == Concern::Waiting && !e.acknowledged && !e.reminded)
+                .map(|e| e.since + after)
+                .min()
+        });
+        let unread = self
+            .unread
+            .filter(|u| !u.reminded)
+            .map(|u| u.since + REMINDER);
+        agents.into_iter().chain(unread).min()
     }
 
     /// The reminders due by `now` run their wave, once. Whether what shows
     /// changed.
     pub fn remind(&mut self, now: Duration, motion: Motion) -> bool {
+        // A timer may fire a hair early.
+        let by = now + Duration::from_millis(1);
+        let mut unread = false;
+        if let Some(u) = &mut self.unread
+            && !u.reminded
+            && u.since + REMINDER <= by
+        {
+            u.reminded = true;
+            unread = true;
+        }
+        let waiting = self.remind_agents(by);
+        let wave = if waiting {
+            Some(Concern::Waiting)
+        } else {
+            unread.then_some(Concern::Unread)
+        };
+        wave.is_some() && self.show(now, motion, wave)
+    }
+
+    /// The waiting agents' reminders due by `by` are taken: whether any.
+    fn remind_agents(&mut self, by: Duration) -> bool {
         let Some(after) = self.rules.reminder() else {
             return false;
         };
-        // A timer may fire a hair early.
-        let by = now + Duration::from_millis(1);
         let mut due = false;
         for (id, episode) in &mut self.episodes {
             if episode.concern == Concern::Waiting
@@ -518,7 +596,7 @@ impl Halo {
                 self.news.push((*id, Concern::Waiting));
             }
         }
-        due && self.show(now, motion, Some(Concern::Waiting))
+        due
     }
 
     /// Shows what concerns the user most: the glow goes to it from where it
@@ -615,6 +693,15 @@ impl State {
         if self.halo.meeting(near, now, motion) {
             self.redraw = true;
         }
+    }
+
+    /// Something unread, as the shell says (#1002).
+    pub fn unread(&mut self, said: hocus_link::Unread) {
+        let (now, motion) = (self.now(), self.halo_motion());
+        if self.halo.unread(said, now, motion) {
+            self.redraw = true;
+        }
+        self.arm_reminder();
     }
 
     /// `[agents]` changed (6.16, [`crate::reload`]): the halo follows its
@@ -1130,11 +1217,18 @@ mod tests {
                 Concern::MeetingNow,
                 Concern::Waiting,
                 Concern::MeetingSoon,
+                Concern::Unread,
                 Concern::Stuck,
                 Concern::ToSee
             ]
             .map(Concern::wave),
-            [Some(0.42), Some(0.38), Some(0.22), None, None]
+            [Some(0.42), Some(0.38), Some(0.22), Some(0.30), None, None]
+        );
+        let unread = Concern::Unread.glow();
+        assert_eq!(unread.rgb(), [0xF0, 0x8D, 0xB2]);
+        assert_eq!(
+            (unread.border, unread.outer, unread.inner),
+            (waiting.border, waiting.outer, waiting.inner)
         );
     }
 
@@ -1175,6 +1269,101 @@ mod tests {
         // The same again: nothing.
         assert!(!halo.agents(&both, ms(3000), Motion::Full));
         assert_eq!(halo.waves, 2);
+    }
+
+    #[test]
+    fn unread_sits_under_a_meeting_in_ten_and_over_a_stuck_agent() {
+        use hocus_link::Unread as U;
+        let mut halo = Halo::with(Rules {
+            halo: HaloRule::Off,
+            ..Rules::default()
+        });
+        // `[agents] halo = off` leaves it: it is not the agents'.
+        halo.unread(U::On, ms(0), Motion::Full);
+        assert_eq!(halo.concern(), Some(Concern::Unread));
+        let mut halo = Halo::default();
+        halo.agents(&[agent(1, "failed", ms(0))], ms(0), Motion::Full);
+        halo.unread(U::New, ms(0), Motion::Full);
+        assert_eq!(halo.concern(), Some(Concern::Unread));
+        halo.meeting(Some(Meeting::InTen), ms(0), Motion::Full);
+        assert_eq!(halo.concern(), Some(Concern::MeetingSoon));
+        halo.meeting(None, ms(0), Motion::Full);
+        halo.agents(
+            &[agent(1, "failed", ms(0)), agent(2, "waiting", ms(0))],
+            ms(0),
+            Motion::Full,
+        );
+        assert_eq!(halo.concern(), Some(Concern::Waiting));
+        halo.agents(&[agent(1, "failed", ms(0))], ms(0), Motion::Full);
+        assert_eq!(halo.concern(), Some(Concern::Unread));
+        halo.unread(U::Off, ms(0), Motion::Full);
+        assert_eq!(halo.concern(), Some(Concern::Stuck));
+    }
+
+    #[test]
+    fn unread_waves_on_new_only_and_only_shown() {
+        use hocus_link::Unread as U;
+        let mut halo = Halo::default();
+        assert!(halo.unread(U::New, ms(0), Motion::Full));
+        assert_eq!(halo.waves, 1);
+        assert_eq!(
+            halo.at(ms(0))
+                .and_then(|s| s.wave)
+                .map(|w| (w.alpha, w.colour)),
+            Some((0.30, [0xF0, 0x8D, 0xB2]))
+        );
+        assert_eq!(
+            halo.at(ms(600)).expect("shown").glow,
+            Concern::Unread.glow()
+        );
+        // A further notification: a wave again.
+        halo.unread(U::New, ms(1000), Motion::Full);
+        assert_eq!(halo.waves, 2);
+        // On, already on: nothing; off then on: the glow back, no wave.
+        assert!(!halo.unread(U::On, ms(2000), Motion::Full));
+        assert!(halo.unread(U::Off, ms(2000), Motion::Full));
+        assert!(!halo.unread(U::Off, ms(2100), Motion::Full));
+        assert!(halo.unread(U::On, ms(3000), Motion::Full));
+        assert_eq!(halo.waves, 2);
+        // Under a waiting agent: none.
+        halo.agents(&[agent(1, "waiting", ms(4000))], ms(4000), Motion::Full);
+        assert_eq!(halo.waves, 3);
+        halo.unread(U::New, ms(5000), Motion::Full);
+        assert_eq!(halo.waves, 3);
+        assert_eq!(halo.unread_news, 3);
+        // Reduced motion: no wave.
+        let mut halo = Halo::default();
+        halo.unread(U::New, ms(0), Motion::Reduced);
+        assert_eq!(halo.waves, 0);
+    }
+
+    #[test]
+    fn unread_is_reminded_once_at_the_fifth_minute() {
+        use hocus_link::Unread as U;
+        // `[agents] remind = never` does not govern it.
+        let mut halo = Halo::with(Rules {
+            remind: Remind::Never,
+            ..Rules::default()
+        });
+        let since = ms(10_000);
+        halo.unread(U::New, since, Motion::Full);
+        assert_eq!(halo.next_reminder(), Some(since + REMINDER));
+        // A further notification does not move it.
+        halo.unread(U::New, since + ms(60_000), Motion::Full);
+        assert_eq!(halo.next_reminder(), Some(since + REMINDER));
+        assert!(!halo.remind(since + REMINDER - ms(5), Motion::Full));
+        assert!(halo.remind(since + REMINDER, Motion::Full));
+        assert_eq!(halo.waves, 3);
+        assert_eq!(halo.next_reminder(), None);
+        // Ended and started again before its fifth minute: a new episode,
+        // its own reminder, none of the old one's.
+        let mut halo = Halo::default();
+        halo.unread(U::New, ms(0), Motion::Full);
+        halo.unread(U::Off, ms(60_000), Motion::Full);
+        assert_eq!(halo.next_reminder(), None);
+        halo.unread(U::New, ms(120_000), Motion::Full);
+        assert!(!halo.remind(REMINDER, Motion::Full));
+        assert_eq!(halo.next_reminder(), Some(ms(120_000) + REMINDER));
     }
 
     #[test]

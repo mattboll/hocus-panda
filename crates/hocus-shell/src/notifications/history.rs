@@ -261,6 +261,11 @@ impl History {
 
     /// The panel opens, or closes: as it closes, what it listed new is
     /// noticed, but a pinned one. Whether the badge or the dots change.
+    /// Whether the panel shows it.
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+
     pub fn set_open(&mut self, open: bool) -> bool {
         if self.open == open {
             return false;

@@ -6,7 +6,7 @@
 
 use hocus_link::{AppFocus, NotePin, NotesAnswer, NotesAsk};
 
-use super::{Effect, Kept, Sight, Stack, Urgency, journal};
+use super::{Effect, Kept, Note, Sight, Stack, Urgency, journal};
 
 impl Stack {
     /// An agent's ask (#923): the bell read, or sorted; the answer said.
@@ -138,7 +138,7 @@ impl Stack {
                 !k.own
                     && k.pin.is_none()
                     && self.levels.folds_on_focus(&k.app_id())
-                    && belongs(k, focus)
+                    && belongs(&k.note, focus)
             })
             .map(|k| k.key)
             .collect();
@@ -154,8 +154,8 @@ impl Stack {
 /// Whether `kept` is of the application of the window that took the focus:
 /// by its id; or, its application having no window, by its sender's
 /// window or its sender's nearest parent's.
-fn belongs(kept: &Kept, focus: &AppFocus) -> bool {
-    let app = kept.app_id();
+pub(super) fn belongs(note: &Note, focus: &AppFocus) -> bool {
+    let app = note.app_id();
     if hocus_link::same_app(&app, &focus.app) {
         return true;
     }
@@ -166,8 +166,7 @@ fn belongs(kept: &Kept, focus: &AppFocus) -> bool {
     {
         return false;
     }
-    kept.note
-        .ancestry
+    note.ancestry
         .iter()
         .find(|pid| focus.windows.iter().any(|(_, p)| p == *pid))
         == Some(&focus.pid)

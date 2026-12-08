@@ -1019,6 +1019,16 @@ impl Headless {
         self.app.state.halo.concern()
     }
 
+    /// Do not disturb on or off, as the Settings' switch sets it (#899).
+    pub fn set_dnd(&mut self, on: bool) {
+        self.app.state.dnd_set(on);
+    }
+
+    /// How many times the shell said `unread new` (#1002).
+    pub fn halo_unread_news(&self) -> u64 {
+        self.app.state.halo.unread_news
+    }
+
     /// The halo's waves started so far.
     pub fn halo_waves(&self) -> u64 {
         self.app.state.halo.waves

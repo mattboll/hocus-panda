@@ -90,6 +90,17 @@ pub fn journal_line(file: &std::path::Path, home: Option<&std::path::Path>) -> S
 /// Whether opening application `id` folds its notifications, as the file
 /// says it (`named`): unless it says it does not.
 pub fn seen_on_open(named: &BTreeMap<String, bool>, id: &str) -> bool {
+    switched_on(named, id)
+}
+
+/// Whether application `id` lights the bar (#1002), as the file says it
+/// (`[notifications.halo]`, `named`): unless it says it does not.
+pub fn lights_the_bar(named: &BTreeMap<String, bool>, id: &str) -> bool {
+    switched_on(named, id)
+}
+
+/// An application's switch, as the file says it: on unless it says not.
+fn switched_on(named: &BTreeMap<String, bool>, id: &str) -> bool {
     named
         .get(id)
         .or_else(|| {
@@ -105,13 +116,25 @@ pub fn seen_on_open(named: &BTreeMap<String, bool>, id: &str) -> bool {
 /// What writes whether opening application `id` folds (`on`): its key
 /// `= false`, or taken out for `true` (what applies to those not named).
 pub fn seen_on_open_keys(named: &BTreeMap<String, bool>, id: &str, on: bool) -> Vec<KeyEdit> {
+    switch_keys("seen-on-focus", named, id, on)
+}
+
+/// What writes whether application `id` lights the bar (`on`, #1002): its
+/// key in `[notifications.halo]` `= false`, or taken out for `true`.
+pub fn halo_keys(named: &BTreeMap<String, bool>, id: &str, on: bool) -> Vec<KeyEdit> {
+    switch_keys("halo", named, id, on)
+}
+
+/// What writes application `id`'s switch in `[notifications.TABLE]`: its
+/// key, as the file names it, `= false`, or taken out for `true`.
+fn switch_keys(table: &str, named: &BTreeMap<String, bool>, id: &str, on: bool) -> Vec<KeyEdit> {
     let key = named
         .keys()
         .find(|k| k.eq_ignore_ascii_case(id))
         .cloned()
         .unwrap_or_else(|| id.to_owned());
     vec![KeyEdit {
-        key: vec!["notifications".to_owned(), "seen-on-focus".to_owned(), key],
+        key: vec!["notifications".to_owned(), table.to_owned(), key],
         value: (!on).then(|| "false".to_owned()),
     }]
 }
@@ -290,6 +313,17 @@ mod tests {
         assert_eq!(keys[0].value, None);
         let keys = seen_on_open_keys(&named, "Chat", false);
         assert_eq!(keys[0].value.as_deref(), Some("false"));
+        // The halo's switch (#1002), the same way in its own table.
+        let halo: BTreeMap<String, bool> = [("Slack".to_owned(), false)].into();
+        assert!(!lights_the_bar(&halo, "slack"));
+        assert!(lights_the_bar(&halo, "org.example.Chat"));
+        let keys = halo_keys(&halo, "slack", true);
+        assert_eq!(keys[0].key, ["notifications", "halo", "Slack"]);
+        assert_eq!(keys[0].value, None);
+        assert_eq!(
+            halo_keys(&halo, "Chat", false)[0].value.as_deref(),
+            Some("false")
+        );
         let home = std::path::Path::new("/home/alex");
         let file = home.join(".local/state/hocuspanda/notifications.log");
         assert_eq!(

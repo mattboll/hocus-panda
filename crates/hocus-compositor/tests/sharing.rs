@@ -61,7 +61,7 @@ fn has(program: &str) -> bool {
         .is_ok_and(|s| s.success())
 }
 
-fn ready() -> Option<PathBuf> {
+pub(super) fn ready() -> Option<PathBuf> {
     let shell = common::shell_program();
     if !has("dbus-daemon") || !has("pipewire") {
         common::missing("dbus-daemon and pipewire");
@@ -120,11 +120,11 @@ impl Drop for Pipewire {
 /// What the test heard on the bus: the sessions closed.
 type Heard = Arc<Mutex<Vec<String>>>;
 
-struct Bed {
-    hp: Headless,
+pub(super) struct Bed {
+    pub(super) hp: Headless,
     log: PathBuf,
-    runtime: tokio::runtime::Runtime,
-    client: zbus::Connection,
+    pub(super) runtime: tokio::runtime::Runtime,
+    pub(super) client: zbus::Connection,
     heard: Heard,
     pipewire: Pipewire,
     sessions: u32,
@@ -140,7 +140,7 @@ impl Drop for Bed {
     }
 }
 
-fn start(shell: &Path) -> anyhow::Result<Bed> {
+pub(super) fn start(shell: &Path) -> anyhow::Result<Bed> {
     start_on(shell, SCREEN, RendererChoice::Pixman)
 }
 
@@ -263,13 +263,13 @@ type Stream = (u32, u32, Option<(i32, i32)>, Option<(i32, i32)>);
 
 /// What `Start` answered: the response and its streams.
 #[derive(Debug)]
-struct Started {
+pub(super) struct Started {
     response: u32,
     streams: Vec<Stream>,
 }
 
 impl Bed {
-    fn idle(&mut self, time: Duration) -> anyhow::Result<()> {
+    pub(super) fn idle(&mut self, time: Duration) -> anyhow::Result<()> {
         self.hp.dispatch_until(time, |_| false)?;
         Ok(())
     }
@@ -438,7 +438,7 @@ impl Bed {
         out
     }
 
-    fn logged(&mut self, what: &str) -> anyhow::Result<()> {
+    pub(super) fn logged(&mut self, what: &str) -> anyhow::Result<()> {
         let start = Instant::now();
         while start.elapsed() < Duration::from_secs(15) {
             if self.log().contains(what) {
@@ -455,8 +455,20 @@ impl Bed {
         common::click(&mut self.hp, at)
     }
 
+    /// The application ends `session`.
+    pub(super) fn end(&self, session: &str) -> anyhow::Result<()> {
+        self.runtime.block_on(self.client.call_method(
+            Some(PORTAL),
+            session,
+            Some("org.freedesktop.impl.portal.Session"),
+            "Close",
+            &(),
+        ))?;
+        Ok(())
+    }
+
     /// A screen shared (Enter on the chooser of a monitors' request).
-    fn share_screen(&mut self) -> anyhow::Result<(String, Started)> {
+    pub(super) fn share_screen(&mut self) -> anyhow::Result<(String, Started)> {
         let session = self.session(hocus_link::SHARE_MONITOR, None)?;
         let started = self.start(&session, |bed| bed.key(KEY_ENTER))?;
         anyhow::ensure!(started.response == 0, "{started:?}");
@@ -1151,20 +1163,7 @@ fn notifications_are_held_while_sharing_and_summed_up_at_its_end() -> anyhow::Re
     }
     bed.idle(Duration::from_millis(500))?;
     assert!(bed.hp.bubble_surfaces().is_empty(), "held: no bubble");
-    // The application ends the session.
-    let client = bed.client.clone();
-    let path = session.clone();
-    bed.runtime.block_on(async move {
-        client
-            .call_method(
-                Some(PORTAL),
-                path.as_str(),
-                Some("org.freedesktop.impl.portal.Session"),
-                "Close",
-                &(),
-            )
-            .await
-    })?;
+    bed.end(&session)?;
     let summed = bed.hp.dispatch_until(Duration::from_secs(10), |hp| {
         hp.bubble_surfaces().len() == 1
     })?;

@@ -344,6 +344,7 @@ fn to_shell() -> Vec<ToShell> {
         ToShell::NotifyLevels(crate::NotifyLevels {
             apps: [("Slack".to_owned(), crate::NotifyLevel::History)].into(),
             seen_on_focus: [("org.example.Agenda".to_owned(), false)].into(),
+            halo: [("slack".to_owned(), false)].into(),
         }),
         ToShell::AppFocus(crate::AppFocus {
             app: "org.example.Chat".into(),
@@ -1035,6 +1036,9 @@ fn to_compositor() -> Vec<ToCompositor> {
         ToCompositor::Meeting(Some(MeetingNear::Ten)),
         ToCompositor::Meeting(Some(MeetingNear::Two)),
         ToCompositor::Meeting(None),
+        ToCompositor::Unread(Unread::New),
+        ToCompositor::Unread(Unread::On),
+        ToCompositor::Unread(Unread::Off),
         ToCompositor::Music { playing: true },
         ToCompositor::Music { playing: false },
         ToCompositor::Camera(vec![CameraUser {

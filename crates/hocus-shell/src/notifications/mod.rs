@@ -234,8 +234,18 @@ pub fn set_dnd(on: bool) {
 /// The compositor's line is there (again): it hears whether the user is
 /// not to be disturbed (#899).
 pub fn linked() {
-    let on = with(|c| c.stack.dnd.is_on());
+    let (on, unread) = with(|c| (c.stack.dnd.is_on(), c.stack.unread()));
     crate::popover::tell(ToCompositor::Dnd(on));
+    // And its halo, whether something is unread (#1002), without a wave.
+    if unread {
+        crate::popover::tell(ToCompositor::Unread(hocus_link::Unread::On));
+    }
+}
+
+/// The tray items asking for attention, as they are now (#1002): they
+/// light the bar.
+pub fn attention(items: Vec<stack::Wants>) {
+    input(Input::Attention(items));
 }
 
 /// The history's panel opened (`open`) or closed.
@@ -927,6 +937,10 @@ fn carry_out(effect: Effect) -> Vec<Message> {
         }
         Effect::Dnd(on) => {
             crate::popover::tell(ToCompositor::Dnd(on));
+            Vec::new()
+        }
+        Effect::Unread(said) => {
+            crate::popover::tell(ToCompositor::Unread(said));
             Vec::new()
         }
         Effect::Journal(line) => {
