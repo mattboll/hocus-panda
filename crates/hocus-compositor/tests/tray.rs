@@ -366,7 +366,7 @@ impl Drop for Bed {
 }
 
 /// The test's item on the bus, and what it was asked.
-struct Client {
+pub(super) struct Client {
     connection: Option<zbus::Connection>,
     said: Arc<Mutex<Said>>,
     heard: Heard,
@@ -486,42 +486,7 @@ impl Bed {
 
     /// The same, `app`'s.
     fn item_of(&mut self, status: &str, icon: Pixmaps, app: Option<App>) -> anyhow::Result<Client> {
-        let said = Said::new(status, icon);
-        let heard = Heard::default();
-        let name = format!("org.kde.StatusNotifierItem-{}-1", std::process::id());
-        let item = Item {
-            said: said.clone(),
-            heard: heard.clone(),
-            app,
-            names: SLACK,
-        };
-        let menu = Menu {
-            heard: heard.clone(),
-        };
-        let address = self.address.clone();
-        let connection = self.runtime.block_on(async {
-            let connection = zbus::connection::Builder::address(address.as_str())
-                .name(name.as_str())
-                .serve_at(ITEM_PATH, item)
-                .serve_at(MENU_PATH, menu)
-                .build()
-                .await?;
-            connection
-                .call_method(
-                    Some("org.kde.StatusNotifierWatcher"),
-                    "/StatusNotifierWatcher",
-                    Some("org.kde.StatusNotifierWatcher"),
-                    "RegisterStatusNotifierItem",
-                    &(name.as_str(),),
-                )
-                .await?;
-            anyhow::Ok(connection)
-        })?;
-        Ok(Client {
-            connection: Some(connection),
-            said,
-            heard,
-        })
+        register(&self.runtime, &self.address, status, icon, app)
     }
 
     /// An item that registers before it serves its object, as an
@@ -663,33 +628,7 @@ impl Bed {
 
     /// The item says `member` (`NewIcon`, `NewStatus`).
     fn signal(&self, client: &Client, member: &str) -> anyhow::Result<()> {
-        let Some(connection) = &client.connection else {
-            return Ok(());
-        };
-        let status = client
-            .said
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .status
-            .clone();
-        self.runtime.block_on(async {
-            if member == "NewStatus" {
-                connection
-                    .emit_signal(
-                        None::<BusName<'_>>,
-                        ITEM_PATH,
-                        ITEM,
-                        member,
-                        &(status.as_str(),),
-                    )
-                    .await
-            } else {
-                connection
-                    .emit_signal(None::<BusName<'_>>, ITEM_PATH, ITEM, member, &())
-                    .await
-            }
-        })?;
-        Ok(())
+        signal(&self.runtime, client, member)
     }
 
     /// The tray's surface, once it shows.
@@ -772,6 +711,109 @@ impl Bed {
         );
         Ok(())
     }
+}
+
+/// An item registers on the bus at `address`, `status` and showing `icon`,
+/// `app`'s.
+fn register(
+    runtime: &tokio::runtime::Runtime,
+    address: &str,
+    status: &str,
+    icon: Pixmaps,
+    app: Option<App>,
+) -> anyhow::Result<Client> {
+    let said = Said::new(status, icon);
+    let heard = Heard::default();
+    let name = format!("org.kde.StatusNotifierItem-{}-1", std::process::id());
+    let item = Item {
+        said: said.clone(),
+        heard: heard.clone(),
+        app,
+        names: SLACK,
+    };
+    let menu = Menu {
+        heard: heard.clone(),
+    };
+    let connection = runtime.block_on(async {
+        let connection = zbus::connection::Builder::address(address)
+            .name(name.as_str())
+            .serve_at(ITEM_PATH, item)
+            .serve_at(MENU_PATH, menu)
+            .build()
+            .await?;
+        connection
+            .call_method(
+                Some("org.kde.StatusNotifierWatcher"),
+                "/StatusNotifierWatcher",
+                Some("org.kde.StatusNotifierWatcher"),
+                "RegisterStatusNotifierItem",
+                &(name.as_str(),),
+            )
+            .await?;
+        anyhow::Ok(connection)
+    })?;
+    Ok(Client {
+        connection: Some(connection),
+        said,
+        heard,
+    })
+}
+
+/// An item of the test's own on the bus at `address`, `status`: another
+/// bed's (the halo's, #1002).
+pub(super) fn item_on(
+    runtime: &tokio::runtime::Runtime,
+    address: &str,
+    status: &str,
+) -> anyhow::Result<Client> {
+    register(runtime, address, status, pixmap(MAGENTA, None), None)
+}
+
+/// `client`'s item says it is `status` now.
+pub(super) fn set_status(
+    runtime: &tokio::runtime::Runtime,
+    client: &Client,
+    status: &str,
+) -> anyhow::Result<()> {
+    status.clone_into(
+        &mut client
+            .said
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .status,
+    );
+    signal(runtime, client, "NewStatus")
+}
+
+/// `client`'s item says `member` (`NewIcon`, `NewStatus`).
+fn signal(runtime: &tokio::runtime::Runtime, client: &Client, member: &str) -> anyhow::Result<()> {
+    let Some(connection) = &client.connection else {
+        return Ok(());
+    };
+    let status = client
+        .said
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .status
+        .clone();
+    runtime.block_on(async {
+        if member == "NewStatus" {
+            connection
+                .emit_signal(
+                    None::<BusName<'_>>,
+                    ITEM_PATH,
+                    ITEM,
+                    member,
+                    &(status.as_str(),),
+                )
+                .await
+        } else {
+            connection
+                .emit_signal(None::<BusName<'_>>, ITEM_PATH, ITEM, member, &())
+                .await
+        }
+    })?;
+    Ok(())
 }
 
 fn near(a: [u8; 3], b: [u8; 3]) -> bool {

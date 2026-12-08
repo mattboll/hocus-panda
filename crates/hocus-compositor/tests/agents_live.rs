@@ -190,34 +190,7 @@ impl Bed {
     /// `hocus agent NAME STATE`, through the control socket, once the
     /// compositor's model has it.
     fn agent_is(&mut self, name: &str, state: &str) -> anyhow::Result<()> {
-        let socket = self
-            .hp
-            .control_socket()
-            .ok_or_else(|| anyhow::anyhow!("no control socket"))?
-            .to_path_buf();
-        let mut child = Command::new(&self.hocus)
-            .arg("--socket")
-            .arg(socket)
-            .args(["agent", name, state])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()?;
-        if let Some(mut input) = child.stdin.take() {
-            input.flush()?;
-        }
-        // The command waits for the compositor's answer: run it meanwhile.
-        let done = self
-            .hp
-            .dispatch_until(WAIT, |_| matches!(child.try_wait(), Ok(Some(_))))?;
-        anyhow::ensure!(done, "hocus agent {name} {state} never ended");
-        anyhow::ensure!(child.wait()?.success(), "hocus agent {name} {state}");
-        let known = self.hp.dispatch_until(WAIT, |hp| {
-            hp.agents_peek()
-                .iter()
-                .any(|a| a.name == name && a.state == state)
-        })?;
-        anyhow::ensure!(known, "{name} not {state}");
-        Ok(())
+        agent_is(&mut self.hp, &self.hocus, name, state)
     }
 
     /// Agent `name`'s id.
@@ -318,6 +291,41 @@ impl Bed {
         }
         anyhow::bail!("{at:?} is {last:?}, near {colour:06x}: {}", !near)
     }
+}
+
+/// `hocus agent NAME STATE`, by the `hocus` program at `hocus`, until the
+/// compositor knows it: another bed's too (the halo's, #1002).
+pub(super) fn agent_is(
+    hp: &mut Headless,
+    hocus: &Path,
+    name: &str,
+    state: &str,
+) -> anyhow::Result<()> {
+    let socket = hp
+        .control_socket()
+        .ok_or_else(|| anyhow::anyhow!("no control socket"))?
+        .to_path_buf();
+    let mut child = Command::new(hocus)
+        .arg("--socket")
+        .arg(socket)
+        .args(["agent", name, state])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    if let Some(mut input) = child.stdin.take() {
+        input.flush()?;
+    }
+    // The command waits for the compositor's answer: run it meanwhile.
+    let done = hp.dispatch_until(WAIT, |_| matches!(child.try_wait(), Ok(Some(_))))?;
+    anyhow::ensure!(done, "hocus agent {name} {state} never ended");
+    anyhow::ensure!(child.wait()?.success(), "hocus agent {name} {state}");
+    let known = hp.dispatch_until(WAIT, |hp| {
+        hp.agents_peek()
+            .iter()
+            .any(|a| a.name == name && a.state == state)
+    })?;
+    anyhow::ensure!(known, "{name} not {state}");
+    Ok(())
 }
 
 /// Agent `name` (the only one, or the first) as if it had waited `waited`

@@ -11,15 +11,16 @@
 //! an application with a window is that window's), but where it means to
 //! send from the focused application.
 //!
-//! The tray item's `NeedsAttention`, the waiting and stuck agents' order
-//! and the screen share's hold are the shell's and the halo's unit tests
-//! (`notifications::stack::unread`, `halo`).
+//! A tray item is the tray tests' item, on the bed's bus; the agents are
+//! said with the `hocus` command, as in the agents' tests; a share runs in
+//! the sharing tests' bed, through their portal client.
 
 use crate::common;
 
-use std::time::Duration;
+use std::{collections::HashMap, time::Duration};
 
 use hocus_compositor::halo::Concern;
+use zbus::OwnedVariant;
 
 use super::notifications::{Bed, Notice, ready, start};
 
@@ -215,6 +216,84 @@ fn an_application_switched_off_lights_nothing() -> anyhow::Result<()> {
     config.notifications.halo.clear();
     bed.hp.reconfigure(config);
     bed.halo_is(UNREAD)?;
+    assert_eq!(bed.hp.halo_unread_news(), 1);
+    Ok(())
+}
+
+#[test]
+fn a_tray_item_needing_attention_keeps_it_after_the_history() -> anyhow::Result<()> {
+    let Some(shell) = ready() else {
+        return Ok(());
+    };
+    let mut bed = start(&shell, |_, _| {})?;
+    bed.logged("the tray is served")?;
+    let item = super::tray::item_on(&bed.runtime, &bed.address, "NeedsAttention")?;
+    bed.from("Chat", "Hugo dans #dev")?;
+    bed.halo_is(UNREAD)?;
+    // The history seen, the item still asks.
+    bed.open_history()?;
+    bed.idle(Duration::from_millis(500))?;
+    assert_eq!(bed.hp.halo_concern(), UNREAD);
+    super::tray::set_status(&bed.runtime, &item, "Active")?;
+    bed.halo_is(None)?;
+    Ok(())
+}
+
+#[test]
+fn a_waiting_agent_outranks_unread_and_unread_outranks_a_stuck_one() -> anyhow::Result<()> {
+    let Some(shell) = ready() else {
+        return Ok(());
+    };
+    let hocus = common::hocus_program();
+    let mut bed = start(&shell, |_, _| {})?;
+    bed.from("Chat", "Hugo dans #dev")?;
+    super::agents_live::agent_is(&mut bed.hp, &hocus, "site", "failed")?;
+    bed.halo_is(UNREAD)?;
+    super::agents_live::agent_is(&mut bed.hp, &hocus, "infra", "waiting")?;
+    bed.halo_is(Some(Concern::Waiting))?;
+    // Answered, then the notification read.
+    super::agents_live::agent_is(&mut bed.hp, &hocus, "infra", "working")?;
+    bed.halo_is(UNREAD)?;
+    bed.open_history()?;
+    bed.halo_is(Some(Concern::Stuck))?;
+    Ok(())
+}
+
+#[test]
+fn nothing_while_the_screen_is_shared() -> anyhow::Result<()> {
+    let Some(shell) = super::sharing::ready() else {
+        return Ok(());
+    };
+    let mut bed = super::sharing::start(&shell)?;
+    bed.logged("the notifications are served")?;
+    let (session, _) = bed.share_screen()?;
+    bed.logged("the screen is shared: bubbles are held")?;
+    bed.runtime.block_on(bed.client.call_method(
+        Some("org.freedesktop.Notifications"),
+        "/org/freedesktop/Notifications",
+        Some("org.freedesktop.Notifications"),
+        "Notify",
+        &(
+            "Chat",
+            0u32,
+            "",
+            "Hugo dans #dev",
+            "",
+            Vec::<String>::new(),
+            HashMap::<&str, OwnedVariant>::new(),
+            -1i32,
+        ),
+    ))?;
+    bed.logged("a notification's bubble held: the screen is shared")?;
+    bed.idle(Duration::from_millis(500))?;
+    assert_eq!(bed.hp.halo_concern(), None);
+    assert_eq!(bed.hp.halo_unread_news(), 0);
+    // The share stopped: it lights, with a wave.
+    bed.end(&session)?;
+    let lit = bed
+        .hp
+        .dispatch_until(WAIT, |hp| hp.halo_concern() == UNREAD)?;
+    anyhow::ensure!(lit, "the halo shows {:?}", bed.hp.halo_concern());
     assert_eq!(bed.hp.halo_unread_news(), 1);
     Ok(())
 }

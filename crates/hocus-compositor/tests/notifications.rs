@@ -61,10 +61,10 @@ pub(super) struct Bed {
     pid: PathBuf,
     /// The test's own D-Bus daemon, stopped by its process id.
     bus: Child,
-    runtime: tokio::runtime::Runtime,
+    pub(super) runtime: tokio::runtime::Runtime,
     client: zbus::Connection,
     /// The test's bus's address.
-    address: String,
+    pub(super) address: String,
     heard: Heard,
     /// The configuration file the shell writes into (a level chosen from a
     /// bubble, #899).
