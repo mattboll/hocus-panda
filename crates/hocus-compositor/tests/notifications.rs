@@ -53,9 +53,9 @@ const CARDS_RIGHT: i32 = 1920 - 8 - 196 - 8;
 /// What the client heard: `closed ID REASON`, `action ID KEY`.
 type Heard = Arc<Mutex<Vec<String>>>;
 
-struct Bed {
+pub(super) struct Bed {
     _dir: tempfile::TempDir,
-    hp: Headless,
+    pub(super) hp: Headless,
     log: PathBuf,
     /// The shell's process id, as its script writes it.
     pid: PathBuf,
@@ -78,7 +78,7 @@ impl Drop for Bed {
     }
 }
 
-fn ready() -> Option<PathBuf> {
+pub(super) fn ready() -> Option<PathBuf> {
     let shell = common::shell_program();
     let daemon = Command::new("sh")
         .args(["-c", "command -v dbus-daemon"])
@@ -94,7 +94,7 @@ fn ready() -> Option<PathBuf> {
 /// The bed: the compositor on a 1920×1080 screen (the full bar), its shell
 /// serving the notifications on the test's bus; `config` changes the
 /// compositor's configuration (the agents' tools' places).
-fn start(shell: &Path, config: impl FnOnce(&Path, &mut Config)) -> anyhow::Result<Bed> {
+pub(super) fn start(shell: &Path, config: impl FnOnce(&Path, &mut Config)) -> anyhow::Result<Bed> {
     start_with(shell, config, "")
 }
 
@@ -218,15 +218,15 @@ async fn listen(client: &zbus::Connection, heard: Heard) -> anyhow::Result<()> {
 }
 
 /// A notification to send.
-struct Notice<'a> {
-    app: &'a str,
-    replaces: u32,
-    summary: &'a str,
-    body: &'a str,
-    actions: &'a [&'a str],
-    urgency: Option<u8>,
-    progress: Option<i32>,
-    timeout: i32,
+pub(super) struct Notice<'a> {
+    pub(super) app: &'a str,
+    pub(super) replaces: u32,
+    pub(super) summary: &'a str,
+    pub(super) body: &'a str,
+    pub(super) actions: &'a [&'a str],
+    pub(super) urgency: Option<u8>,
+    pub(super) progress: Option<i32>,
+    pub(super) timeout: i32,
 }
 
 impl Default for Notice<'_> {
@@ -246,7 +246,7 @@ impl Default for Notice<'_> {
 
 impl Bed {
     /// Sends `notice`; its id.
-    fn notify(&mut self, notice: Notice<'_>) -> anyhow::Result<u32> {
+    pub(super) fn notify(&mut self, notice: Notice<'_>) -> anyhow::Result<u32> {
         self.notify_hinted(notice, Vec::new())
     }
 
@@ -307,13 +307,13 @@ impl Bed {
     }
 
     /// The compositor runs for `time`.
-    fn idle(&mut self, time: Duration) -> anyhow::Result<()> {
+    pub(super) fn idle(&mut self, time: Duration) -> anyhow::Result<()> {
         self.hp.dispatch_until(time, |_| false)?;
         Ok(())
     }
 
     /// The bubbles' cards, top first.
-    fn bubbles(&self) -> Vec<Rect> {
+    pub(super) fn bubbles(&self) -> Vec<Rect> {
         self.hp
             .bubble_surfaces()
             .into_iter()
@@ -322,7 +322,7 @@ impl Bed {
     }
 
     /// Waits until `n` bubbles show and are drawn; their cards.
-    fn shows(&mut self, n: usize) -> anyhow::Result<Vec<Rect>> {
+    pub(super) fn shows(&mut self, n: usize) -> anyhow::Result<Vec<Rect>> {
         // Each drawn at its place: the shell sizes and places a bubble as
         // it draws it, which on a loaded machine comes well after its
         // surface.
@@ -380,7 +380,7 @@ impl Bed {
     }
 
     /// Waits until the shell logged `what`.
-    fn logged(&mut self, what: &str) -> anyhow::Result<()> {
+    pub(super) fn logged(&mut self, what: &str) -> anyhow::Result<()> {
         let start = Instant::now();
         while start.elapsed() < Duration::from_secs(15) {
             if self.log().contains(what) {
@@ -393,7 +393,7 @@ impl Bed {
 
     /// A click there, once the shell's surfaces there are drawn
     /// ([`common::click`]).
-    fn click(&mut self, at: (f64, f64)) -> anyhow::Result<()> {
+    pub(super) fn click(&mut self, at: (f64, f64)) -> anyhow::Result<()> {
         common::click(&mut self.hp, at)
     }
 
@@ -429,12 +429,12 @@ impl Bed {
     }
 
     /// Where the log is now: what it says after is new.
-    fn mark(&self) -> usize {
+    pub(super) fn mark(&self) -> usize {
         self.log().len()
     }
 
     /// Waits until the shell logged `what` after `mark`; the line.
-    fn logged_since(&mut self, mark: usize, what: &str) -> anyhow::Result<String> {
+    pub(super) fn logged_since(&mut self, mark: usize, what: &str) -> anyhow::Result<String> {
         let start = Instant::now();
         while start.elapsed() < Duration::from_secs(15) {
             let log = self.log();
@@ -464,7 +464,7 @@ impl Bed {
 
     /// Opens the history with a click on the bell: what it shows, as
     /// logged.
-    fn open_history(&mut self) -> anyhow::Result<String> {
+    pub(super) fn open_history(&mut self) -> anyhow::Result<String> {
         let bell = self.bell()?;
         let mark = self.mark();
         common::point(&mut self.hp, bell)?;
@@ -511,7 +511,7 @@ impl Bed {
 
     /// Where `name` (`Clear`, `Switch`, `Item(3)`, `Close(3)`…) is on the
     /// screen, as the kit's dump last placed it.
-    fn history_item(&self, name: &str) -> anyhow::Result<(f64, f64)> {
+    pub(super) fn history_item(&self, name: &str) -> anyhow::Result<(f64, f64)> {
         let at = self
             .history_places()
             .into_iter()
@@ -524,7 +524,7 @@ impl Bed {
 
     /// The items the history lists, by their names in the kit's dump
     /// (`Item(3)`…), top first.
-    fn history_items(&self) -> Vec<String> {
+    pub(super) fn history_items(&self) -> Vec<String> {
         self.history_places()
             .into_iter()
             .map(|(who, _)| who)
@@ -533,7 +533,7 @@ impl Bed {
     }
 
     /// Closes the history (`Esc`).
-    fn close_history(&mut self) -> anyhow::Result<()> {
+    pub(super) fn close_history(&mut self) -> anyhow::Result<()> {
         self.hp.key(KEY_ESC, true);
         self.hp.key(KEY_ESC, false);
         let closed = self.hp.dispatch_until(Duration::from_secs(5), |hp| {

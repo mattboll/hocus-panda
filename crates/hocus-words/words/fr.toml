@@ -1620,6 +1620,10 @@ seen_on_open_lower = "vues dès que je l’ouvre"
 seen_done = "{name} : {said}."
 seen_undone = "Annulé : {name}, {said}."
 seen_redone = "Rétabli : {name}, {said}."
+lights_the_bar = "Allume la barre"
+lights_the_bar_lower = "allume la barre"
+no_longer_lights = "n’allume plus la barre"
+not_lights = "n’allume pas la barre"
 journal = "Journal des 30 derniers jours"
 open = "Ouvrir"
 
@@ -2921,6 +2925,7 @@ silent = "Bulle, sans son"
 history = "Historique seulement"
 none = "Rien"
 seen_on_open = "Vues dès que je l’ouvre"
+lights_the_bar = "Allume la barre"
 
 [shell.tasks]
 to_do = "À FAIRE"

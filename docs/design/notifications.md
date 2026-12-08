@@ -713,7 +713,9 @@ agent the user plugged in may sort it (pin, tidy), through `hocus mcp`.
 The badge counts what is new, as in 5.4: none while the history shows;
 opening the history sets it to 0, and what it listed is noticed as it
 closes. An agents' tool's waiting or finished notification (5.3's rule)
-goes to the history seen.
+goes to the history seen. What is new lights the bar's halo, row 4,
+"Something unread" (bar.md §6, #1002), per application
+(`[notifications.halo]`).
 
 **Only the user removes**: a line's ✕, an application's ✕, "Tout
 effacer". Besides, as built: an application that takes its notification

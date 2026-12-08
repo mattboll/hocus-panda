@@ -472,9 +472,10 @@ at a time, by priority:
 | 1 | Meeting in 2 min or less | blue `#8FB3FF` | strong (`0.42`) | strong glow | — |
 | 2 | An agent waits for the user | amber `#F5B44A` | yes (`0.38`) | glow | one wave after 5 min |
 | 3 | Meeting in 10 min or less | blue `#8FB3FF` | softer (`0.22`) | glow | wave again at 2 min (priority 1) |
-| 4 | An agent is stuck (failed) | orange `#F2945B` | no | glow | — |
-| 5 | A finished agent not seen yet | green `#6CC287` | no | soft glow | — |
-| 6 | Nothing | none | — | — | — |
+| 4 | Something unread (#1002) | rose `#F08DB2` | yes (`0.30`) | glow | one wave after 5 min |
+| 5 | An agent is stuck (failed) | orange `#F2945B` | no | glow | — |
+| 6 | A finished agent not seen yet | green `#6CC287` | no | soft glow | — |
+| 7 | Nothing | none | — | — | — |
 
 - **Wave**: a band 40 % of the bar's height, the state's colour at the
   table's alpha in its middle (`linear-gradient` transparent, colour,
@@ -496,6 +497,47 @@ at a time, by priority:
   rest.
 - It stays above the windows: over one covering the bar, it shows on it
   (#519).
+
+### Something unread (#1002)
+
+Approved 2026-12-08 (issue #1002, its mockup s1002). Row 4: a new
+notification in the bell (notifications.md, "Three states") of an
+application whose halo is on, but the desktop's own, a low one, and one
+that came while its application held the user's focus (it lights nothing
+later either); an agents' tool's waiting or finished one goes to the
+history seen and lights nothing. And a tray item whose `Status` is
+`NeedsAttention` (5.14), of an application whose halo is on. Nothing while
+not to be disturbed or while the screen is shared.
+
+- **It ends** as "new" ends (the history opened, the application opened,
+  a click on its line, its `✕`, "Tout effacer", `CloseNotification`, an
+  agent tidying it) and as the item goes back to `Active` (or `Passive`,
+  or leaves the bus). A tray item still asking keeps it on after the
+  history. The bubbles on screen are not touched.
+- **Waves**: one as it starts (with something that just came, or as do
+  not disturb or the share ends), one for each further notification that
+  would light it on its own, and one reminder 5 min after it started,
+  once an episode (`[agents] remind` does not govern it). A switch turned
+  back on brings the glow back without a wave.
+- **Per application**: « Allume la barre », in each application's menu
+  (Settings › Notifications, and a bubble's or a line's "⋯"), ticked by
+  default, inert at « Rien »; unticked, written into
+  `[notifications.halo]` (its id `= false`), its row saying « n'allume pas
+  la barre ». One switch covers its notifications and its tray item (by
+  the item's `Id`, and by its process's window's app id).
+
+As built: the shell decides it (`notifications/stack/unread.rs`: the
+notifications new or on screen, the focus as last told, do not disturb,
+the share's hold, the tray watcher's items asking, the switches) and tells
+the compositor `ToCompositor::Unread` (`new`, `on`, `off`; `on` once as it
+links); the compositor's `halo.rs` holds it as `Concern::Unread`, its
+episode and its reminder timer. A notification "new" here is one the bell
+counts or one whose bubble still shows (as the mockup lights it as it
+comes, and as agents read the bell); the history shown, none lights it.
+Tested headless in `tests/halo_unread.rs` (the notifications, the
+history, a line, do not disturb, the waves, the focus, the switch live);
+the tray item, the share's hold and the order under a waiting agent and
+over a stuck one by the shell's and the halo's unit tests.
 
 ## 7. Pandas
 

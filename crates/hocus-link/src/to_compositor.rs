@@ -42,6 +42,19 @@ pub enum MeetingNear {
     Two,
 }
 
+/// Something unread lights the bar (bar.md §6, #1002): the shell decides
+/// it, the compositor's halo shows it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Unread {
+    /// It starts, or a further notification came: a wave may run.
+    New,
+    /// It is on again without a wave (an application's switch turned back
+    /// on), and once as the shell links.
+    On,
+    Off,
+}
+
 /// What the shell tells the compositor.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "data", rename_all = "kebab-case")]
@@ -118,6 +131,11 @@ pub enum ToCompositor {
     /// or less, in 2 min or less, or neither (none, further, in progress, or
     /// opened by the user).
     Meeting(Option<MeetingNear>),
+    /// Something unread, for the halo (bar.md §6, #1002): a new
+    /// notification of an application whose halo is on, or a tray item
+    /// asking for attention; none while not to be disturbed or while the
+    /// screen is shared.
+    Unread(Unread),
     /// Whether the player in the bar's music block plays (s12), sent as the
     /// shell connects and when it changes: the aurora on the wallpaper
     /// ripples while it does, and calms when it stops (#801). No level: the

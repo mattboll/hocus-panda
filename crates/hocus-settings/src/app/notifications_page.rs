@@ -4,7 +4,9 @@
 //! its four levels, written into `[notifications.apps]` with its toast and
 //! its undo; under them a check box, « Vues dès que je l'ouvre » (#923,
 //! `[notifications.seen-on-focus]`), the row saying "pas vues à
-//! l'ouverture" while it is off. Without any: "Aucune application ne t'a
+//! l'ouverture" while it is off; and « Allume la barre » (#1002,
+//! `[notifications.halo]`), the row saying "n'allume pas la barre" while
+//! it is off, inert at « Rien ». Without any: "Aucune application ne t'a
 //! encore notifié." Then "Journal des 30 derniers jours", the shell's
 //! file, and « Ouvrir », inert while there is no file.
 //!
@@ -87,6 +89,8 @@ pub enum Msg {
     Choose(NotifyLevel),
     /// The menu's « Vues dès que je l'ouvre » (#923).
     SeenOnOpen,
+    /// The menu's « Allume la barre » (#1002).
+    Halo,
     /// « Ouvrir » the journal.
     OpenJournal,
 }
@@ -125,6 +129,14 @@ impl App {
         self.snapshot
             .as_ref()
             .is_none_or(|s| model::seen_on_open(&s.seen_on_focus, id))
+    }
+
+    /// Whether application `id` lights the bar (#1002), as the file says
+    /// it.
+    fn notifications_halo(&self, id: &str) -> bool {
+        self.snapshot
+            .as_ref()
+            .is_none_or(|s| model::lights_the_bar(&s.halo, id))
     }
 
     /// After each message: the senders read as the page opens.
@@ -216,6 +228,7 @@ impl App {
             Msg::CloseMenu => self.notifications.menu = None,
             // A check box: the menu stays.
             Msg::SeenOnOpen => self.notifications_seen_on_open(),
+            Msg::Halo => self.notifications_halo_flip(),
             Msg::OpenJournal => {
                 if let Some(file) = model::journal_file().filter(|f| f.is_file()) {
                     tracing::info!("the notifications' journal is opened");
@@ -280,6 +293,71 @@ impl App {
             }
         }
         iced::Task::none()
+    }
+
+    /// « Allume la barre » of the open menu's application flipped (#1002),
+    /// with its toast and its undo; nothing at « Rien ».
+    fn notifications_halo_flip(&mut self) {
+        let Some(id) = self.notifications.menu.clone() else {
+            return;
+        };
+        if self.notifications_level(&id) == NotifyLevel::None {
+            return;
+        }
+        let before = self.notifications_halo(&id);
+        let name = self
+            .notifications_rows()
+            .into_iter()
+            .find(|r| r.id == id)
+            .map_or_else(|| id.clone(), |r| r.name);
+        let lang = self.lang;
+        let said = |on: bool| {
+            if on {
+                words::LIGHTS_THE_BAR_LOWER.get(lang)
+            } else {
+                words::NO_LONGER_LIGHTS.get(lang)
+            }
+        };
+        let named = self
+            .snapshot
+            .as_ref()
+            .map(|s| s.halo.clone())
+            .unwrap_or_default();
+        tracing::info!(
+            app = id,
+            on = !before,
+            "whether an application lights the bar chosen"
+        );
+        let said = KeysSaid {
+            done: words::seen_done(
+                lang,
+                words::SeenDone {
+                    name: &name,
+                    said: said(!before),
+                },
+            ),
+            undone: words::seen_undone(
+                lang,
+                words::SeenUndone {
+                    name: &name,
+                    said: said(before),
+                },
+            ),
+            redone: words::seen_redone(
+                lang,
+                words::SeenRedone {
+                    name: &name,
+                    said: said(!before),
+                },
+            ),
+            row: model::SEEN_ON_OPEN,
+        };
+        self.ask_keys(
+            model::halo_keys(&named, &id, !before),
+            said,
+            Doing::New,
+            None,
+        );
     }
 
     /// « Vues dès que je l'ouvre » of the open menu's application flipped,
@@ -499,12 +577,14 @@ impl App {
     /// An application's row's line: "9 cette semaine", and "· pas vues à
     /// l'ouverture" while opening it folds nothing (#923).
     fn notifications_week(&self, app: &AppRow) -> String {
-        let week = words::this_week(self.lang, app.week);
-        if self.notifications_seen(&app.id) {
-            week
-        } else {
-            format!("{week} · {}", words::NOT_SEEN_ON_OPEN.get(self.lang))
+        let mut week = words::this_week(self.lang, app.week);
+        if !self.notifications_seen(&app.id) {
+            week = format!("{week} · {}", words::NOT_SEEN_ON_OPEN.get(self.lang));
         }
+        if !self.notifications_halo(&app.id) {
+            week = format!("{week} · {}", words::NOT_LIGHTS.get(self.lang));
+        }
+        week
     }
 
     /// An application's icon, `size` wide: from the icon theme, else its
@@ -605,9 +685,23 @@ impl App {
                 ))
                 .padding([4, 6]),
             )
-            .push(self.notifications_seen_box(self.notifications_seen(id)));
+            .push(self.notifications_box(
+                words::SEEN_ON_OPEN.get(self.lang),
+                self.notifications_seen(id),
+                true,
+                Msg::SeenOnOpen,
+                "option:seen-on-open",
+            ))
+            // « Allume la barre » (#1002), inert at « Rien ».
+            .push(self.notifications_box(
+                words::LIGHTS_THE_BAR.get(self.lang),
+                self.notifications_halo(id),
+                current != NotifyLevel::None,
+                Msg::Halo,
+                "option:halo",
+            ));
         let width = at.width.max(MENU_WIDTH);
-        let height = 10.0 + MENU_ROW * 5.0 + MENU_RULE;
+        let height = 10.0 + MENU_ROW * 6.0 + MENU_RULE;
         let panel = container(list)
             .width(width)
             .padding(5)
@@ -646,16 +740,25 @@ impl App {
         )
     }
 
-    /// The menu's check box, « Vues dès que je l'ouvre », ticked `on`.
-    fn notifications_seen_box<'a>(&self, on: bool) -> El<'a> {
+    /// A check box of the menu, `words`, ticked `on`, sending `msg`;
+    /// greyed and pressing nothing unless `live`.
+    fn notifications_box<'a>(
+        &self,
+        words: &'static str,
+        on: bool,
+        live: bool,
+        msg: Msg,
+        id: &'static str,
+    ) -> El<'a> {
+        let fill = if live { ACCENT.get() } else { FAINT.get() };
         let tick: El<'a> = if on {
             container(icon(Glyph::Check, 12.0, DEEP.get()))
                 .width(16)
                 .height(16)
                 .center(16)
                 .style(move |_: &Theme| container::Style {
-                    background: Some(Background::Color(ACCENT.get())),
-                    border: border(4.0, 0.0, ACCENT.get()),
+                    background: Some(Background::Color(fill)),
+                    border: border(4.0, 0.0, fill),
                     ..container::Style::default()
                 })
                 .into()
@@ -671,7 +774,7 @@ impl App {
             button(
                 row![
                     container(tick).width(18).center_x(18),
-                    t(words::SEEN_ON_OPEN.get(self.lang), 13.5, TEXT.get()),
+                    t(words, 13.5, if live { TEXT.get() } else { FAINT.get() }),
                 ]
                 .spacing(6)
                 .height(Length::Fill)
@@ -680,7 +783,7 @@ impl App {
             .width(Length::Fill)
             .height(MENU_ROW)
             .padding([0, 8])
-            .on_press(Message::Notifications(Msg::SeenOnOpen))
+            .on_press_maybe(live.then_some(Message::Notifications(msg)))
             .style(flat(
                 None,
                 crate::theme::ink(rgba(255, 255, 255, 0.07)),
@@ -688,7 +791,7 @@ impl App {
                 false,
             )),
         )
-        .id("option:seen-on-open".to_owned())
+        .id(id.to_owned())
         .into()
     }
 
@@ -704,6 +807,7 @@ impl App {
                     "week": r.week,
                     "level": self.notifications_level(&r.id).word(),
                     "seen_on_open": self.notifications_seen(&r.id),
+                    "halo": self.notifications_halo(&r.id),
                 })
             })
             .collect();

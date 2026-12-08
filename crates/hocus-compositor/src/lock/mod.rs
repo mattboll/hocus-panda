@@ -711,6 +711,7 @@ impl State {
                 | T::NextLayout
                 | T::Lock(_)
                 | T::Meeting(_)
+                | T::Unread(_)
                 | T::Music { .. }
                 | T::Camera(_)
                 | T::Auth(_)

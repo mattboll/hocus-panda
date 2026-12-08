@@ -1629,6 +1629,10 @@ seen_on_open_lower = "seen once I open it"
 seen_done = "{name}: {said}."
 seen_undone = "Undone: {name}, {said}."
 seen_redone = "Redone: {name}, {said}."
+lights_the_bar = "Lights the bar"
+lights_the_bar_lower = "lights the bar"
+no_longer_lights = "no longer lights the bar"
+not_lights = "does not light the bar"
 journal = "Journal of the last 30 days"
 open = "Open"
 
@@ -2932,6 +2936,7 @@ silent = "Bubble, no sound"
 history = "History only"
 none = "Nothing"
 seen_on_open = "Seen once I open it"
+lights_the_bar = "Lights the bar"
 
 [shell.tasks]
 to_do = "TO DO"

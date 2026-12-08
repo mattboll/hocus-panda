@@ -77,6 +77,8 @@ enum Input {
     Read {
         key: u32,
         props: Option<Props>,
+        /// Its process, as the bus knows it (0: not known).
+        pid: u32,
     },
     /// An item whose menu could not be read: its own (`ContextMenu`).
     ContextMenu(u32),
@@ -206,6 +208,8 @@ struct Entry {
     order: u64,
     props: Option<Props>,
     shown: Option<Decoded>,
+    /// Its process (0: not known).
+    pid: u32,
 }
 
 /// An item's icons, decoded.
@@ -506,7 +510,7 @@ impl Tray {
             Input::Register { service, sender } => self.register(&service, &sender).await,
             Input::Gone(name) => self.gone(&name).await,
             Input::Signal(message) => self.signal(&message),
-            Input::Read { key, props } => self.read(key, props),
+            Input::Read { key, props, pid } => self.read(key, props, pid),
             Input::Ask(ask) => self.ask(ask),
             Input::ContextMenu(key) => self.call(key, "ContextMenu", (0i32, 0i32)),
         }
@@ -545,6 +549,7 @@ impl Tray {
             order: u64::MAX,
             props: None,
             shown: None,
+            pid: 0,
         });
         self.say_registered();
         for interface in [KDE_WATCHER, FDO_WATCHER] {
@@ -629,11 +634,13 @@ impl Tray {
             if props.is_none() {
                 tracing::info!(key, owner, "a tray item that never answered");
             }
-            let _ = inputs.send(Input::Read { key, props });
+            // Its process, for its application's switch of the halo (#1002).
+            let pid = pid_of(&connection, &owner).await.unwrap_or(0);
+            let _ = inputs.send(Input::Read { key, props, pid });
         });
     }
 
-    fn read(&mut self, key: u32, props: Option<Props>) {
+    fn read(&mut self, key: u32, props: Option<Props>, pid: u32) {
         let scale = super::scale();
         let Some(props) = props else {
             return;
@@ -657,6 +664,7 @@ impl Tray {
         };
         item.shown = Some(decode(&props, scale));
         item.props = Some(props);
+        item.pid = pid;
     }
 
     fn signal(&mut self, message: &Message) {
@@ -723,6 +731,27 @@ impl Tray {
             })
             .collect();
         super::publish(shown);
+        // Those asking for attention light the bar (#1002).
+        let mut attention: Vec<crate::notifications::stack::Wants> = self
+            .items
+            .iter()
+            .filter(|i| {
+                i.props
+                    .as_ref()
+                    .is_some_and(|p| status(p) == Status::NeedsAttention)
+            })
+            .map(|i| crate::notifications::stack::Wants {
+                id: i
+                    .props
+                    .as_ref()
+                    .and_then(|p| text(p, "Id"))
+                    .unwrap_or_default(),
+                pid: i.pid,
+            })
+            .collect();
+        attention.sort();
+        attention.dedup();
+        crate::notifications::attention(attention);
     }
 
     fn ask(&mut self, ask: Ask) {

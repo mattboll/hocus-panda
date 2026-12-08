@@ -126,6 +126,9 @@ pub struct Snapshot {
     /// Whether opening each folds its notifications, by its id
     /// (`[notifications.seen-on-focus]`, #923).
     pub seen_on_focus: BTreeMap<String, bool>,
+    /// Whether each lights the bar, by its id (`[notifications.halo]`,
+    /// #1002).
+    pub halo: BTreeMap<String, bool>,
     /// The day's sources, as the shell reads them (`[day]`, #926); none
     /// when they do not read.
     pub day: Box<hocus_day::Config>,
@@ -283,6 +286,7 @@ pub fn read(text: &str) -> Snapshot {
             switches_off: Vec::new(),
             notifications: BTreeMap::new(),
             seen_on_focus: BTreeMap::new(),
+            halo: BTreeMap::new(),
             day: Box::default(),
             layered: Layered::default(),
         },
@@ -367,19 +371,25 @@ fn snapshot_of(text: &str, own: &DocumentMut, doc: &DocumentMut) -> Snapshot {
                     .collect()
             })
             .unwrap_or_default(),
-        seen_on_focus: doc
-            .get("notifications")
-            .and_then(|n| n.get("seen-on-focus"))
-            .and_then(Item::as_table_like)
-            .map(|apps| {
-                apps.iter()
-                    .filter_map(|(id, on)| Some((id.to_owned(), on.as_bool()?)))
-                    .collect()
-            })
-            .unwrap_or_default(),
+        seen_on_focus: switches(doc, "seen-on-focus"),
+        halo: switches(doc, "halo"),
         day: Box::new(hocus_day::config::from_toml(text).unwrap_or_default()),
         layered: Layered::of(own),
     }
+}
+
+/// An application's switches of `[notifications.TABLE]`, by its id (#923,
+/// #1002): those the file sets to a boolean.
+fn switches(doc: &DocumentMut, table: &str) -> BTreeMap<String, bool> {
+    doc.get("notifications")
+        .and_then(|n| n.get(table))
+        .and_then(Item::as_table_like)
+        .map(|apps| {
+            apps.iter()
+                .filter_map(|(id, on)| Some((id.to_owned(), on.as_bool()?)))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// The pictures one's own keys and the themes' sections name (#998):

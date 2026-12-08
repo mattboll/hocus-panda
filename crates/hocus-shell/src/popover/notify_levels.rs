@@ -7,7 +7,10 @@
 //! (`[notifications.apps]`), then the menu closes. Under a rule, the check
 //! box « Vues dès que je l'ouvre » (#923): unticked, opening the
 //! application folds none of its notifications
-//! (`[notifications.seen-on-focus]`); the menu stays open.
+//! (`[notifications.seen-on-focus]`); the menu stays open. Under it,
+//! « Allume la barre » (#1002): unticked, the application's new
+//! notifications and its tray item light nothing (`[notifications.halo]`);
+//! inert at « Rien », which drops its notifications.
 //!
 //! Beside the bar as the other popovers, right-aligned with the bubbles:
 //! under the bubble; from the history, in its place, its top where
@@ -83,15 +86,17 @@ struct For {
 pub enum Choice {
     Level(NotifyLevel),
     SeenOnOpen,
+    Halo,
 }
 
 /// The menu's choices, in their order.
-const CHOICES: [Choice; 5] = [
+const CHOICES: [Choice; 6] = [
     Choice::Level(NotifyLevel::All),
     Choice::Level(NotifyLevel::Silent),
     Choice::Level(NotifyLevel::History),
     Choice::Level(NotifyLevel::None),
     Choice::SeenOnOpen,
+    Choice::Halo,
 ];
 
 #[derive(Debug, Default)]
@@ -155,9 +160,14 @@ pub fn opening() {
     });
 }
 
-/// Where its parts are: the levels' rows, the rule, the check box's row,
-/// and its height.
-fn layout() -> (Vec<(NotifyLevel, Rectangle)>, Rectangle, Rectangle, f32) {
+/// Where its parts are: the levels' rows, the rule, the check boxes' rows
+/// (« Vues dès que je l'ouvre », then « Allume la barre »), and its height.
+fn layout() -> (
+    Vec<(NotifyLevel, Rectangle)>,
+    Rectangle,
+    [Rectangle; 2],
+    f32,
+) {
     let mut y = BORDER + PAD + HEADER;
     let rows = NotifyLevel::ALL
         .into_iter()
@@ -172,8 +182,9 @@ fn layout() -> (Vec<(NotifyLevel, Rectangle)>, Rectangle, Rectangle, f32) {
         Size::new(INNER - 2.0 * RULE_IN, 1.0),
     );
     y += 2.0 * RULE_AROUND + 1.0;
-    let check = Rectangle::new(Point::new(SIDE, y), Size::new(INNER, ROW));
-    (rows, rule, check, y + ROW + PAD + BORDER)
+    let seen = Rectangle::new(Point::new(SIDE, y), Size::new(INNER, ROW));
+    let halo = Rectangle::new(Point::new(SIDE, y + ROW), Size::new(INNER, ROW));
+    (rows, rule, [seen, halo], y + 2.0 * ROW + PAD + BORDER)
 }
 
 /// Its height.
@@ -196,6 +207,7 @@ fn id_of(choice: Choice) -> String {
     match choice {
         Choice::Level(level) => format!("notify_levels:{level:?}"),
         Choice::SeenOnOpen => "notify_levels:SeenOnOpen".to_owned(),
+        Choice::Halo => "notify_levels:Halo".to_owned(),
     }
 }
 
@@ -213,6 +225,8 @@ pub enum Msg {
     Choose(NotifyLevel),
     /// The check box pressed: opening the application folds, or not.
     SeenOnOpen,
+    /// « Allume la barre » pressed (#1002).
+    Halo,
     /// The ring comes to it.
     Focus(Choice),
     /// A press anywhere on the menu.
@@ -222,12 +236,13 @@ pub enum Msg {
 }
 
 /// What it was built from: the application, its level, whether opening
-/// it folds.
-fn built_from() -> Option<(For, NotifyLevel, bool)> {
+/// it folds, whether it lights the bar.
+fn built_from() -> Option<(For, NotifyLevel, bool, bool)> {
     let shown = with(|m| m.shown.clone())?;
     let level = crate::notifications::apps::level_of(&shown.id);
     let folds = crate::notifications::apps::folds_on_focus(&shown.id);
-    Some((shown, level, folds))
+    let lights = crate::notifications::apps::lights_the_bar(&shown.id);
+    Some((shown, level, folds, lights))
 }
 
 /// The menu on its surface.
@@ -268,12 +283,12 @@ fn at<'a>(content: impl Into<El<'a>>, point: Point) -> El<'a> {
 /// Its content: the header, then the levels.
 fn build<'a>() -> El<'a> {
     let lang = Lang::of_messages();
-    let Some((shown, current, folds)) = built_from() else {
+    let Some((shown, current, folds, lights)) = built_from() else {
         return Space::new().into();
     };
     let focus = with(|m| {
         let said_now = format!(
-            "app={} for={:?} level={} seen_on_open={folds}",
+            "app={} for={:?} level={} seen_on_open={folds} halo={lights}",
             shown.id,
             shown.name,
             current.word()
@@ -284,7 +299,7 @@ fn build<'a>() -> El<'a> {
         }
         m.focus
     });
-    let (rows, rule, check_row, height) = layout();
+    let (rows, rule, [seen_row, halo_row], height) = layout();
     let mut layers: Vec<El<'a>> = vec![Space::new().width(Length::Fill).height(height).into()];
     let header = txt::for_app(lang, shown.name.to_uppercase());
     layers.push(at(
@@ -367,13 +382,48 @@ fn build<'a>() -> El<'a> {
             .style(|_| style::boxed(RULE_INK.get(), 0.0)),
         rule.position(),
     ));
+    layers.push(check_box(
+        txt::SEEN_ON_OPEN.get(lang),
+        folds,
+        true,
+        Choice::SeenOnOpen,
+        Msg::SeenOnOpen,
+        seen_row,
+        focus,
+    ));
+    // « Allume la barre » (#1002): inert at « Rien », which drops them.
+    layers.push(check_box(
+        txt::LIGHTS_THE_BAR.get(lang),
+        lights,
+        current != NotifyLevel::None,
+        Choice::Halo,
+        Msg::Halo,
+        halo_row,
+        focus,
+    ));
+    iced::widget::Stack::with_children(layers).into()
+}
+
+/// A check box's row at `place`: its box, ticked or not, and its words;
+/// greyed and pressing nothing unless `live`.
+fn check_box<'a>(
+    words: &'static str,
+    ticked: bool,
+    live: bool,
+    choice: Choice,
+    msg: Msg,
+    place: Rectangle,
+    focus: Option<Choice>,
+) -> El<'a> {
+    let ink = if live { TEXT.get() } else { FAINT.get() };
     let tick = drawn(BOX, BOX, move |f, s| {
         let rect = Rectangle::new(
             Point::new(0.75, 0.75),
             Size::new(s.width - 1.5, s.height - 1.5),
         );
-        if folds {
-            f.fill(&kit::rounded(rect, 4.0), ACCENT.get());
+        if ticked {
+            let fill = if live { ACCENT.get() } else { FAINT.get() };
+            f.fill(&kit::rounded(rect, 4.0), fill);
             let k = s.width / 16.0;
             let path = Path::new(|p| {
                 p.move_to(Point::new(4.5 * k, 8.0 * k));
@@ -397,13 +447,12 @@ fn build<'a>() -> El<'a> {
             );
         }
     });
-    let words = txt::SEEN_ON_OPEN.get(lang);
     let pressed = button(
         container(
             row![
                 tick,
                 Space::new().width(BOX_GAP),
-                text_of(words, ROW_TEXT, MANROPE, TEXT.get())
+                text_of(words, ROW_TEXT, MANROPE, ink)
             ]
             .align_y(Vertical::Center),
         )
@@ -414,28 +463,23 @@ fn build<'a>() -> El<'a> {
         right: ROW_IN,
         ..Padding::ZERO
     })
-    .width(check_row.width)
-    .height(check_row.height)
+    .width(place.width)
+    .height(place.height)
     .style(move |_, status| {
-        if style::lit(status) {
+        if live && style::lit(status) {
             style::hovered(HOVER.get(), ROW_RADIUS)
         } else {
             style::clear()
         }
     })
-    .on_press(Msg::SeenOnOpen);
-    layers.push(at(
-        control(pressed, id_of(Choice::SeenOnOpen), Role::CheckBox, words)
-            .node(|n| n.checked(folds))
-            .focus(
-                focus == Some(Choice::SeenOnOpen),
-                Msg::Focus(Choice::SeenOnOpen),
-                ROW_RADIUS,
-            )
-            .activate(Msg::SeenOnOpen),
-        check_row.position(),
-    ));
-    iced::widget::Stack::with_children(layers).into()
+    .on_press_maybe(live.then(|| msg.clone()));
+    let mut control = control(pressed, id_of(choice), Role::CheckBox, words)
+        .node(|n| n.checked(ticked))
+        .focus(focus == Some(choice), Msg::Focus(choice), ROW_RADIUS);
+    if live {
+        control = control.activate(msg);
+    }
+    at(control, place.position())
 }
 
 fn handle(message: Msg) {
@@ -451,8 +495,15 @@ fn handle(message: Msg) {
         }
         // A check box: the menu stays, its box ticked or not.
         Msg::SeenOnOpen => {
-            if let Some((shown, _, folds)) = built_from() {
+            if let Some((shown, _, folds, _)) = built_from() {
                 crate::notifications::apps::seen_on_focus(&shown.id, &shown.name, !folds);
+            }
+        }
+        Msg::Halo => {
+            if let Some((shown, level, _, lights)) = built_from()
+                && level != NotifyLevel::None
+            {
+                crate::notifications::apps::halo(&shown.id, &shown.name, !lights);
             }
         }
     }
@@ -464,7 +515,7 @@ mod tests {
 
     #[test]
     fn its_four_levels_under_its_header_then_its_check_box() {
-        let (rows, rule, check, height) = layout();
+        let (rows, rule, [check, halo], height) = layout();
         let levels: Vec<NotifyLevel> = rows.iter().map(|(l, _)| *l).collect();
         assert_eq!(levels, NotifyLevel::ALL);
         assert_eq!(rows[0].1.y, BORDER + PAD + HEADER);
@@ -472,7 +523,9 @@ mod tests {
         let last = rows[3].1;
         assert_eq!(rule.y, last.y + ROW + 4.0);
         assert_eq!(check.y, rule.y + 1.0 + 4.0);
-        assert_eq!(height, check.y + ROW + PAD + BORDER);
+        assert_eq!(halo.y, check.y + ROW);
+        assert_eq!(height, halo.y + ROW + PAD + BORDER);
+        assert_eq!(txt::LIGHTS_THE_BAR.get(Lang::French), "Allume la barre");
         assert_eq!(
             txt::SEEN_ON_OPEN.get(Lang::French),
             "Vues dès que je l’ouvre"

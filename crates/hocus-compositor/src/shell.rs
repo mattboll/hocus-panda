@@ -895,6 +895,8 @@ impl State {
         // The meeting's halo is the shell's to say: its next one says it
         // again.
         self.meeting_near(None);
+        // And what is unread (#1002).
+        self.unread(hocus_link::Unread::Off);
         // And whether the music plays (#801), and who uses the camera
         // (#619): its next one says them again.
         self.music_plays(false);
@@ -1019,6 +1021,10 @@ impl State {
                     hocus_link::MeetingNear::Ten => crate::halo::Meeting::InTen,
                     hocus_link::MeetingNear::Two => crate::halo::Meeting::InTwo,
                 }));
+            }
+            ToCompositor::Unread(said) => {
+                tracing::debug!(?said, "something unread, for the halo");
+                self.unread(said);
             }
             ToCompositor::Music { playing } => self.music_plays(playing),
             ToCompositor::Camera(users) => self.camera_users(users),

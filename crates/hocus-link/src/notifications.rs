@@ -92,12 +92,16 @@ pub fn notify_app_id(entry: Option<&str>, app: &str) -> String {
 /// `[notifications.apps]`: each application's level, by its id; those not
 /// named show everything. And `[notifications.seen-on-focus]` (#923):
 /// whether opening an application folds its notifications, by its id;
-/// those not named do.
+/// those not named do. And `[notifications.halo]` (#1002): whether an
+/// application's new notifications, and its tray item asking for
+/// attention, light the bar; those not named do.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NotifyLevels {
     pub apps: BTreeMap<String, NotifyLevel>,
     #[serde(default)]
     pub seen_on_focus: BTreeMap<String, bool>,
+    #[serde(default)]
+    pub halo: BTreeMap<String, bool>,
 }
 
 /// `map`'s value for `id`: as named, else named in another case (an entry
@@ -121,6 +125,12 @@ impl NotifyLevels {
     /// unless the configuration says it does not.
     pub fn folds_on_focus(&self, id: &str) -> bool {
         named(&self.seen_on_focus, id).copied().unwrap_or(true)
+    }
+
+    /// Whether application `id`'s new notifications and its tray item
+    /// light the bar (#1002): unless the configuration says they do not.
+    pub fn lights_the_bar(&self, id: &str) -> bool {
+        named(&self.halo, id).copied().unwrap_or(true)
     }
 }
 
@@ -374,6 +384,7 @@ mod tests {
             ]
             .into(),
             seen_on_focus: BTreeMap::new(),
+            halo: BTreeMap::new(),
         };
         assert_eq!(levels.of("slack"), NotifyLevel::Silent);
         // Written by hand in another case.
@@ -397,9 +408,12 @@ mod tests {
         let levels = NotifyLevels {
             apps: BTreeMap::new(),
             seen_on_focus: [("org.example.Agenda".to_owned(), false)].into(),
+            halo: [("Slack".to_owned(), false)].into(),
         };
         assert!(!levels.folds_on_focus("org.example.agenda"));
         assert!(levels.folds_on_focus("org.example.Chat"));
+        assert!(!levels.lights_the_bar("slack"));
+        assert!(levels.lights_the_bar("org.example.Chat"));
     }
 
     #[test]

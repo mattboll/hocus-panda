@@ -93,6 +93,7 @@ mod garland;
 mod gestures;
 mod glass;
 mod good_news;
+mod halo_unread;
 mod headless;
 mod holidays;
 mod idle;
