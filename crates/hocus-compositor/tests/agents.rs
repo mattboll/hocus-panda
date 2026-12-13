@@ -973,6 +973,39 @@ fn the_agents_window_is_found_above_its_process() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// A background agent a Claude Code session starts (#1008) reports from a
+/// process of its own, under the session's, in its window: one row, the
+/// most pressing state of the two; ended, the session's own state again.
+#[test]
+fn an_agent_started_by_another_shows_in_its_row() -> anyhow::Result<()> {
+    let Some((shell, hocus)) = ready() else {
+        return Ok(());
+    };
+    let mut bed = start(&shell, &hocus, &Machine::default())?;
+    let (_, _client) = common::open_with(&mut bed.hp, "test.terminal", (600, 400), false)?;
+    // The session: this process, whose child `hocus` is.
+    bed.claude_starts("s1", "site-web")?;
+    // Its background agent: a child of this process, with its own name
+    // for it.
+    let started = Child::sleep("120")?;
+    let pid = started.0.id().to_string();
+    let from = bed.mark();
+    bed.hocus(&["agent", "site-web", "waiting", "--pid", &pid], None)?;
+    bed.agent_becomes("site-web", Some("waiting"))?;
+    bed.logged_after(from, &["shows=AGENTS 1 · site-web t'attend"])?;
+    let agents = bed.hp.agents();
+    assert_eq!(agents.len(), 1, "{agents:?}");
+    assert_eq!(agents[0].source, "claude-code", "{agents:?}");
+    // It ends: the session works on.
+    let from = bed.mark();
+    drop(started);
+    bed.agent_becomes("site-web", Some("working"))?;
+    bed.logged_after(from, &["shows=AGENTS 1 · site-web 0\u{a0}min"])?;
+    let agents = bed.hp.agents();
+    assert_eq!(agents.len(), 1, "{agents:?}");
+    Ok(())
+}
+
 #[test]
 fn nothing_commits_at_rest() -> anyhow::Result<()> {
     let Some((shell, hocus)) = ready() else {
