@@ -61,7 +61,8 @@ pub enum Action {
     /// pointer's); held by a bar already, into the next screen's, then
     /// back to the window (bar.md §11).
     FocusBar,
-    /// Volume, mute or brightness: to the shell, which keeps them.
+    /// Volume, a mute (the sound's, the microphone's) or brightness: to
+    /// the shell, which keeps them.
     Level(LevelKey),
     /// The launcher, on the screen under the pointer; open, it closes.
     Launcher,
@@ -430,6 +431,7 @@ shortcuts! {
     volume_up: ["XF86AudioRaiseVolume"] => Action::Level(LevelKey::VolumeUp),
     volume_down: ["XF86AudioLowerVolume"] => Action::Level(LevelKey::VolumeDown),
     mute: ["XF86AudioMute"] => Action::Level(LevelKey::Mute),
+    mic_mute: ["XF86AudioMicMute"] => Action::Level(LevelKey::MicMute),
     brightness_up: ["XF86MonBrightnessUp"] => Action::Level(LevelKey::BrightnessUp),
     brightness_down: ["XF86MonBrightnessDown"] => Action::Level(LevelKey::BrightnessDown),
     capture: ["Print"] => Action::Capture,
@@ -821,6 +823,7 @@ mod tests {
             (Keysym::XF86_AudioRaiseVolume, LevelKey::VolumeUp),
             (Keysym::XF86_AudioLowerVolume, LevelKey::VolumeDown),
             (Keysym::XF86_AudioMute, LevelKey::Mute),
+            (Keysym::XF86_AudioMicMute, LevelKey::MicMute),
             (Keysym::XF86_MonBrightnessUp, LevelKey::BrightnessUp),
             (Keysym::XF86_MonBrightnessDown, LevelKey::BrightnessDown),
         ] {

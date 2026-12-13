@@ -374,7 +374,7 @@ const WORKSPACE: &[&str] = &["espace de travail", "workspace"];
 const MOVE_SCREEN: &[&str] = &["déplacer", "moniteur", "move", "monitor", "display"];
 
 /// The actions, in each category's order.
-const ACTIONS: [Def; 69] = [
+const ACTIONS: [Def; 70] = [
     // The window.
     d(
         "close",
@@ -951,6 +951,15 @@ const ACTIONS: [Def; 69] = [
     )
     .key("mute"),
     d(
+        "mic-mute",
+        "Couper le micro",
+        "Mute the microphone",
+        &["micro", "muet", "microphone", "mute"],
+        C::Bar,
+        G::Sound,
+    )
+    .key("mic-mute"),
+    d(
         "wifi",
         "Wi-Fi",
         "Wi-Fi",
@@ -1379,6 +1388,7 @@ pub fn key_shown(key: &str, fr: bool) -> String {
         "xf86audioraisevolume" => Some("Volume +"),
         "xf86audiolowervolume" => Some("Volume −"),
         "xf86audiomute" => Some(if fr { "Muet" } else { "Mute" }),
+        "xf86audiomicmute" => Some(if fr { "Micro muet" } else { "Mic mute" }),
         "xf86monbrightnessup" => Some(if fr { "Luminosité +" } else { "Brightness +" }),
         "xf86monbrightnessdown" => Some(if fr {
             "Luminosité −"

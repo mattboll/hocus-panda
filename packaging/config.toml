@@ -315,10 +315,13 @@
 # emoji = "Super+period"
 # The keyboard's sound and brightness keys: 5 % a press, stepping on while
 # held; up stops at 100 %, brightness down at 5 %, so that the screen never
-# goes black. A volume key unmutes. Only the bar's gauges show it.
+# goes black. A volume key unmutes. Only the bar's gauges show it. The
+# microphone's key mutes or unmutes the default microphone: nothing shows,
+# the sound's popover says it.
 # volume-up = "XF86AudioRaiseVolume"
 # volume-down = "XF86AudioLowerVolume"
 # mute = "XF86AudioMute"
+# mic-mute = "XF86AudioMicMute"
 # brightness-up = "XF86MonBrightnessUp"
 # brightness-down = "XF86MonBrightnessDown"
 # The screen capture (docs/design/screenshots.md): an area, a window, a

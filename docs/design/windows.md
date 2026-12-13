@@ -1438,6 +1438,7 @@ holds the keyboard; the virtual terminals' switch stays.
 | `capture`, `capture-screen`, `capture-window` | `Print`, `Shift+Print`, `Alt+Print` | The screen capture; the screen under the pointer or the focused window at once ([screenshots.md](screenshots.md)) |
 | `record` | `Super+Shift+R` | Records the screen with the last settings; while recording, stops ([screenshots.md](screenshots.md), 5.10) |
 | `volume-up`, `volume-down`, `mute` | the keyboard's sound keys | 5 % a press, stepping on while held; to the shell's gauges |
+| `mic-mute` | `XF86AudioMicMute` | The default microphone's mute, toggled; nothing shows, the sound popover reads it; also on the lock screen |
 | `brightness-up`, `brightness-down` | the keyboard's brightness keys | The same for the screen's brightness, down to 5 % |
 | `magnifier-in`, `magnifier-out`, `magnifier-off` | `Super+=` (`Super+plus`, keypad `+`), `Super+-` (keypad `-`), `Super+Escape` | The magnifier a step in (on at its last zoom), a step out (off at 1×), off; also on the lock screen. `Super+-` takes the key that types `-`: on AZERTY, the `6` key's place does not go to desktop 6 ([accessibility.md](accessibility.md)) |
 | `screen-reader` | `Super+Alt+S` | The screen reader (Orca) started or stopped, only when the compositor is the session; also on the lock screen ([screen-reader.md](screen-reader.md)) |

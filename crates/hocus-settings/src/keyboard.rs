@@ -489,6 +489,12 @@ fn actions() -> Vec<Action> {
             (&["muet", "silence"], &["mute", "silence"]),
         ),
         a(
+            "mic-mute",
+            MEDIA,
+            words::MUTE_THE_MICROPHONE,
+            (&["micro", "muet"], &["microphone", "mic", "mute"]),
+        ),
+        a(
             "brightness-up",
             MEDIA,
             words::BRIGHTNESS_UP,
@@ -740,7 +746,7 @@ mod tests {
     #[test]
     fn every_action_of_the_compositor_is_here() {
         let all: Vec<&Setting> = shortcuts().collect();
-        assert_eq!(all.len(), 75);
+        assert_eq!(all.len(), 76);
         for group in SHORTCUT_GROUPS {
             assert!(all.iter().any(|s| s.group == group));
         }
@@ -750,7 +756,10 @@ mod tests {
         assert_eq!(count(BAR), 8);
         assert_eq!(count(CAPTURES), 4);
         assert_eq!(count(SESSION), 2);
-        assert_eq!(count(MEDIA), 5);
+        assert_eq!(count(MEDIA), 6);
+        // The microphone's mute key (#1011).
+        let mic = all.iter().find(|s| s.id == "shortcuts.mic-mute");
+        assert!(mic.is_some_and(|s| s.group == MEDIA));
         assert_eq!(count(MAGNIFIER), 3);
         assert_eq!(count(SCREEN_READER), 1);
         assert_eq!(count(SCREENS), 1);

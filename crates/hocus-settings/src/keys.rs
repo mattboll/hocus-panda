@@ -135,6 +135,7 @@ pub fn key_shown(key: &str, lang: Lang) -> String {
         "xf86audioraisevolume" => Some("Volume +"),
         "xf86audiolowervolume" => Some("Volume −"),
         "xf86audiomute" => Some(words::MUTE.get(lang)),
+        "xf86audiomicmute" => Some(words::MIC_MUTE.get(lang)),
         "xf86monbrightnessup" => Some(words::BRIGHTNESS.get(lang)),
         "xf86monbrightnessdown" => Some(words::BRIGHTNESS_2.get(lang)),
         "xf86display" => Some(words::DISPLAY_KEY.get(lang)),
@@ -197,6 +198,7 @@ pub fn xkb_name(
                 Named::AudioVolumeUp => "XF86AudioRaiseVolume",
                 Named::AudioVolumeDown => "XF86AudioLowerVolume",
                 Named::AudioVolumeMute => "XF86AudioMute",
+                Named::MicrophoneVolumeMute => "XF86AudioMicMute",
                 Named::BrightnessUp => "XF86MonBrightnessUp",
                 Named::BrightnessDown => "XF86MonBrightnessDown",
                 Named::F1 => "F1",
@@ -255,6 +257,7 @@ mod tests {
         assert_eq!(shown("Super+Shift+E", Lang::French), "Super + Maj + E");
         assert_eq!(shown("Super+Return", Lang::French), "Super + Entrée");
         assert_eq!(shown("Alt+Print", Lang::French), "Alt + Impr. écran");
+        assert_eq!(shown("XF86AudioMicMute", Lang::French), "Micro muet");
         assert_eq!(shown("XF86AudioRaiseVolume", Lang::French), "Volume +");
         assert!(Chord::parse("Q").expect("a chord").types());
         assert!(!Chord::parse("Print").expect("a chord").types());

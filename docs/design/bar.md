@@ -243,6 +243,10 @@ group where it is.
   `rgba(255,255,255,0.55)`, 3 px past the track), the fill past it amber
   (`#F5B44A`); the value goes up to 150. Turned off, an output above
   100 % comes back to it. Their only feedback is the gauge: no popup, no sound.
+  The microphone's mute key (#1011) toggles the default microphone's mute
+  as the sound popover's button does: nothing shows, the popover reads it,
+  and the laptop's mic-mute light follows where the kernel ties it to the
+  capture switch.
   No sound and no window for a low battery either. The gauges are read
   only here; their popovers are §9's (the sound's since 3.4a, the
   brightness's and the battery's since 3.7).
@@ -1371,9 +1375,10 @@ the product.
 - **Who owns what.** The shell owns the services: only it shows them, and
   the compositor stays small. The compositor takes the level keys as
   `[shortcuts]` actions (`volume-up`, `volume-down`, `mute`,
-  `brightness-up`, `brightness-down`, on `XF86AudioRaiseVolume`,
-  `XF86AudioLowerVolume`, `XF86AudioMute`, `XF86MonBrightnessUp`,
-  `XF86MonBrightnessDown`), repeats the up and down ones while held at the
+  `mic-mute`, `brightness-up`, `brightness-down`, on
+  `XF86AudioRaiseVolume`, `XF86AudioLowerVolume`, `XF86AudioMute`,
+  `XF86AudioMicMute`, `XF86MonBrightnessUp`, `XF86MonBrightnessDown`),
+  repeats the up and down ones while held at the
   keyboard's delay and rate as it does Alt+Tab's Tab, and hands each step
   to the shell as a `level` line. While the shell is away (restarting),
   it keeps the presses, 16 at most, and hands those under 5 s old to the

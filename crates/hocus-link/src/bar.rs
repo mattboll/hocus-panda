@@ -120,15 +120,18 @@ pub enum LevelKey {
     VolumeUp,
     VolumeDown,
     Mute,
+    /// The default microphone's mute, toggled.
+    MicMute,
     BrightnessUp,
     BrightnessDown,
 }
 
 impl LevelKey {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::VolumeUp,
         Self::VolumeDown,
         Self::Mute,
+        Self::MicMute,
         Self::BrightnessUp,
         Self::BrightnessDown,
     ];
@@ -138,14 +141,15 @@ impl LevelKey {
             Self::VolumeUp => "volume-up",
             Self::VolumeDown => "volume-down",
             Self::Mute => "mute",
+            Self::MicMute => "mic-mute",
             Self::BrightnessUp => "brightness-up",
             Self::BrightnessDown => "brightness-down",
         }
     }
 
-    /// Whether it steps on while held, as a key repeats (not mute).
+    /// Whether it steps on while held, as a key repeats (not a mute).
     pub const fn repeats(self) -> bool {
-        !matches!(self, Self::Mute)
+        !matches!(self, Self::Mute | Self::MicMute)
     }
 }
 
