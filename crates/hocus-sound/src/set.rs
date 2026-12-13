@@ -38,7 +38,8 @@ pub enum Step {
 /// What is asked of the sound: a key's step or mute, a volume set (the
 /// popover's slider, in percent), another default sink (by node id); a
 /// volume or a mute for a node of its own (a sink, a microphone, an
-/// application's stream), another default source; a node's channels'
+/// application's stream), another default source; the microphone's mute
+/// toggled (its key, #1011); a node's channels'
 /// linear volumes (its balance), a device's profile, the output a stream
 /// plays on (`None`: the default); whether the outputs may go above
 /// 100 % (off brings those above it back to 100 %).
@@ -49,6 +50,7 @@ pub enum Ask {
     Default(u32),
     Node(u32, Set),
     DefaultSource(u32),
+    MicMute,
     Channels(u32, Vec<f32>),
     Profile { device: u32, index: u32 },
     Target { stream: u32, to: Option<u32> },
@@ -64,8 +66,9 @@ pub enum Set {
 }
 
 /// What the setter knows of the graph: the default sink and whether it is
-/// muted, the sinks, and each node's mute and channels' volumes. The
-/// follower teaches it ([`Known::learn`]) after each change.
+/// muted, the sinks, the microphone (as [`crate::Mixer::microphone`]
+/// says), and each node's mute and channels' volumes. The follower
+/// teaches it ([`Known::learn`]) after each change.
 #[derive(Debug, Clone, Default)]
 pub struct Known(Arc<Mutex<Knowing>>);
 
@@ -73,6 +76,7 @@ pub struct Known(Arc<Mutex<Knowing>>);
 struct Knowing {
     default: Option<u32>,
     sinks: Vec<u32>,
+    microphone: Option<u32>,
     muted: HashMap<u32, bool>,
     channels: HashMap<u32, Vec<f32>>,
 }
@@ -85,7 +89,13 @@ impl Known {
         known.channels.clear();
         let sinks = graph.sinks();
         known.sinks = sinks.iter().map(|s| s.id).collect();
-        for sink in sinks.into_iter().chain(graph.sources()) {
+        let sources = graph.sources();
+        known.microphone = sources
+            .iter()
+            .find(|s| s.default)
+            .or(sources.first())
+            .map(|s| s.id);
+        for sink in sinks.into_iter().chain(sources) {
             if let Some(sound) = sink.sound {
                 known.muted.insert(sink.id, sound.muted);
             }
@@ -109,6 +119,20 @@ impl Known {
         let known = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let id = known.default?;
         Some((id, known.muted.get(&id).copied().unwrap_or(false)))
+    }
+
+    /// The microphone and whether it is muted.
+    fn microphone(&self) -> Option<(u32, bool)> {
+        let known = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let id = known.microphone?;
+        Some((id, known.muted.get(&id).copied().unwrap_or(false)))
+    }
+
+    /// Node `id` muted or not as set, before PipeWire says it: a key
+    /// pressed again meanwhile toggles from it.
+    fn assume_muted(&self, id: u32, muted: bool) {
+        let mut known = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        known.muted.insert(id, muted);
     }
 
     fn muted(&self, id: u32) -> bool {
@@ -177,8 +201,9 @@ pub type Line = (&'static str, Vec<String>);
 /// What was asked so far, taken together: a volume set and the steps after
 /// it (up less down), whether the volume was touched (which unmutes),
 /// whether to toggle mute, and another default sink; the last volume and
-/// mute asked of each other node, and another default source; the last
-/// channels, profile and target asked of each; boost on or off.
+/// mute asked of each other node, and another default source; whether to
+/// toggle the microphone's mute; the last channels, profile and target
+/// asked of each; boost on or off.
 #[derive(Debug, Default, PartialEq)]
 pub struct Asked {
     pub steps: i32,
@@ -188,6 +213,7 @@ pub struct Asked {
     pub default: Option<u32>,
     pub nodes: BTreeMap<u32, (Option<f32>, Option<bool>)>,
     pub source: Option<u32>,
+    pub mic_toggle: bool,
     pub channels: BTreeMap<u32, Vec<f32>>,
     pub profiles: BTreeMap<u32, u32>,
     pub targets: BTreeMap<u32, Option<u32>>,
@@ -223,6 +249,10 @@ impl Asked {
             }
             Ask::DefaultSource(id) => {
                 self.source = Some(id);
+                return;
+            }
+            Ask::MicMute => {
+                self.mic_toggle = !self.mic_toggle;
                 return;
             }
             Ask::Channels(id, channels) => {
@@ -268,6 +298,20 @@ impl Asked {
     /// be.
     fn for_a_sink(&self) -> bool {
         self.default.is_some() || self.volume || self.toggle
+    }
+
+    /// The command toggling `microphone`'s mute (its id, whether it is
+    /// muted), if asked, and what it sets.
+    pub fn mic_command(&self, microphone: Option<(u32, bool)>) -> Option<(Line, (u32, bool))> {
+        if !self.mic_toggle {
+            return None;
+        }
+        let Some((id, muted)) = microphone else {
+            tracing::debug!("no microphone: the key does nothing");
+            return None;
+        };
+        let to = if muted { "0" } else { "1" };
+        Some((wpctl(&["set-mute", &id.to_string(), to]), (id, !muted)))
     }
 
     /// The commands for the other nodes: another default source, the
@@ -488,6 +532,10 @@ pub fn run(asks: &Receiver<Ask>, known: &Known) {
             }
         }
         commands.extend(asked.node_commands(|id| known.unequal(id)));
+        let mic_muted = asked.mic_command(known.microphone()).map(|(line, set)| {
+            commands.push(line);
+            set
+        });
         for (program, args) in commands {
             match Command::new(program)
                 .args(&args)
@@ -503,6 +551,9 @@ pub fn run(asks: &Receiver<Ask>, known: &Known) {
         }
         if let Some((id, percent)) = assumed {
             known.assume(id, percent);
+        }
+        if let Some((id, muted)) = mic_muted {
+            known.assume_muted(id, muted);
         }
     }
 }
@@ -638,6 +689,20 @@ mod tests {
             asked.add(Ask::Node(id, Set::Mute(false)));
         }
         asked.add(Ask::DefaultSource(41));
+        // The microphone's key toggles from what is known; twice, nothing.
+        assert_eq!(asked.mic_command(Some((41, false))), None);
+        asked.add(Ask::MicMute);
+        assert_eq!(
+            asked.mic_command(Some((41, false))),
+            Some((w(&["set-mute", "41", "1"]), (41, true)))
+        );
+        assert_eq!(
+            asked.mic_command(Some((41, true))),
+            Some((w(&["set-mute", "41", "0"]), (41, false)))
+        );
+        assert_eq!(asked.mic_command(None), None);
+        asked.add(Ask::MicMute);
+        assert_eq!(asked.mic_command(Some((41, false))), None);
         assert!(!asked.for_a_sink());
         assert_eq!(
             asked.node_commands(|_| None),

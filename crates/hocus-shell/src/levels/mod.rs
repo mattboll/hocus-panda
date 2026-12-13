@@ -140,6 +140,8 @@ pub fn key(key: LevelKey) {
             .sound
             .send(sound::Ask::Step(sound::Step::Mute))
             .is_ok(),
+        // Nothing shows (#1011): the sound's popover reads it.
+        LevelKey::MicMute => service.sound.send(sound::Ask::MicMute).is_ok(),
         LevelKey::BrightnessUp | LevelKey::BrightnessDown => {
             service.power.send(power::Ask::Key(key)).is_ok()
         }

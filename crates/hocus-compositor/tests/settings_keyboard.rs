@@ -374,8 +374,11 @@ fn the_shortcuts_are_on_a_sub_page_with_their_own_search() -> anyhow::Result<()>
         ]
     );
     let shown = bed.shortcuts()?;
-    // 75 actions: three families of nine folded, 48 others.
-    assert_eq!(shortcut_ids(&shown).len(), 51, "{:?}", shortcut_ids(&shown));
+    // 76 actions: three families of nine folded, 49 others, the
+    // microphone's mute key (#1011) among them.
+    let ids = shortcut_ids(&shown);
+    assert_eq!(ids.len(), 52, "{ids:?}");
+    assert!(ids.iter().any(|id| id == "shortcuts.mic-mute"), "{ids:?}");
     // Its own search: Print's.
     bed.click("shortcuts:search")?;
     bed.type_text("impr")?;
