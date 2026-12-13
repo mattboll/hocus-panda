@@ -2423,6 +2423,13 @@ nothing to propose, the group is its header alone.
   its own agents. The state that changed last wins; herdr's name wins over
   the folder (the user names things there, #497), a `/rename` over both
   ("Its name").
+- **One agent for an agent and those it starts** (#1008): an agent whose
+  process descends from another's, in that one's window or in none (a
+  background agent a Claude Code session starts, which reports from a
+  process of its own; one under a herdr pane's), has no row of its own:
+  the most pressing of their states shows on the other's row, in the
+  rows' order (4.1), and is counted once. Once it ends, the other's own
+  state shows again.
 - **Its name** (#497, #503, #886): first its Claude Code session's own
   name, given with `/rename` (2026-11-19, the maintainer's choice):
   Claude Code writes it into the session's transcript as lines
