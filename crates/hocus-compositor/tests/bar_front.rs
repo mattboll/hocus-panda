@@ -3,9 +3,9 @@
 //! pointer pushed against the screen's edge over the bar, still there
 //! 300 ms later, brings the bar in front until it leaves the bar; the
 //! windows the desktop places still keep off the bar, and a window's
-//! shadow stops at its edge; its popovers, its halo and the bubbles stay
-//! above a window covering it; a fullscreen window covers it, pushed or
-//! not; and nothing is drawn at rest.
+//! shadow stops at its edge; its popovers and the bubbles stay above a
+//! window covering it, which covers its halo (#1010); a fullscreen window
+//! covers it, pushed or not; and nothing is drawn at rest.
 //!
 //! Plain layer surfaces of the test's stand for the shell's, each of its
 //! own colour, in the bar's, a popover's and a bubble's namespaces: what
@@ -387,11 +387,11 @@ fn popovers_and_bubbles_stay_above_a_window_over_the_bar() -> anyhow::Result<()>
 }
 
 /// On GLES (the GPU `HOCUS_TEST_GPU` names, else Mesa's software device),
-/// under the real shell's bar, the halo stays above a window covering the
-/// bar: lit, it shows over the window there; out, the window shows as it
-/// is.
+/// under the real shell's bar, a window over the bar covers its halo, its
+/// 1 px border included (#1010): lit, the halo shows on the bar's other
+/// half and beside it, never over the window.
 #[test]
-fn the_halo_stays_above_a_window_over_the_bar() -> anyhow::Result<()> {
+fn a_window_over_the_bar_covers_its_halo() -> anyhow::Result<()> {
     let shell = shell_program();
     let dir = tempfile::tempdir()?;
     let shell = common::shell_script(dir.path(), &shell, &[])?;
@@ -416,23 +416,19 @@ fn the_halo_stays_above_a_window_over_the_bar() -> anyhow::Result<()> {
     anyhow::ensure!(drawn, "the shell drew no bar: {:?}", hp.bar_surfaces());
     half_over(&mut hp)?;
     pointer_at(&mut hp, (400, 400));
-    // Along the bar's left edge, under the window.
-    let along: Vec<(i32, i32)> = (BAR_RECT.x - 2..BAR_RECT.x + 8).map(|x| (x, ROW)).collect();
-    let before: Vec<[i32; 3]> = along
-        .iter()
-        .map(|at| pixel(&mut hp, *at))
-        .collect::<Result<_, _>>()?;
-    assert!(
-        before.iter().all(|p| is(*p, WINDOW_COLOUR)),
-        "the window does not cover the bar's edge: {before:?}"
-    );
+    // Along the bar's left edge, under the window; along its right edge,
+    // its border and the gap to the screen's edge, uncovered.
+    let covered: Vec<(i32, i32)> = (BAR_RECT.x - 2..BAR_RECT.x + 8).map(|x| (x, ROW)).collect();
+    let right = BAR_RECT.x + BAR_RECT.width;
+    let uncovered: Vec<(i32, i32)> = (right - 2..SCREEN.0).map(|x| (x, ROW)).collect();
+    let pixels = |hp: &mut Headless, at: &[(i32, i32)]| -> anyhow::Result<Vec<[i32; 3]>> {
+        at.iter().map(|at| pixel(hp, *at)).collect()
+    };
+    let before = pixels(&mut hp, &uncovered)?;
     hp.meeting_near(Some(Meeting::InTwo));
     wait(&mut hp, Duration::from_millis(1500))?;
     assert!(hp.halo().is_some(), "no halo drawn");
-    let lit: Vec<[i32; 3]> = along
-        .iter()
-        .map(|at| pixel(&mut hp, *at))
-        .collect::<Result<_, _>>()?;
+    let lit = pixels(&mut hp, &uncovered)?;
     let most = lit
         .iter()
         .zip(&before)
@@ -445,14 +441,12 @@ fn the_halo_stays_above_a_window_over_the_bar() -> anyhow::Result<()> {
         })
         .max()
         .unwrap_or(0);
-    assert!(most > 30, "the halo does not show over the window: {lit:?}");
-    hp.meeting_near(None);
-    wait(&mut hp, Duration::from_millis(1000))?;
-    let out: Vec<[i32; 3]> = along
-        .iter()
-        .map(|at| pixel(&mut hp, *at))
-        .collect::<Result<_, _>>()?;
-    assert!(out.iter().all(|p| is(*p, WINDOW_COLOUR)), "{out:?}");
+    assert!(most > 30, "the halo does not show beside the bar: {lit:?}");
+    let under = pixels(&mut hp, &covered)?;
+    assert!(
+        under.iter().all(|p| is(*p, WINDOW_COLOUR)),
+        "the halo shows over the window: {under:?}"
+    );
     Ok(())
 }
 

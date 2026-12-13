@@ -70,9 +70,10 @@ there.
   normal windows. The windows the desktop places (new, maximised,
   snapped) still keep off it: its space stays reserved. A window the user
   moves or resizes onto it covers it, and takes the pointer there. The
-  bar's popovers, the halo, the peeking panda, the bubbles and the
-  launcher stay above the windows. A fullscreen window covers the bar and
-  all of them, as before. Pushing the pointer against the screen's right
+  bar's popovers, the peeking panda, the bubbles and the launcher stay
+  above the windows; the halo goes with the bar, under a window covering
+  it, its 1 px border included (#1010). A fullscreen window covers the bar
+  and all of them, as before. Pushing the pointer against the screen's right
   edge, over the bar, brings it in front after **300 ms** at rest there,
   until the pointer leaves the bar (§3).
 - Corner radius 14 px. Windows: radius 8 px and a 1 px light rim
@@ -495,8 +496,9 @@ at a time, by priority:
   agents' states and the priorities, ready for them.
 - It costs frames only during the wave and the fades; nothing is drawn at
   rest.
-- It stays above the windows: over one covering the bar, it shows on it
-  (#519).
+- It is at the bar's depth: with the bar under the windows (#519), a
+  window covering the bar covers its halo there, border and glow (#1010);
+  with the bar in front, the halo is in front with it.
 
 ### Something unread (#1002)
 
@@ -2824,8 +2826,8 @@ finished agent not seen yet), with the maintainer's spec (§6; issue
 - **Where**: over every bar's surfaces of the screens that show one, under
   the popovers beside the bar (the layer surfaces before the bar's), over
   the glass and outside what the glass blurs: the glass is not blurred
-  again for it. A fullscreen window on top covers it as it covers the bar.
-  During a form switch it follows the bar's width at each frame.
+  again for it. A window over the bar, or a fullscreen one on top, covers
+  it as it covers the bar (#1010). During a form switch it follows the bar's width at each frame.
 - **Over the bar's content**: the mockup draws its wave and inner glow
   under the bar's text; the compositor draws them over the shell's
   surfaces, which hold the text and the background together. Where the

@@ -65,7 +65,7 @@ use crate::{
         self, FramePiece, Keyed, Outside, RimKind, Rounded, ShadowPiece, ShadowStyle, grip_element,
         rim_elements, shadow_elements,
     },
-    front::{Pick, in_the_bar},
+    front::Pick,
     going::{ShaderElement, Shaders},
     model::{Mode, WindowId},
     motion::lerp,
@@ -934,9 +934,6 @@ impl State {
             elements.append(&mut light);
             elements.append(&mut windows);
         }
-        // The halo over the bar's surfaces and around them, under the
-        // popovers beside it (4.4); with the bar under the windows, over
-        // them still.
         // The snow on the bar (#795), right in front of it.
         if front {
             elements.extend(self.confetti_bar(&frame).map(OutputElements::Fire));
@@ -950,19 +947,11 @@ impl State {
             Pick::above(front),
             &mut elements,
         );
-        let halo_at = if front {
-            bar_at
-        } else {
-            let map = layer_map_for_output(output);
-            map.layers()
-                .any(|l| in_the_bar(l.namespace()))
-                .then_some(elements.len())
-        };
-        if let Some(at) = halo_at
-            && let Some(bar) = self.bar_rect(output, now)
-        {
-            let halo = self.halo_elements(renderer, output, bar, now);
-            elements.splice(at..at, halo.into_iter().map(OutputElements::Shader));
+        // The halo over the bar's surfaces and around them, under the
+        // popovers beside it (4.4), at the bar's depth: with the bar under
+        // the windows, a window over the bar covers its halo too (#1010).
+        if front {
+            self.halo_over_bar(renderer, output, now, bar_at, &mut elements);
         }
         // The moments in the bar's column (#800), right in front of its
         // surfaces, under its popovers.
@@ -972,7 +961,8 @@ impl State {
             elements.splice(at..at, moments.into_iter().map(OutputElements::Fire));
         }
         // The panda peeking out (4.5): over the windows, under the bar's
-        // surfaces and its halo, out of whose edge it comes.
+        // surfaces and its halo when they are in front, out of whose edge
+        // it comes.
         self.peek_elements(renderer, output, now, &mut elements);
         // Going to an agent: the streak over the windows, under the bar.
         // Over its glass too, which it does not blur again at each of its
@@ -1005,14 +995,18 @@ impl State {
             elements.extend(cap.into_iter().map(OutputElements::Fire));
         }
         // Under the windows, the bar, its glass right under it showing
-        // what is under the bar: a window over it hides both there.
-        self.layer_elements(
+        // what is under the bar, and its halo: a window over it hides
+        // them there.
+        let bar_at = self.layer_elements(
             renderer,
             &frame,
             Layer::Top,
             Pick::below(front),
             &mut elements,
         );
+        if !front {
+            self.halo_over_bar(renderer, output, now, bar_at, &mut elements);
+        }
         let bar_glass_at = if front { glass_at } else { elements.len() };
         // A burning window's warm light (#794): on the wallpaper, under
         // the windows and the bar.
@@ -1404,6 +1398,28 @@ impl State {
             behind,
         )?;
         glass_piece(renderer, blurred, region, scale, alpha, 0.0)
+    }
+
+    /// The halo's elements (4.4) spliced at `bar_at`, right in front of
+    /// the bar's first surface: at the bar's depth, over its surfaces and
+    /// under whatever is in front of the bar. No bar drawn, no halo.
+    fn halo_over_bar<R>(
+        &self,
+        renderer: &mut R,
+        output: &Output,
+        now: Duration,
+        bar_at: Option<usize>,
+        elements: &mut Vec<OutputElement<R>>,
+    ) where
+        R: Renderer + ImportAll + ImportMem + Bend + Shaders,
+        R::TextureId: Send + Clone + Texture + 'static,
+    {
+        if let Some(at) = bar_at
+            && let Some(bar) = self.bar_rect(output, now)
+        {
+            let halo = self.halo_elements(renderer, output, bar, now);
+            elements.splice(at..at, halo.into_iter().map(OutputElements::Shader));
+        }
     }
 
     /// The shell's peek surfaces on `output` at `now` (4.5), where their
