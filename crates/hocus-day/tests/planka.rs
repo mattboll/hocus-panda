@@ -979,11 +979,12 @@ fn moves_queued_offline_send_the_last_after_the_card_wherever_it_went() -> anyho
     fake.with(|b| b.offline = true);
     run.change(moved("c1", Some("c3")));
     run.change(moved("c1", Some("c2")));
+    // The first move can be refused before the second is queued: wait for
+    // the one pending to be the last move, refused (#1026).
     let kept = run.until(|s| {
         s.pending.len() == 1
-            && s.pending
-                .iter()
-                .all(|p| matches!(p.refused, Some(SourceError::Offline(_))))
+            && s.pending[0].change == moved("c1", Some("c2"))
+            && matches!(s.pending[0].refused, Some(SourceError::Offline(_)))
     })?;
     assert_eq!(kept.pending[0].change, moved("c1", Some("c2")));
     // Meanwhile another client puts c2 at the top.
