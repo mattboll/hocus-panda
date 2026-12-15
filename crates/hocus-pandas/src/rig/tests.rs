@@ -284,3 +284,20 @@ fn the_wave_lifts_it_once_then_it_rests() {
     assert!(lasts < 2.0, "a lift {lasts}");
     assert_eq!(actor.frame(Dress::Plain), None);
 }
+
+#[test]
+fn a_greeting_waves_the_hat_in_place_once_then_rests() {
+    let mut actor = Actor::still(Mood::Wink);
+    actor.greet();
+    let mut waved: f32 = 0.0;
+    for _ in 0..90 {
+        actor.step(FRAME);
+        let f = actor.frame(Dress::Plain).expect("it moves");
+        assert!(f.lift.abs() < 1e-3, "it hops: {}", f.lift);
+        waved = waved.max(actor.wave.abs());
+    }
+    assert!(waved > 5.0, "the hat waved {waved}");
+    let lasts = 1.5 + moves_for(&mut actor).as_secs_f32();
+    assert!(lasts < 4.0, "a greeting {lasts}");
+    assert_eq!(actor.frame(Dress::Plain), None);
+}

@@ -97,7 +97,7 @@ const ROW_HOVER: Ink = Ink::Dark(Color::from_rgba8(255, 255, 255, 0.06));
 /// What a card's agent asks, `#C9D0DC`.
 const NOTE_INK: Ink = Ink::Dark(rgb(0xC9D0DC));
 /// The pandas' drawings' box (their view box).
-const PANDA_BOX: (f32, f32) = (126.0, 120.5);
+const PANDA_BOX: (f32, f32) = pandas::BOX;
 /// A resting agent's panda, asleep.
 const ASLEEP: f32 = 0.55;
 /// The dot in a panda's place, its diameter.
@@ -2220,17 +2220,10 @@ fn draw_rigged(
         draw_panda(f, place, look, None, Instant::now(), asleep * alpha);
         return;
     };
-    let scale = place.width / PANDA_BOX.0;
-    let margin = hocus_pandas::rig::MARGIN * scale;
-    let tall = place.width * PANDA_BOX.1 / PANDA_BOX.0;
-    let drawn = Rectangle::new(
-        Point::new(
-            place.x - margin,
-            place.y + (place.height - tall) / 2.0 - margin + lift * scale,
-        ),
-        Size::new(place.width + 2.0 * margin, tall + 2.0 * margin),
+    f.draw_svg(
+        pandas::rig_box(place, lift),
+        svg::Svg::new(drawing).opacity(dim * alpha),
     );
-    f.draw_svg(drawn, svg::Svg::new(drawing).opacity(dim * alpha));
 }
 
 /// A tool's mark at `at`: its letter on its colour, `size` px, rounded.

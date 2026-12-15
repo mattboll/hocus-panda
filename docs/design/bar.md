@@ -5372,10 +5372,15 @@ What the approved s8b mockup shows for 8.5 B (issue #490; the overview,
   `cubic-bezier(0.2, 0.9, 0.25, 1.08)`, growing from its top and fading
   in) and its panda drops in from 40 px; another taking its place hops
   in. The square closes at once (no 220 ms close).
+- **The notification history's empty state** (the maintainer,
+  2026-12-15): the wink panda (140 px) waves its hat once as the popover
+  opens empty or empties (its burst in place, no hop), then holds still;
+  it replaces the dozing resting panda. The group's "Aucun agent en
+  cours." has no panda in the bar, so the spec's 110 px breathing one is
+  not built.
 - **Not yet built** (next lots): the secretary on the rig (her cut is
   read and tested already: her ear's colour over 300 ms, her look toward
-  the changed row), the peek by the agent's own panda (in turn), the
-  empty states. The briefing, the peek, the lock and the compositor's
+  the changed row), the peek by the agent's own panda (in turn). The briefing, the peek, the lock and the compositor's
   pandas still play #649's bursts.
 
 ### Weather (#814, 2026-11-19)

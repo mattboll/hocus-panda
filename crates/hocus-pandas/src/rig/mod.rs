@@ -653,6 +653,13 @@ impl Actor {
         self.moving = true;
     }
 
+    /// Its burst played in place, without a hop: the empty state's panda
+    /// as its surface opens (the wink's wave of its hat).
+    pub fn greet(&mut self) {
+        self.start_burst(0.12);
+        self.moving = true;
+    }
+
     /// It looks toward `(x, y)` (-1 to 1 each, the screen's way: y down)
     /// from `delay` s for `hold` s: its eyes first, then its head.
     pub fn look(&mut self, x: f32, y: f32, delay: f32, hold: f32) {
