@@ -368,9 +368,27 @@ pub fn height() -> u32 {
     kit::height(end.max(menu.unwrap_or(0.0)))
 }
 
-/// It opens: nothing holds the ring, nothing said yet.
+/// The task whose menu the popover opens with: a right click on its line
+/// in the bar's group (spec §3.1).
+static MENU_ON_OPEN: Mutex<Option<Key>> = Mutex::new(None);
+
+/// The popover, opening next, opens with `key`'s menu.
+pub fn menu_on_open(key: Key) {
+    *MENU_ON_OPEN.lock().unwrap_or_else(PoisonError::into_inner) = Some(key);
+}
+
+/// It opens: nothing holds the ring, nothing said yet; a line's menu
+/// open if the bar's group asked for it.
 pub fn opening() {
     ui(|ui| *ui = Ui::default());
+    let asked = MENU_ON_OPEN
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take();
+    if let Some(menu) = asked.and_then(|key| menu_for(key, false)) {
+        tracing::debug!(task = ?menu.key, "a task's menu opens from the bar");
+        ui(|ui| ui.menu = Some(menu));
+    }
 }
 
 /// It closes: its field with it, and a line held goes back.
@@ -1452,30 +1470,34 @@ fn clicked(key: Key) {
 /// Line `key`'s menu opens under its first row (its first entry ringed
 /// when opened by the keys); nothing to offer, it does not.
 fn open_menu(key: Key, by_keys: bool) {
-    let entries = menu::entries(tasks::caps());
-    if entries.is_empty() || !matches!(key, Key::Task(_)) {
+    let Some(menu) = menu_for(key, by_keys) else {
         return;
+    };
+    tracing::debug!(task = ?menu.key, by_keys, "a task's menu opens");
+    ui(|ui| ui.menu = Some(menu));
+    super::event(super::Event::Hold);
+}
+
+/// Line `key`'s menu, under its first row, if the source can do anything.
+fn menu_for(key: Key, by_keys: bool) -> Option<Menu> {
+    let entries = menu::entries(tasks::caps(), tasks::card_address(&key).is_some());
+    if entries.is_empty() || !matches!(key, Key::Task(_)) {
+        return None;
     }
     let lines = tasks::peek();
     let heights = heights(&lines);
     let words = Words::new(crate::clock::time::Lang::of_messages());
     let laid = lay_out(&lines, &heights, field_height(), words, done_now());
-    let Some(index) = lines.lines.iter().position(|l| l.key == key) else {
-        return;
-    };
+    let index = lines.lines.iter().position(|l| l.key == key)?;
     let top = laid.list.map_or(0.0, |(view, _)| view.y) + heights[..index].iter().sum::<f32>();
     let at = Point::new(LEFT + BUTTON - BUTTON_OUT, top + LINE - 2.0);
-    tracing::debug!(task = ?key, by_keys, "a task's menu opens");
-    ui(|ui| {
-        ui.menu = Some(Menu {
-            key,
-            at,
-            entries,
-            ring: by_keys.then_some(0),
-            dues: None,
-        });
-    });
-    super::event(super::Event::Hold);
+    Some(Menu {
+        key,
+        at,
+        entries,
+        ring: by_keys.then_some(0),
+        dues: None,
+    })
 }
 
 /// An entry of the menu chosen.
@@ -1506,6 +1528,7 @@ fn entry_chosen(entry: Entry) {
         Entry::Rename => tasks::rename(&menu.key),
         Entry::Top => tasks::to_top(&menu.key, &At::Popover),
         Entry::Delete => tasks::delete(&menu.key),
+        Entry::Planka => tasks::open_card(&menu.key),
         Entry::Due => {}
     }
 }

@@ -52,6 +52,8 @@ pub enum Entry {
     Rename,
     Due,
     Top,
+    /// The card in Planka's own page (Planka only).
+    Planka,
     Delete,
 }
 
@@ -92,12 +94,14 @@ pub struct Menu {
     pub dues: Option<(Vec<Due>, Option<usize>)>,
 }
 
-/// What a source that can do `caps` offers (spec §3.1).
-pub fn entries(caps: Caps) -> Vec<Entry> {
+/// What a source that can do `caps` offers (spec §3.1); a Planka board
+/// its card's page too, even read only.
+pub fn entries(caps: Caps, planka: bool) -> Vec<Entry> {
     [
         (caps.rename, Entry::Rename),
         (caps.due, Entry::Due),
         (caps.order, Entry::Top),
+        (planka, Entry::Planka),
         (caps.delete, Entry::Delete),
     ]
     .into_iter()
@@ -125,8 +129,17 @@ fn height(rows: usize, rule: bool) -> f32 {
     2.0 * PAD + rows as f32 * ROW + if rule { RULE } else { 0.0 }
 }
 
+/// The rule's place: before "Ouvrir dans Planka" and "Supprimer", when
+/// others are above them.
+fn rule_at(entries: &[Entry]) -> Option<usize> {
+    entries
+        .iter()
+        .position(|e| matches!(e, Entry::Planka | Entry::Delete))
+        .filter(|at| *at > 0)
+}
+
 fn ruled(entries: &[Entry]) -> bool {
-    entries.len() > 1 && entries.last() == Some(&Entry::Delete)
+    rule_at(entries).is_some()
 }
 
 impl Menu {
@@ -162,6 +175,7 @@ fn named(words: Words, entry: Entry) -> (&'static str, &'static str) {
         Entry::Rename => (txt::MENU_RENAME.get(lang), "F2"),
         Entry::Due => (txt::MENU_DUE.get(lang), "›"),
         Entry::Top => (txt::MENU_TO_TOP.get(lang), ""),
+        Entry::Planka => (txt::MENU_OPEN_IN_PLANKA.get(lang), ""),
         Entry::Delete => (txt::MENU_DELETE.get(lang), "Suppr"),
     }
 }
@@ -246,7 +260,7 @@ fn panel<'a>(rows: El<'a>) -> El<'a> {
 pub fn view<'a>(menu: &Menu, words: Words, width: f32) -> El<'a> {
     let mut rows = column![];
     for (i, entry) in menu.entries.iter().enumerate() {
-        if *entry == Entry::Delete && ruled(&menu.entries) {
+        if rule_at(&menu.entries) == Some(i) {
             rows = rows.push(
                 container(container(space()).width(Length::Fill).height(1).style(|_| {
                     container::Style {
@@ -317,15 +331,18 @@ mod tests {
     #[test]
     fn what_the_source_cannot_do_is_not_offered() {
         assert_eq!(
-            entries(Caps::ALL),
+            entries(Caps::ALL, false),
             vec![Entry::Rename, Entry::Due, Entry::Top, Entry::Delete]
         );
+        // A read-only Planka board: its card's page only, unruled.
+        assert_eq!(entries(Caps::NONE, true), vec![Entry::Planka]);
+        assert!(!ruled(&entries(Caps::NONE, true)));
         let no_delete = Caps {
             delete: false,
             ..Caps::ALL
         };
-        assert!(!entries(no_delete).contains(&Entry::Delete));
-        assert!(entries(Caps::NONE).is_empty());
+        assert!(!entries(no_delete, true).contains(&Entry::Delete));
+        assert!(entries(Caps::NONE, false).is_empty());
     }
 
     #[test]

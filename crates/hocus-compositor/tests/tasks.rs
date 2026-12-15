@@ -1336,6 +1336,15 @@ fn alt_arrows_move_a_task_said_and_quick_moves_are_one_write() -> anyhow::Result
     let from = bed.mark();
     bed.press(KEY_ENTER);
     bed.popover()?;
+    // In the order the source has now: the first move, done long ago,
+    // no longer over it (#1025).
+    bed.logged_after(
+        from,
+        &[
+            "the tasks' popover shows it",
+            "rows=[Cocher « Relire la spec »",
+        ],
+    )?;
     // Its `+` first, then the first box (wherever the ring starts).
     for _ in 0..3 {
         let tabbed = bed.mark();
@@ -1908,5 +1917,29 @@ fn a_click_on_a_title_opens_its_detail_a_double_click_renames_a_right_click_its_
     }
     bed.logged_after(from, &["a task is renamed in its line", "t3"])?;
     bed.logged_after(from, &["the tasks show", "Popover «Mettre à jour"])?;
+    Ok(())
+}
+
+/// A right click on a line of the bar's group opens the tasks' popover
+/// with that line's menu open, which acts there (spec §3.1).
+#[test]
+fn a_right_click_in_the_bars_group_opens_the_lines_menu() -> anyhow::Result<()> {
+    const BTN_RIGHT: u32 = 0x111;
+    let Some(mut bed) = Bed::start("group-menu", "1920x1080", WITH_TASKS, SEVEN)? else {
+        return Ok(());
+    };
+    bed.group_after(0, &["more=+ 4 autres"])?;
+    let (x, y) = bed.item("Task(1)")?;
+    let from = bed.mark();
+    common::point(&mut bed.hp, (x + 80.0, y))?;
+    bed.hp.button(BTN_RIGHT, true);
+    bed.hp.button(BTN_RIGHT, false);
+    bed.logged_after(from, &["a task's menu opens from the bar", "t2"])?;
+    bed.popover()?;
+    bed.logged_after(from, &["the tasks' popover shows it", "menu=[Renommer"])?;
+    // Its first entry by the keys: renamed in the popover's line.
+    bed.press(KEY_DOWN);
+    bed.press(KEY_ENTER);
+    bed.logged_after(from, &["a task is renamed in its line", "t2"])?;
     Ok(())
 }
