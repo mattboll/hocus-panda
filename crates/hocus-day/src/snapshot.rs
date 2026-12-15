@@ -198,6 +198,10 @@ pub struct Snapshot {
     pub caps: Caps,
     /// Changes queued, in their order.
     pub pending: Vec<Pending>,
+    /// The last change its worker took: one up to it that is not
+    /// [`Self::pending`] is done (carried out, dropped or undone), one
+    /// after it not seen yet, though asked (#1027).
+    pub taken: Option<ChangeId>,
     /// The last changes the source refused that are not tried again (a
     /// move, #1003), each with why: the latest [`DROPPED_KEPT`], for the
     /// bar to put the line back and say it.
@@ -220,6 +224,7 @@ impl Snapshot {
             done: Vec::new(),
             caps: Caps::NONE,
             pending: Vec::new(),
+            taken: None,
             dropped: Vec::new(),
             login: None,
         }
