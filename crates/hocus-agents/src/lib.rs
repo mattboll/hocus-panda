@@ -156,6 +156,75 @@ pub const REFUSED: &str = "refused: ";
 /// the user's last click or key, else a refusal.
 pub const ACTIVATION_TOKEN: &str = "msg activation-token";
 
+/// The relay's second line (#1014, docs/api.md "Not part of the
+/// interface"): `msg link-here APP ADDRESS`, where a web address opened
+/// with the default browser `APP` (its desktop entry's id) should go.
+pub const LINK_HERE: &str = "msg link-here";
+
+/// Where a link goes, as the desktop answers [`LINK_HERE`] (#1014).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LinkHere {
+    /// A window of the browser is on the desktop shown, the browser's
+    /// window focused last now: `xdg-open` opens the tab in it.
+    Here,
+    /// The browser runs with no window here: these arguments, after the
+    /// entry's command, open the address in a new window here.
+    NewWindow(Vec<String>),
+    /// Nothing to do: `xdg-open` as it would have run.
+    AsBefore,
+}
+
+impl LinkHere {
+    /// The line asking where `address`, opened with `app`, goes; `None`
+    /// when it could not be one line.
+    pub fn ask(app: &str, address: &str) -> Option<String> {
+        let one = |s: &str| !s.is_empty() && !s.contains(['\n', '\r']);
+        (one(app) && one(address) && !app.contains(char::is_whitespace))
+            .then(|| format!("{LINK_HERE} {app} {address}\n"))
+    }
+
+    /// The application and the address a line asks about.
+    pub fn asked(line: &str) -> Option<(&str, &str)> {
+        let rest = line.strip_prefix(LINK_HERE)?.strip_prefix(' ')?;
+        let (app, address) = rest.split_once(' ')?;
+        (!app.is_empty() && !address.is_empty()).then_some((app, address))
+    }
+
+    /// The answer's text: a word, then one argument a line.
+    pub fn answer(&self) -> String {
+        match self {
+            Self::Here => "here\n".to_owned(),
+            Self::AsBefore => "as-before\n".to_owned(),
+            Self::NewWindow(args) => {
+                let mut text = "new-window\n".to_owned();
+                for arg in args {
+                    text.push_str(arg);
+                    text.push('\n');
+                }
+                text
+            }
+        }
+    }
+
+    /// An answer read back; anything else (a refusal, nothing) is
+    /// [`LinkHere::AsBefore`].
+    pub fn of(answer: &str) -> Self {
+        let mut lines = answer.lines();
+        match lines.next() {
+            Some("here") => Self::Here,
+            Some("new-window") => {
+                let args: Vec<String> = lines.map(str::to_owned).collect();
+                if args.is_empty() {
+                    Self::AsBefore
+                } else {
+                    Self::NewWindow(args)
+                }
+            }
+            _ => Self::AsBefore,
+        }
+    }
+}
+
 impl ProgramAsk {
     /// Its line, without the line break.
     pub fn line(&self) -> String {
@@ -646,6 +715,27 @@ impl std::error::Error for BadLine {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The relay's link line and the desktop's answers read back as they
+    /// were written; an address may hold spaces, never a line break.
+    #[test]
+    fn link_here_reads_back() {
+        let line = LinkHere::ask("firefox", "https://example.org/a page?q=1").unwrap();
+        assert_eq!(
+            LinkHere::asked(line.trim_end()),
+            Some(("firefox", "https://example.org/a page?q=1"))
+        );
+        assert_eq!(LinkHere::ask("firefox", "https://a\nb"), None);
+        for answer in [
+            LinkHere::Here,
+            LinkHere::AsBefore,
+            LinkHere::NewWindow(vec!["--new-window".into(), "https://a b".into()]),
+        ] {
+            assert_eq!(LinkHere::of(&answer.answer()), answer);
+        }
+        assert_eq!(LinkHere::of("refused: no"), LinkHere::AsBefore);
+        assert_eq!(LinkHere::of(""), LinkHere::AsBefore);
+    }
 
     /// A question is never an agent's report, nor a report a question.
     #[test]

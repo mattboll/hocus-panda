@@ -149,6 +149,30 @@ sessions).
   `made_by=xdg-open`. A program that keeps the `PATH` it was started with
   (herdr's server, started before the session) gets the relay once it is
   started again in this session.
+- **A link opens in the project shown** (#1014, the maintainer's
+  decision of 2026-12-15): the browser opens an address in its most
+  recent window, which may be another project's. Given one `http` or
+  `https` address, token or not (kitty gives its own), the relay asks the
+  desktop where it goes (`msg link-here`, docs/api.md), naming the
+  default browser (the entry `mimeapps.list` gives the address's scheme,
+  as the Settings and `xdg-open` read it) when it is one the desktop knows
+  (§8.3 of projects.md: the Firefox and Chromium families). "Here" is the
+  desktop shown on the screen of the focused window; with linked screens,
+  the project's desktop on every screen, the focused screen first. Within
+  2 s of the user's last click or key, the desktop answers one of three
+  things. A window of that browser is here: if it is not already the
+  browser's window focused last, the desktop focuses it (raised, the
+  keyboard), then answers, and the relay runs the real `xdg-open`; the
+  browser opens the tab in the window focused last, which comes forward
+  with no desktop switched. The browser runs with no window here: the
+  relay starts the browser's entry with the address in a new window
+  (`--new-window`), with the token, and the window opens on the desktop
+  shown. The browser does not run, no click or key in the last 2 s, or no
+  answer within 500 ms: the real `xdg-open` runs unchanged. A file, a
+  `mailto:` or any other address goes through `xdg-open` unchanged. Each
+  answer is a line of the session's log (`a link sent here`: the browser,
+  the case, the window). Links opened through the portal's OpenURI
+  (sandboxed applications) do not go through the relay.
 - **While what was opened is slow to show** (#966): from a valid token
   made from the user's input, or a program the desktop starts for the
   user (the launcher's applications, addresses and files, the terminal's

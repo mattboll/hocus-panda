@@ -136,6 +136,14 @@ pub enum Heard {
     /// The `xdg-open` relay's line (#966): a token for the program it
     /// starts, from the user's process `pid`, answered the same way.
     RelayToken(Option<u32>, std::sync::mpsc::Sender<String>),
+    /// The relay's link (#1014): where an address opened with a browser
+    /// (its desktop entry's id) goes, answered the same way.
+    LinkHere {
+        pid: Option<u32>,
+        app: String,
+        address: String,
+        reply: std::sync::mpsc::Sender<String>,
+    },
     /// A Settings' line (`msg screens`, 6.9).
     Screens(crate::displays::FromSettings),
     /// A connection that follows the mice and touchpads (`hocus msg
@@ -586,7 +594,17 @@ fn listen(
                 break;
             }
             if line == hocus_agents::ACTIVATION_TOKEN {
-                relay_token(&stream, sender);
+                relay_asks(&stream, sender, Heard::RelayToken);
+                break;
+            }
+            if let Some((app, address)) = hocus_agents::LinkHere::asked(&line) {
+                let (app, address) = (app.to_owned(), address.to_owned());
+                relay_asks(&stream, sender, move |pid, reply| Heard::LinkHere {
+                    pid,
+                    app,
+                    address,
+                    reply,
+                });
                 break;
             }
             if Question::of(&line) == Some(Question::InputDevices { follow: true }) {
@@ -683,10 +701,15 @@ fn listen(
     }
 }
 
-/// The `xdg-open` relay's line (#966): answered to the session's user's
-/// own processes only (the socket is in their runtime directory; this
-/// says so of each connection), by the loop, which makes the token.
-fn relay_token(stream: &UnixStream, sender: &channel::Sender<Heard>) {
+/// The `xdg-open` relay's lines (#966, #1014): answered to the session's
+/// user's own processes only (the socket is in their runtime directory;
+/// this says so of each connection), by the loop, which makes the token
+/// or sends the link.
+fn relay_asks(
+    stream: &UnixStream,
+    sender: &channel::Sender<Heard>,
+    heard: impl FnOnce(Option<u32>, std::sync::mpsc::Sender<String>) -> Heard,
+) {
     let _ = stream.set_write_timeout(Some(READ));
     let peer = match rustix::net::sockopt::socket_peercred(stream) {
         Ok(peer) => peer,
@@ -706,7 +729,7 @@ fn relay_token(stream: &UnixStream, sender: &channel::Sender<Heard>) {
     }
     let pid = u32::try_from(peer.pid.as_raw_nonzero().get()).ok();
     let (reply, answer) = std::sync::mpsc::channel();
-    if sender.send(Heard::RelayToken(pid, reply)).is_err() {
+    if sender.send(heard(pid, reply)).is_err() {
         return;
     }
     if let Ok(text) = answer.recv_timeout(ANSWER) {
@@ -729,6 +752,15 @@ impl Compositor {
             }
             Heard::RelayToken(pid, reply) => {
                 let _ = reply.send(self.relay_token(pid));
+                return;
+            }
+            Heard::LinkHere {
+                pid,
+                app,
+                address,
+                reply,
+            } => {
+                let _ = reply.send(self.link_here(pid, &app, &address).answer());
                 return;
             }
             Heard::Report(report, ancestry, program, title) => {
