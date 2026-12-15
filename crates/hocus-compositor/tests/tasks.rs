@@ -1634,3 +1634,279 @@ fn in_the_bar_the_third_line_dropped_on_more_makes_it_fourth() -> anyhow::Result
     assert_eq!(moves.len(), 1, "{moves:?}");
     bed.draws_nothing()
 }
+
+// --- The user's list (#1015) ------------------------------------------------------------
+
+const KEY_F2: u32 = 60;
+const KEY_F10: u32 = 68;
+const KEY_DELETE: u32 = 111;
+const KEY_RIGHT: u32 = 106;
+const KEY_Z: u32 = 44;
+
+/// SEVEN, the first due yesterday, the second today, the third next
+/// week; two tasks done.
+fn dated() -> String {
+    SEVEN
+        .replace(
+            "title = \"Relire la spec\"",
+            "title = \"Relire la spec\"\ndue = \"yesterday\"",
+        )
+        .replace(
+            "title = \"Écrire le ticket\"",
+            "title = \"Écrire le ticket\"\ndue = \"today\"",
+        )
+        + r#"
+[[tasks.cards]]
+id = "d1"
+title = "Fermer le sprint"
+column = "done"
+
+[[tasks.cards]]
+id = "d2"
+title = "Trier les retours"
+column = "done"
+"#
+}
+
+impl Bed {
+    /// The popover opened by the keys from "+ N autres", which it holds.
+    fn popover_by_keys(&mut self) -> anyhow::Result<()> {
+        self.click_item("TasksMore")?;
+        self.popover()?;
+        let from = self.mark();
+        self.press(KEY_ESC);
+        self.closed()?;
+        self.logged_after(from, &["the keyboard on an item", "item=TasksMore"])?;
+        self.press(KEY_ENTER);
+        self.popover()?;
+        Ok(())
+    }
+
+    /// `Tab` in the popover until its ring is on `target` (its id's end).
+    fn ring_to(&mut self, target: &str) -> anyhow::Result<()> {
+        for _ in 0..24 {
+            let tabbed = self.mark();
+            self.press(KEY_TAB);
+            let line = self.logged_after(tabbed, &["the tasks' popover's ring moves"])?;
+            if line.contains(target) {
+                return Ok(());
+            }
+        }
+        anyhow::bail!("the ring never came to {target}")
+    }
+
+    /// `modifier` held, `key` pressed.
+    fn with(&mut self, modifier: u32, key: u32) {
+        self.hp.key(modifier, true);
+        self.press(key);
+        self.hp.key(modifier, false);
+    }
+
+    /// The changes the shell told the day's tasks since `from`, of `kind`.
+    fn changes_since(&self, from: usize, kind: &str) -> Vec<String> {
+        self.lines_since(from, "a change of the day's tasks")
+            .into_iter()
+            .filter(|l| l.contains(kind))
+            .collect()
+    }
+}
+
+/// Spec §11 T2: a task due yesterday shows "hier", one due today
+/// "aujourd'hui", in the bar's group as in the popover; one due next week
+/// shows in the popover only.
+#[test]
+fn due_dates_show_late_today_and_tomorrow_in_the_group() -> anyhow::Result<()> {
+    let fixture = dated().replace(
+        "title = \"Préparer la démo\"",
+        "title = \"Préparer la démo\"\ndue = \"today+6\"",
+    );
+    let Some(mut bed) = Bed::start("due-group", "1920x1080", WITH_TASKS, &fixture)? else {
+        return Ok(());
+    };
+    bed.group_after(0, &["titles=[1 (hier),2 (aujourd", "more=+ 4 autres"])?;
+    let from = bed.mark();
+    bed.click_item("TasksMore")?;
+    bed.popover()?;
+    bed.logged_after(from, &["the tasks' popover shows it", "(hier)", "(aujourd"])?;
+    Ok(())
+}
+
+/// Spec §11 T2: rename (`F2`), a due date ("Demain", from the menu by
+/// `Shift+F10`) and a deletion each reach the source as one change; a
+/// deletion only after 5 s, none when undone within them.
+#[test]
+fn rename_due_and_delete_from_the_keys_each_one_change_delete_held_5_s() -> anyhow::Result<()> {
+    let Some(mut bed) = Bed::start("menu-keys", "1920x1080", WITH_TASKS, &dated())? else {
+        return Ok(());
+    };
+    bed.group_after(0, &["more=+ 4 autres"])?;
+    bed.popover_by_keys()?;
+    bed.ring_to("Box(t4)")?;
+    // Renamed in its line, its whole title selected: typing replaces it.
+    let from = bed.mark();
+    bed.press(KEY_F2);
+    bed.logged_after(from, &["a task is renamed in its line", "t4"])?;
+    bed.type_text("demo");
+    bed.press(KEY_ENTER);
+    bed.logged_after(from, &["a task renamed", "Renommée : « demo »"])?;
+    let renames = bed.changes_since(from, "Edit {");
+    assert_eq!(renames.len(), 1, "{renames:?}");
+    assert!(renames[0].contains("title: Some(\"demo\")"), "{renames:?}");
+    bed.logged_after(from, &["the day holds", "t4 «demo»"])?;
+    // Its menu by the keys: "Échéance ▸", "Demain".
+    let from = bed.mark();
+    bed.with(KEY_LEFTSHIFT, KEY_F10);
+    bed.logged_after(
+        from,
+        &[
+            "the tasks' popover shows it",
+            "menu=[Renommer, Échéance, Monter en haut, Supprimer]",
+        ],
+    )?;
+    bed.press(KEY_DOWN);
+    bed.press(KEY_RIGHT);
+    bed.logged_after(
+        from,
+        &["the tasks' popover shows it", "[Aujourd’hui, Demain"],
+    )?;
+    bed.press(KEY_DOWN);
+    bed.press(KEY_ENTER);
+    bed.logged_after(from, &["a task's due date set", "t4"])?;
+    let dues = bed.changes_since(from, "Edit {");
+    assert_eq!(dues.len(), 1, "{dues:?}");
+    assert!(dues[0].contains("due: Some(Some(2026-11-05T"), "{dues:?}");
+    bed.logged_after(from, &["the tasks' popover shows it", "menu=none"])?;
+    // Deleted, undone by `Ctrl+Z` within the 5 s: nothing sent.
+    let from = bed.mark();
+    bed.press(KEY_DELETE);
+    bed.logged_after(from, &["the tasks' popover shows it", "Supprimée: demo"])?;
+    bed.with(KEY_LEFTCTRL, KEY_Z);
+    bed.logged_after(from, &["a task deleted comes back", "t4"])?;
+    wait(&mut bed.hp, Duration::from_millis(5500))?;
+    assert!(bed.changes_since(from, "Delete {").is_empty());
+    // Deleted again: sent once, 5 s later.
+    let from = bed.mark();
+    let pressed = Instant::now();
+    bed.press(KEY_DELETE);
+    bed.logged_after(from, &["a task deleted is sent", "t4"])?;
+    let held = pressed.elapsed();
+    assert!(held >= Duration::from_secs(5), "{held:?}");
+    bed.logged_after(from, &["the day holds", "pending=0"])?;
+    assert_eq!(bed.changes_since(from, "Delete {").len(), 1);
+    let holds = bed.lines_since(from, "the day holds");
+    assert!(
+        holds.last().is_some_and(|l| !l.contains("«demo»")),
+        "{holds:?}"
+    );
+    Ok(())
+}
+
+/// Spec §11 T2: a source without `delete` does not offer "Supprimer".
+#[test]
+fn a_source_without_delete_does_not_offer_it() -> anyhow::Result<()> {
+    let fixture = dated().replace(
+        "board = \"Sprint\"",
+        "board = \"Sprint\"\ncannot = [\"delete\"]",
+    );
+    let Some(mut bed) = Bed::start("menu-no-delete", "1920x1080", WITH_TASKS, &fixture)? else {
+        return Ok(());
+    };
+    bed.group_after(0, &["more=+ 4 autres"])?;
+    bed.popover_by_keys()?;
+    bed.ring_to("Box(t1)")?;
+    let from = bed.mark();
+    bed.with(KEY_LEFTSHIFT, KEY_F10);
+    bed.logged_after(
+        from,
+        &[
+            "the tasks' popover shows it",
+            "menu=[Renommer, Échéance, Monter en haut]",
+        ],
+    )?;
+    // `Suppr` does nothing either.
+    bed.press(KEY_ESC);
+    let from = bed.mark();
+    bed.press(KEY_DELETE);
+    wait(&mut bed.hp, Duration::from_millis(300))?;
+    assert!(bed.lines_since(from, "a task deleted").is_empty());
+    Ok(())
+}
+
+/// Spec §11 T2: "Fait · N" lists the done column's tasks; unticking one
+/// puts it back among the open ones.
+#[test]
+fn done_lists_the_done_tasks_and_unticking_one_puts_it_back() -> anyhow::Result<()> {
+    let Some(mut bed) = Bed::start("done", "1920x1080", WITH_TASKS, &dated())? else {
+        return Ok(());
+    };
+    bed.group_after(0, &["more=+ 4 autres"])?;
+    bed.popover_by_keys()?;
+    bed.logged_after(0, &["the tasks' popover shows it", "done=Fait · 2/0"])?;
+    bed.ring_to("tasks:Done\"")?;
+    let from = bed.mark();
+    bed.press(KEY_ENTER);
+    bed.logged_after(from, &["the tasks' popover shows it", "done=Fait · 2/2"])?;
+    bed.ring_to("Done(d1)")?;
+    let from = bed.mark();
+    bed.press(KEY_SPACE);
+    bed.logged_after(from, &["a done task unticked", "d1"])?;
+    let unticks = bed.changes_since(from, "Untick {");
+    assert_eq!(unticks.len(), 1, "{unticks:?}");
+    bed.logged_after(from, &["the day holds", "«Fermer le sprint»"])?;
+    bed.logged_after(from, &["the tasks' popover shows it", "done=Fait · 1/1"])?;
+    Ok(())
+}
+
+/// Spec §3.5 and §10 2: a click on a title opens its detail (a second
+/// closes it), a double click renames it in place; a right click opens
+/// its menu.
+#[test]
+fn a_click_on_a_title_opens_its_detail_a_double_click_renames_a_right_click_its_menu()
+-> anyhow::Result<()> {
+    const BTN_RIGHT: u32 = 0x111;
+    // No due dates: the lines' tops are read from their rows alone.
+    let fixture = SEVEN.replace(
+        "title = \"Écrire le ticket\"",
+        "title = \"Écrire le ticket\"\ndescription = \"Le ticket du paiement\"",
+    );
+    let Some(mut bed) = Bed::start("detail", "1920x1080", WITH_TASKS, &fixture)? else {
+        return Ok(());
+    };
+    bed.group_after(0, &["more=+ 4 autres"])?;
+    let from = bed.mark();
+    bed.click_item("TasksMore")?;
+    let popover = bed.popover()?;
+    let shows = bed.logged_after(from, &["the tasks' popover shows it", "list_at="])?;
+    let (x, y) = list_at(&shows).ok_or_else(|| anyhow::anyhow!("no list: {shows}"))?;
+    let tops = popover_tops(&shows);
+    let left = f64::from(popover.x) + x + 80.0;
+    let line = |i: usize| f64::from(popover.y) + y + tops[i] + 15.0;
+    let from = bed.mark();
+    bed.click((left, line(1)))?;
+    bed.logged_after(from, &["a task's detail", "t2", "open=true"])?;
+    bed.logged_after(from, &["the tasks' popover shows it", "detail=t2"])?;
+    wait(&mut bed.hp, Duration::from_millis(450))?;
+    let from = bed.mark();
+    bed.click((left, line(1)))?;
+    bed.logged_after(from, &["the tasks' popover shows it", "detail=none"])?;
+    wait(&mut bed.hp, Duration::from_millis(450))?;
+    // A right click: its menu.
+    let from = bed.mark();
+    common::point(&mut bed.hp, (left, line(0)))?;
+    bed.hp.button(BTN_RIGHT, true);
+    bed.hp.button(BTN_RIGHT, false);
+    bed.logged_after(from, &["a task's menu opens", "t1"])?;
+    bed.logged_after(from, &["the tasks' popover shows it", "menu=[Renommer"])?;
+    bed.press(KEY_ESC);
+    bed.logged_after(from, &["the tasks' popover shows it", "menu=none"])?;
+    // A double click: renamed in place.
+    let from = bed.mark();
+    common::point(&mut bed.hp, (left, line(2)))?;
+    for _ in 0..2 {
+        bed.hp.button(BTN_LEFT, true);
+        bed.hp.button(BTN_LEFT, false);
+    }
+    bed.logged_after(from, &["a task is renamed in its line", "t3"])?;
+    bed.logged_after(from, &["the tasks show", "Popover «Mettre à jour"])?;
+    Ok(())
+}

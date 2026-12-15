@@ -170,8 +170,10 @@ change, as any account.
   `lagoon-blue`), put on the card (`POST /api/cards/{id}/card-labels`
   on Planka 2, `/labels` on Planka 1) and taken off
   (`DELETE …/card-labels/labelId:{id}`, Planka 1 `…/labels/{id}`).
-  Delete: to Planka 2's trash list (`PATCH {listId}`, restorable), else
-  `DELETE /api/cards/{id}`. Each is one call; refused, it is put back
+  Delete: to Planka 2's trash list (`PATCH {listId}`, restorable; the
+  trash is not a finite list, so Planka wants no position), else
+  `DELETE /api/cards/{id}`. These routes and their bodies were checked
+  against Planka's route definitions (v2.3 and v1.26). Each is one call; refused, it is put back
   and dropped, as a move. The snapshot carries the done column's first
   five (`Snapshot::done`, "Fait · N") and the source's `caps`. The local
   list and the fixture keep the same fields (`description`, `labels`:

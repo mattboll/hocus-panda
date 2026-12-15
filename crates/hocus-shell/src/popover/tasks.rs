@@ -29,18 +29,23 @@
 //! puts it back. Only the hand's and the keys' moves slide (the springs
 //! of [`ui::spring`]); with reduced motion, or on the CPU, they cut.
 
+mod menu;
+
 use std::{
     collections::HashMap,
     sync::{Mutex, PoisonError},
-    time::Instant,
+    time::{Duration, Instant},
 };
+
+use hocus_day::model::TaskId;
+use menu::{Due, Entry, Menu};
 
 use hocus_a11y::Role;
 use hocus_link::POPOVER_WIDTH;
 use iced::{
     Element, Length, Padding, Point, Rectangle, Size, Vector,
     alignment::Vertical,
-    widget::{Id, button, column, container, row, space, stack},
+    widget::{Id, button, column, container, mouse_area, row, space, stack},
     window,
 };
 
@@ -113,6 +118,16 @@ pub enum Target {
     Add,
     Field,
     Box(Key),
+    /// A line's title: `Enter` opens its detail (spec §8).
+    Title(Key),
+    /// A deleted line's "Annuler".
+    Undo(Key),
+    /// "Fait · N", and a done task's box.
+    Done,
+    DoneBox(TaskId),
+    /// The task's menu's entries.
+    Entry(Entry),
+    Due(Due),
 }
 
 impl Target {
@@ -121,6 +136,9 @@ impl Target {
         match self {
             Self::Box(Key::Task(id)) => format!("tasks:Box({})", id.as_str()),
             Self::Box(Key::Adding(n)) => format!("tasks:Adding({n:?})"),
+            Self::Title(Key::Task(id)) => format!("tasks:Title({})", id.as_str()),
+            Self::Undo(Key::Task(id)) => format!("tasks:Undo({})", id.as_str()),
+            Self::DoneBox(id) => format!("tasks:Done({})", id.as_str()),
             target => format!("tasks:{target:?}"),
         }
     }
@@ -137,6 +155,9 @@ struct Laid {
     list: Option<(Rectangle, f32)>,
     empty: Option<f32>,
     more: Option<(String, f32)>,
+    /// "Fait · N"'s middle, and its done tasks' lines when open.
+    done: Option<(String, f32)>,
+    done_lines: usize,
     end: f32,
 }
 
@@ -161,11 +182,62 @@ fn due_of(line: &tasks::Line) -> Option<(String, f32, hocus_day::due::Said)> {
 
 /// A line's title's rows: whole, wrapped before its due date.
 fn rows_of(line: &tasks::Line) -> Vec<String> {
-    let room = title_room() - due_of(line).map_or(0.0, |(_, width, _)| width + DUE_GAP);
-    title_rows(&line.title, room, None, |t| {
+    // Only the first row makes room for the date (spec §3.3).
+    let first = title_room() - due_of(line).map_or(0.0, |(_, width, _)| width + DUE_GAP);
+    title_rows(&line.title, title_room(), first, None, |t| {
         kit::measure(t, LINE_TEXT, MANROPE)
     })
     .0
+}
+
+/// A detail's rows of 18 px (12 px words), and its room under them.
+const DETAIL_TEXT: f32 = 12.0;
+const DETAIL_PAD: f32 = 6.0;
+/// The description's rows shown at most.
+const DETAIL_ROWS: usize = 3;
+/// A second click within this on a title renames it.
+const DOUBLE: Duration = Duration::from_millis(400);
+/// "Annuler" and the detail's links: the mockup's blue.
+const LINK: crate::theme::Ink = crate::theme::Ink::Dark(iced::Color::from_rgb8(0x7F, 0xB2, 0xFF));
+
+/// Task `id`'s detail, read only (spec §3.5): its description (3 rows,
+/// then cut), its due date, its project.
+fn detail_rows(id: &TaskId, words: Words) -> Vec<String> {
+    let Some(task) = tasks::task(id) else {
+        return Vec::new();
+    };
+    let mut rows = Vec::new();
+    for paragraph in task.description.lines().filter(|l| !l.trim().is_empty()) {
+        let room = DETAIL_ROWS.saturating_sub(rows.len());
+        if room == 0 {
+            break;
+        }
+        let (wrapped, _) = title_rows(
+            paragraph.trim(),
+            title_room(),
+            title_room(),
+            Some(room),
+            |t| kit::measure(t, DETAIL_TEXT, MANROPE),
+        );
+        rows.extend(wrapped);
+    }
+    let wall = crate::notifications::wall();
+    if let Some(due) = task.due {
+        rows.push(words.detail_due(&words.due(hocus_day::due::said(due, &wall))));
+    }
+    if let Some(project) = task.labels.first() {
+        rows.push(words.detail_project(project));
+    }
+    rows
+}
+
+/// What a detail adds under its line.
+fn detail_height(rows: usize) -> f32 {
+    if rows == 0 {
+        0.0
+    } else {
+        rows as f32 * TITLE_ROW + DETAIL_PAD
+    }
 }
 
 /// A line's height for its title's `rows`: 30 px, 18 more a row past the
@@ -182,14 +254,28 @@ fn field_style() -> Style {
 /// The field's height if it is open here: 30 px for its first row, a row
 /// more for each other in view.
 fn field_height() -> Option<f32> {
+    tasks::field().filter(|f| f.renaming.is_none())?;
     let style = field_style();
     tasks::field_height(&At::Popover, RIGHT - LEFT - 2.0 * FIELD_PAD, style)
         .map(|text| FIELD + (text - style.line).max(0.0))
 }
 
+/// The task renamed in its line, if any, and its editor's height there.
+fn renaming() -> Option<(TaskId, f32)> {
+    let id = tasks::field().and_then(|f| f.renaming)?;
+    let text = tasks::field_height(&At::Popover, title_room(), field_style())?;
+    Some((id, LINE + (text - field_style().line).max(0.0)))
+}
+
 /// `lines` laid out, `heights` tall, under the field if open (`field` px
 /// tall).
-fn lay_out(lines: &Lines, heights: &[f32], field: Option<f32>, words: Words) -> Laid {
+fn lay_out(
+    lines: &Lines,
+    heights: &[f32],
+    field: Option<f32>,
+    words: Words,
+    done: (usize, bool),
+) -> Laid {
     let mut y = HEADER_TOP + HEADER;
     let field = field.map(|height| {
         let rect = Rectangle::new(
@@ -223,31 +309,63 @@ fn lay_out(lines: &Lines, heights: &[f32], field: Option<f32>, words: Words) -> 
             y += MORE;
         }
     }
+    // "Fait · N" at its foot, its tasks under it when open (spec §3.6).
+    if done.0 > 0 {
+        out.done = Some((words.done(done.0), y + MORE / 2.0));
+        y += MORE;
+        if done.1 {
+            out.done_lines = done.0;
+            y += done.0 as f32 * LINE;
+        }
+    }
     out.end = y;
     out
 }
 
+/// How many tasks "Fait · N" counts, and whether it is open.
+fn done_now() -> (usize, bool) {
+    (tasks::done().len(), ui(|ui| ui.done_open))
+}
+
 /// The lines' heights, their titles wrapped.
 fn heights(lines: &Lines) -> Vec<f32> {
+    let renaming = renaming();
+    let detail = tasks::detail();
+    let words = Words::new(crate::clock::time::Lang::of_messages());
     lines
         .lines
         .iter()
-        .map(|l| line_height(rows_of(l).len()))
+        .map(|l| {
+            let Key::Task(id) = &l.key else {
+                return line_height(rows_of(l).len());
+            };
+            if let Some((_, height)) = renaming.as_ref().filter(|(r, _)| r == id) {
+                return *height;
+            }
+            let more = if detail.as_ref() == Some(id) && l.look == Look::Open {
+                detail_height(detail_rows(id, words).len())
+            } else {
+                0.0
+            };
+            line_height(rows_of(l).len()) + more
+        })
         .collect()
 }
 
 /// Its height for what it shows now.
 pub fn height() -> u32 {
     let lines = tasks::peek();
-    kit::height(
-        lay_out(
-            &lines,
-            &heights(&lines),
-            field_height(),
-            Words::new(crate::clock::time::Lang::of_messages()),
-        )
-        .end,
+    let end = lay_out(
+        &lines,
+        &heights(&lines),
+        field_height(),
+        Words::new(crate::clock::time::Lang::of_messages()),
+        done_now(),
     )
+    .end;
+    // A menu low in the list makes it taller.
+    let menu = ui(|ui| ui.menu.as_ref().map(|m| m.bottom(WIDTH as f32) + 8.0));
+    kit::height(end.max(menu.unwrap_or(0.0)))
 }
 
 /// It opens: nothing holds the ring, nothing said yet.
@@ -287,6 +405,12 @@ struct Ui {
     slide_seen: u64,
     /// The hand let go, or `Esc`: the next layout slides.
     hand: bool,
+    /// A task's menu open (#1015).
+    menu: Option<Menu>,
+    /// "Fait · N" open.
+    done_open: bool,
+    /// The last click on a title: a second soon after renames.
+    clicked: Option<(Key, Instant)>,
 }
 
 /// What the hand holds.
@@ -356,6 +480,63 @@ pub enum Msg {
     Hold(Hold),
     /// `Esc` while a line is held: it goes back.
     Cancel,
+    /// A right click on a line, or `Menu` / `Shift+F10` on its box: its
+    /// menu (by the keys, its first entry ringed).
+    Menu(Key, bool),
+    /// A key while the menu is open.
+    MenuKey(MenuKey),
+    Entry(Entry),
+    Due(Due),
+    /// `F2` on a box, `Suppr` on a box, "Annuler" (or `Ctrl+Z`: the last).
+    Rename(Key),
+    Delete(Key),
+    Undo(Option<Key>),
+    /// `Enter` on a title: its detail; `Esc` closes it.
+    Detail(Key),
+    CloseDetail,
+    /// "Fait · N", and a done task's box.
+    Done,
+    Untick(TaskId),
+}
+
+/// What a key does in the open menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MenuKey {
+    Up,
+    Down,
+    /// Into "Échéance ▸", or out of it.
+    In,
+    Out,
+    Act,
+    Close,
+}
+
+impl MenuKey {
+    fn of(pressed: &Pressed) -> Option<Self> {
+        use iced::keyboard::{Key as K, key::Named};
+        match &pressed.key {
+            K::Named(Named::ArrowUp) => Some(Self::Up),
+            K::Named(Named::ArrowDown) => Some(Self::Down),
+            K::Named(Named::ArrowRight) => Some(Self::In),
+            K::Named(Named::ArrowLeft) => Some(Self::Out),
+            K::Named(Named::Enter | Named::Space) => Some(Self::Act),
+            K::Named(Named::Escape) => Some(Self::Close),
+            _ => None,
+        }
+    }
+}
+
+/// What a key on a ringed box asks (#1015): its menu, rename, delete.
+fn box_key(pressed: &Pressed, key: Key) -> Option<Msg> {
+    use iced::keyboard::{Key as K, key::Named};
+    let m = pressed.modifiers;
+    match &pressed.key {
+        K::Named(Named::ContextMenu) => Some(Msg::Menu(key, true)),
+        K::Named(Named::F10) if m.shift() => Some(Msg::Menu(key, true)),
+        K::Named(Named::F2) => Some(Msg::Rename(key)),
+        K::Named(Named::Delete) => Some(Msg::Delete(key)),
+        _ => None,
+    }
 }
 
 /// The popover on its surface.
@@ -370,11 +551,28 @@ pub fn view<'a>(panel: &Panel) -> Element<'a, crate::Message> {
             if escape && ui(|ui| matches!(ui.grip, Grip::Lifted(_))) {
                 return Some(Msg::Cancel);
             }
+            if ui(|ui| ui.menu.is_some()) {
+                return MenuKey::of(pressed).map(Msg::MenuKey);
+            }
             if tasks::field_key(&At::Popover, pressed) {
                 return Some(Msg::Stale);
             }
+            if escape && tasks::detail().is_some() {
+                return Some(Msg::CloseDetail);
+            }
+            let undo = pressed.modifiers.control()
+                && pressed.key.as_ref() == iced::keyboard::Key::Character("z");
+            if undo {
+                return Some(Msg::Undo(None));
+            }
+            let focus = ui(|ui| ui.focus.clone());
+            if let Some(Target::Box(key)) = &focus
+                && let Some(msg) = box_key(pressed, key.clone())
+            {
+                return Some(msg);
+            }
             let way = tasks::Way::of(pressed)?;
-            match ui(|ui| ui.focus.clone()) {
+            match focus {
                 Some(Target::Box(key)) => Some(Msg::Move(key, way)),
                 _ => None,
             }
@@ -390,15 +588,41 @@ fn build<'a>(words: Words) -> El<'a> {
     let lines = tasks::lines();
     let field = tasks::field().filter(|f| f.at == At::Popover);
     let heights = heights(&lines);
-    let laid = lay_out(&lines, &heights, field_height(), words);
+    let laid = lay_out(&lines, &heights, field_height(), words, done_now());
+    let done = if laid.done_lines > 0 {
+        tasks::done()
+    } else {
+        Vec::new()
+    };
+    let detail = tasks::detail().map(|id| {
+        let rows = detail_rows(&id, words);
+        (id, rows)
+    });
     let motion = super::with(|c| c.motion);
     let now = Instant::now();
     ui(|ui| {
         let rows = arrange(&lines, &heights, &ui.grip);
         slide(ui, &lines, &rows, motion, now);
         say(words, &lines, &laid, field.as_ref(), ui);
-        content(words, &lines, &rows, &laid, field.as_ref(), ui)
+        let shown = Shown {
+            field: field.as_ref(),
+            detail: detail.as_ref(),
+            done: &done,
+        };
+        let all = content(words, &lines, &rows, &laid, &shown, ui);
+        match &ui.menu {
+            Some(menu) => stack![all, menu::view(menu, words, WIDTH as f32)].into(),
+            None => all,
+        }
     })
+}
+
+/// What shows besides the lines: the field (at the top, or renaming a
+/// line), a detail open, the done tasks listed.
+struct Shown<'s> {
+    field: Option<&'s tasks::Field>,
+    detail: Option<&'s (TaskId, Vec<String>)>,
+    done: &'s [hocus_day::model::Task],
 }
 
 /// The list's rows as they show: each line (its index in `lines`) and its
@@ -486,10 +710,14 @@ fn content<'a>(
     lines: &Lines,
     rows: &[(Option<usize>, f32)],
     laid: &Laid,
-    field: Option<&tasks::Field>,
+    shown: &Shown<'_>,
     ui: &Ui,
 ) -> El<'a> {
     let focus = ui.focus.as_ref();
+    let field = shown.field.filter(|f| f.renaming.is_none());
+    let renamed = shown
+        .field
+        .and_then(|f| f.renaming.clone().map(|id| (id, f)));
     // The boxes' buttons reach 5 px past the content's left; the list's
     // scrollbar 4 px past its right.
     let right = RIGHT + 4.0 + kit::SCROLLBAR;
@@ -583,8 +811,19 @@ fn content<'a>(
                 continue;
             };
             let slid = ui.slides.get(&line.key).copied();
+            let extra = Extra {
+                renaming: renamed
+                    .as_ref()
+                    .filter(|(id, _)| line.key == Key::Task(id.clone()))
+                    .map(|(_, f)| (*f).clone()),
+                detail: shown
+                    .detail
+                    .filter(|(id, _)| line.key == Key::Task(id.clone()))
+                    .map(|(_, rows)| rows.clone()),
+                height: *height,
+            };
             list = list.push(moved(
-                line_of(words, line, focus, slid),
+                line_of(words, line, focus, slid, extra),
                 move |now| Vector::new(0.0, slid.map_or(0.0, |s| s.value(now))),
                 move |now| slid.is_some_and(|s| !s.rests(now)),
             ));
@@ -610,6 +849,9 @@ fn content<'a>(
                 .align_y(Vertical::Center),
             more.clone(),
         ));
+    }
+    if let Some((done, _)) = &laid.done {
+        all = all.push(done_of(done.clone(), shown.done, focus));
     }
     container(all)
         .padding(Padding {
@@ -664,7 +906,11 @@ fn line_of<'a>(
     line: &tasks::Line,
     focus: Option<&Target>,
     slid: Option<Spring>,
+    extra: Extra,
 ) -> El<'a> {
+    if line.look == Look::Deleted {
+        return deleted_of(words, line, focus, extra.height);
+    }
     let alpha = line.going.map_or(1.0, |t| 1.0 - t);
     let ticked = line.look.ticked();
     let target = Target::Box(line.key.clone());
@@ -744,10 +990,176 @@ fn line_of<'a>(
         }
     });
     let tick = container(declared).height(LINE).align_y(Vertical::Center);
-    row![tick, gap(TITLE_GAP), shown]
+    let key = line.key.clone();
+    let height = if extra.renaming.is_some() {
+        extra.height
+    } else {
+        height
+    };
+    // Renamed in place: the field's editor where its title was (§3.2).
+    let titled: El<'a> = match extra.renaming {
+        Some(field) => {
+            let typed = Field {
+                with: Box::new(entry),
+                style: field_style(),
+                placeholder: String::new(),
+                look: FieldLook::of(TEXT.get(), FAINT.get()),
+                focused: field.focused,
+                left: 0.0,
+                right: 0.0,
+                on_focus: Msg::InField,
+                on_took: |_| Msg::Took,
+            }
+            .view(extra.height - (LINE - field_style().line));
+            let typed = container(typed).padding(Padding {
+                top: (LINE - field_style().line) / 2.0,
+                ..Padding::ZERO
+            });
+            control(
+                typed,
+                Target::Field.id(),
+                Role::TextField,
+                words.rename_field(),
+            )
+            .node(|n| n.value(field.text.clone()))
+            .typing()
+            .into()
+        }
+        None if acts && look.open() => {
+            let target = Target::Title(key.clone());
+            control(shown, target.id(), Role::Button, line.title.clone())
+                .focus(focus == Some(&target), Msg::Focus(target), BUTTON_RADIUS)
+                .activate(Msg::Detail(key.clone()))
+                .into()
+        }
+        None => shown,
+    };
+    let top = row![tick, gap(TITLE_GAP), titled]
         .height(height)
-        .align_y(Vertical::Top)
-        .into()
+        .align_y(Vertical::Top);
+    let whole: El<'a> = match extra.detail {
+        Some(rows) if !rows.is_empty() => {
+            let n = rows.len();
+            let detail = drawn(title_room(), detail_height(n), move |f, _| {
+                for (i, row) in rows.iter().enumerate() {
+                    let at = Point::new(0.0, TITLE_ROW / 2.0 + i as f32 * TITLE_ROW);
+                    f.fill_text(kit::text(
+                        row.clone(),
+                        at,
+                        DETAIL_TEXT,
+                        DIM.get(),
+                        iced::widget::text::Alignment::Left,
+                    ));
+                }
+            });
+            column![top, row![gap(BUTTON + TITLE_GAP), detail]].into()
+        }
+        _ => top.into(),
+    };
+    if acts && look.open() {
+        mouse_area(whole)
+            .on_right_press(Msg::Menu(key, false))
+            .into()
+    } else {
+        whole
+    }
+}
+
+/// What a line shows besides its task: its editor, its detail; its
+/// height.
+struct Extra {
+    renaming: Option<tasks::Field>,
+    detail: Option<Vec<String>>,
+    height: f32,
+}
+
+/// A deleted line, held (spec §3.4): "Supprimée · Annuler", as tall.
+fn deleted_of<'a>(words: Words, line: &tasks::Line, focus: Option<&Target>, height: f32) -> El<'a> {
+    let target = Target::Undo(line.key.clone());
+    let undo = button(said(words.undo(), LINE_TEXT, MANROPE_BOLD, LINK.get()))
+        .padding([0.0, 4.0])
+        .style(|_, status| {
+            if style::lit(status) {
+                style::hovered(HOVER.get(), 4.0)
+            } else {
+                style::clear()
+            }
+        })
+        .on_press(Msg::Undo(Some(line.key.clone())));
+    let undo = control(undo, target.id(), Role::Button, words.undo())
+        .focus(focus == Some(&target), Msg::Focus(target), 4.0)
+        .activate(Msg::Undo(Some(line.key.clone())));
+    row![
+        gap(BUTTON + TITLE_GAP),
+        said(words.deleted(), LINE_TEXT, MANROPE, DIM.get()),
+        gap(10.0),
+        undo,
+    ]
+    .height(height)
+    .align_y(Vertical::Center)
+    .into()
+}
+
+/// "Fait · N", and its done tasks when open: each ticked and struck
+/// through, its box unticking it (spec §3.6).
+fn done_of<'a>(said_n: String, done: &[hocus_day::model::Task], focus: Option<&Target>) -> El<'a> {
+    let toggle = button(said(said_n.clone(), MORE_TEXT, MANROPE, DIM.get()))
+        .padding([0.0, BUTTON_OUT])
+        .height(MORE)
+        .style(|_, status| {
+            if style::lit(status) {
+                style::hovered(HOVER.get(), BOX_HOVER_RADIUS)
+            } else {
+                style::clear()
+            }
+        })
+        .on_press(Msg::Done);
+    let toggle = control(toggle, Target::Done.id(), Role::Button, said_n)
+        .focus(
+            focus == Some(&Target::Done),
+            Msg::Focus(Target::Done),
+            BOX_HOVER_RADIUS,
+        )
+        .activate(Msg::Done);
+    let mut all = column![container(toggle).height(MORE).align_y(Vertical::Center)];
+    for task in done {
+        let target = Target::DoneBox(task.id.clone());
+        let tick = button(drawn(BUTTON, BUTTON, |f, s| {
+            tick_box(f, Rectangle::new(Point::ORIGIN, s), true, false, 1.0);
+        }))
+        .padding(0)
+        .style(|_, status| {
+            if style::lit(status) {
+                style::hovered(HOVER.get(), BOX_HOVER_RADIUS)
+            } else {
+                style::clear()
+            }
+        })
+        .on_press(Msg::Untick(task.id.clone()));
+        let tick = control(tick, target.id(), Role::CheckBox, task.title.clone())
+            .node(|n| n.checked(true))
+            .focus(focus == Some(&target), Msg::Focus(target), BUTTON_RADIUS)
+            .activate(Msg::Untick(task.id.clone()));
+        let shown = title_rows(&task.title, title_room(), title_room(), Some(1), |t| {
+            kit::measure(t, LINE_TEXT, MANROPE)
+        })
+        .0
+        .into_iter()
+        .next()
+        .unwrap_or_default();
+        let struck = drawn(title_room(), LINE, move |f, _| {
+            title(f, &shown, Point::new(0.0, LINE / 2.0), LINE_TEXT, true, 1.0);
+        });
+        all = all.push(
+            row![
+                container(tick).height(LINE).align_y(Vertical::Center),
+                gap(TITLE_GAP),
+                struck
+            ]
+            .height(LINE),
+        );
+    }
+    all.into()
 }
 
 /// What it shows, for the log, when it changed.
@@ -760,6 +1172,7 @@ fn say(words: Words, lines: &Lines, laid: &Laid, field: Option<&tasks::Field>, u
             let name = words.tick(&l.title, l.look.ticked());
             match l.look {
                 Look::Unsaved { .. } | Look::Unmoved => format!("{name}: {}", words.unsaved()),
+                Look::Deleted => format!("{}: {}", words.deleted(), l.title),
                 _ => name,
             }
         })
@@ -777,8 +1190,15 @@ fn say(words: Words, lines: &Lines, laid: &Laid, field: Option<&tasks::Field>, u
     let list = laid
         .list
         .map_or_else(|| "none".to_owned(), |(r, _)| format!("{},{}", r.x, r.y));
+    let menu = ui.menu.as_ref().map_or_else(
+        || "none".to_owned(),
+        |m| format!("[{}]", menu::said_of(m, words)),
+    );
+    let detail = tasks::detail().map_or_else(|| "none".to_owned(), |id| id.as_str().to_owned());
+    let done = laid.done.as_ref().map_or("none", |(d, _)| d.as_str());
     let said = format!(
-        "count={} rows=[{}] more={} empty={} field={} titles=[{}] field_height={} list_at={list}",
+        "count={} rows=[{}] more={} empty={} field={} titles=[{}] field_height={} list_at={list} \
+         menu={menu} detail={detail} done={done}/{}",
         lines.open(),
         rows.join("; "),
         laid.more.as_ref().map_or("none", |(m, _)| m.as_str()),
@@ -786,6 +1206,7 @@ fn say(words: Words, lines: &Lines, laid: &Laid, field: Option<&tasks::Field>, u
         field.map_or_else(|| "none".to_owned(), |f| format!("«{}»", f.text)),
         titles.join(","),
         laid.field.map_or(0.0, |f| f.height),
+        laid.done_lines,
     );
     if ui.said.as_ref() != Some(&said) {
         tracing::debug!("the tasks' popover shows it: {said}");
@@ -811,6 +1232,10 @@ fn handle(message: Msg) {
         Msg::Pressed => {
             let in_field = ui(|ui| {
                 ui.focus = None;
+                // A press anywhere but on it closes the menu.
+                if ui.menu.take().is_some() {
+                    tracing::debug!("a task's menu closes");
+                }
                 std::mem::take(&mut ui.in_field)
             });
             if !in_field {
@@ -832,6 +1257,39 @@ fn handle(message: Msg) {
             let target = Target::Box(key);
             LATER.push(ui::reveal(Id::new(LIST_ID), Id::from(target.id())));
         }
+        Msg::Menu(key, by_keys) => open_menu(key, by_keys),
+        Msg::MenuKey(menu_key) => self::menu_key(menu_key),
+        Msg::Entry(entry) => self::entry_chosen(entry),
+        Msg::Due(due) => {
+            if let Some(menu) = ui(|ui| ui.menu.take()) {
+                let when = due.when(&crate::notifications::wall());
+                tasks::set_due(&menu.key, when);
+            }
+        }
+        Msg::Act(Target::Entry(entry)) => self::entry_chosen(entry),
+        Msg::Act(Target::Due(due)) => handle(Msg::Due(due)),
+        Msg::Rename(key) => tasks::rename(&key),
+        Msg::Delete(key) => tasks::delete(&key),
+        Msg::Undo(key) => {
+            if tasks::undelete(key.as_ref())
+                && let Some(key) = key
+            {
+                ui(|ui| ui.focus = Some(Target::Box(key)));
+            }
+        }
+        Msg::Act(Target::Undo(key)) => handle(Msg::Undo(Some(key))),
+        Msg::Detail(key) | Msg::Act(Target::Title(key)) => tasks::show_detail(&key),
+        Msg::CloseDetail => {
+            tasks::close_detail();
+        }
+        Msg::Done | Msg::Act(Target::Done) => {
+            let open = ui(|ui| {
+                ui.done_open = !ui.done_open;
+                ui.done_open
+            });
+            tracing::debug!(open, "the tasks' popover's done tasks");
+        }
+        Msg::Untick(id) | Msg::Act(Target::DoneBox(id)) => tasks::untick_done(&id),
     }
     // Its height follows what it shows.
     super::refit(super::Item::Tasks);
@@ -960,10 +1418,162 @@ fn hold(hold: Hold) {
         }
         Hold::Release => {
             let grip = ui(|ui| std::mem::take(&mut ui.grip));
-            if let Grip::Lifted(lift) = grip {
-                land(lift, &lines, &heights, motion);
+            match grip {
+                Grip::Lifted(lift) => land(lift, &lines, &heights, motion),
+                // A click (no 4 px move): its detail; a second soon after,
+                // rename in place (spec §10 2).
+                Grip::Pressed { key, .. } => clicked(key),
+                Grip::Free => {}
             }
         }
+    }
+}
+
+/// A click on line `key`'s title.
+fn clicked(key: Key) {
+    let now = Instant::now();
+    let double = ui(|ui| {
+        let double = ui
+            .clicked
+            .as_ref()
+            .is_some_and(|(k, at)| *k == key && now.saturating_duration_since(*at) < DOUBLE);
+        ui.clicked = (!double).then(|| (key.clone(), now));
+        double
+    });
+    if double {
+        tasks::rename(&key);
+    } else {
+        tasks::show_detail(&key);
+    }
+}
+
+// --- The menu -------------------------------------------------------------------
+
+/// Line `key`'s menu opens under its first row (its first entry ringed
+/// when opened by the keys); nothing to offer, it does not.
+fn open_menu(key: Key, by_keys: bool) {
+    let entries = menu::entries(tasks::caps());
+    if entries.is_empty() || !matches!(key, Key::Task(_)) {
+        return;
+    }
+    let lines = tasks::peek();
+    let heights = heights(&lines);
+    let words = Words::new(crate::clock::time::Lang::of_messages());
+    let laid = lay_out(&lines, &heights, field_height(), words, done_now());
+    let Some(index) = lines.lines.iter().position(|l| l.key == key) else {
+        return;
+    };
+    let top = laid.list.map_or(0.0, |(view, _)| view.y) + heights[..index].iter().sum::<f32>();
+    let at = Point::new(LEFT + BUTTON - BUTTON_OUT, top + LINE - 2.0);
+    tracing::debug!(task = ?key, by_keys, "a task's menu opens");
+    ui(|ui| {
+        ui.menu = Some(Menu {
+            key,
+            at,
+            entries,
+            ring: by_keys.then_some(0),
+            dues: None,
+        });
+    });
+    super::event(super::Event::Hold);
+}
+
+/// An entry of the menu chosen.
+fn entry_chosen(entry: Entry) {
+    let Some(menu) = ui(|ui| ui.menu.clone()) else {
+        return;
+    };
+    tracing::debug!(task = ?menu.key, ?entry, "a task's menu's entry");
+    if entry == Entry::Due {
+        let has = match &menu.key {
+            Key::Task(id) => tasks::task(id).is_some_and(|t| t.due.is_some()),
+            Key::Adding(_) => false,
+        };
+        let dues = menu::dues(&crate::notifications::wall(), has);
+        ui(|ui| {
+            if let Some(m) = &mut ui.menu {
+                let ring = m.ring.is_some().then_some(0);
+                m.dues = Some((dues, ring));
+                if ring.is_some() {
+                    m.ring = None;
+                }
+            }
+        });
+        return;
+    }
+    ui(|ui| ui.menu = None);
+    match entry {
+        Entry::Rename => tasks::rename(&menu.key),
+        Entry::Top => tasks::to_top(&menu.key, &At::Popover),
+        Entry::Delete => tasks::delete(&menu.key),
+        Entry::Due => {}
+    }
+}
+
+/// A key in the open menu: the arrows move its ring (into "Échéance ▸"
+/// and out), `Enter` acts, `Esc` closes it.
+fn menu_key(key: MenuKey) {
+    let Some(menu) = ui(|ui| ui.menu.clone()) else {
+        return;
+    };
+    let step = |ring: Option<usize>, n: usize, down: bool| match ring {
+        None => 0,
+        Some(i) if down => (i + 1) % n.max(1),
+        Some(i) => (i + n.max(1) - 1) % n.max(1),
+    };
+    match (key, &menu.dues) {
+        (MenuKey::Close, Some(_)) | (MenuKey::Out, Some(_)) => {
+            let due_row = menu.entries.iter().position(|e| *e == Entry::Due);
+            ui(|ui| {
+                if let Some(m) = &mut ui.menu {
+                    m.dues = None;
+                    m.ring = due_row;
+                }
+            });
+        }
+        (MenuKey::Close, None) => {
+            tracing::debug!("a task's menu closes");
+            ui(|ui| ui.menu = None);
+        }
+        (MenuKey::Up | MenuKey::Down, Some((dues, ring))) => {
+            let next = step(*ring, dues.len(), key == MenuKey::Down);
+            ui(|ui| {
+                if let Some(m) = &mut ui.menu
+                    && let Some((_, ring)) = &mut m.dues
+                {
+                    *ring = Some(next);
+                }
+            });
+        }
+        (MenuKey::Up | MenuKey::Down, None) => {
+            let next = step(menu.ring, menu.entries.len(), key == MenuKey::Down);
+            ui(|ui| {
+                if let Some(m) = &mut ui.menu {
+                    m.ring = Some(next);
+                }
+            });
+        }
+        (MenuKey::Act, Some((dues, ring))) => {
+            if let Some(due) = ring.and_then(|i| dues.get(i)) {
+                handle(Msg::Due(*due));
+            }
+        }
+        (MenuKey::Act | MenuKey::In, None) => {
+            let chosen = menu.ring.and_then(|i| menu.entries.get(i)).copied();
+            match chosen {
+                Some(Entry::Due) => {
+                    ui(|ui| {
+                        if let Some(m) = &mut ui.menu {
+                            m.ring = Some(0);
+                        }
+                    });
+                    entry_chosen(Entry::Due);
+                }
+                Some(entry) if key == MenuKey::Act => entry_chosen(entry),
+                _ => {}
+            }
+        }
+        (MenuKey::In, Some(_)) | (MenuKey::Out, None) => {}
     }
 }
 
@@ -1046,7 +1656,7 @@ mod tests {
         let words = Words::new(crate::clock::time::Lang::French);
         let lay_out = |lines: &Lines, field: bool, words| {
             let heights = vec![LINE; lines.lines.len()];
-            lay_out(lines, &heights, field.then_some(FIELD), words)
+            lay_out(lines, &heights, field.then_some(FIELD), words, (0, false))
         };
         let three = lay_out(&lines(3), false, words);
         let (view, content) = three.list.expect("a list");
@@ -1070,7 +1680,7 @@ mod tests {
         // A title on 3 rows: 30 + 2 × 18 px.
         assert_eq!(line_height(3), 66.0);
         let heights = [30.0, 66.0, 30.0, 48.0, 30.0, 30.0, 66.0];
-        let laid = lay_out(&lines(7), &heights, Some(70.0), words);
+        let laid = lay_out(&lines(7), &heights, Some(70.0), words, (0, false));
         let (view, content) = laid.list.expect("a list");
         assert_eq!((view.height, content), (234.0, 300.0));
         assert_eq!(laid.field.map(|f| f.height), Some(70.0));
