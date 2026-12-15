@@ -35,7 +35,7 @@ use std::{
 use hocus_day::{
     Change, ChangeId, Day, Kind, Snapshot,
     due::Said,
-    model::{Task, TaskId, move_task},
+    model::{Caps, Edit, Task, TaskId, move_task},
 };
 use hocus_link::{POPOVER_NAMESPACE, TASKS_NAMESPACE};
 
@@ -59,6 +59,9 @@ pub const UNSAVED: Duration = Duration::from_secs(3);
 /// Moves by the keys closer than this are one move, written once the keys
 /// rest (#1003, spec §2.4: five `Alt+↓` are one card move).
 pub const PAUSE: Duration = Duration::from_millis(600);
+/// A task deleted shows "Supprimée · Annuler" this long, then goes and is
+/// sent (spec §3.4: Planka 1's `DELETE` is final, hence the hold).
+pub const HOLD: Duration = Duration::from_secs(5);
 /// The longest title the field takes, in characters.
 const LONGEST: usize = 200;
 /// The field's rows in view at most as its text wraps; past them it
@@ -89,6 +92,9 @@ pub enum Look {
     /// Its move refused (#1003): back in its place, its title kept,
     /// "Pas enregistré" over it.
     Unmoved,
+    /// Deleted here (#1015, spec §3.4): "Supprimée · Annuler" in its
+    /// place for [`HOLD`], only then sent.
+    Deleted,
 }
 
 impl Look {
@@ -99,7 +105,7 @@ impl Look {
 
     /// Whether it counts as open.
     pub fn open(self) -> bool {
-        !self.ticked()
+        !self.ticked() && self != Self::Deleted
     }
 }
 
@@ -162,6 +168,13 @@ enum Mark {
         task: Task,
         index: usize,
         generation: u64,
+    },
+    /// Deleted here at `at`, its line then at `index`: "Supprimée ·
+    /// Annuler" for [`HOLD`], then sent and gone.
+    Deleted {
+        task: Task,
+        index: usize,
+        at: Instant,
     },
     /// The source refused its change at `at`: "Pas enregistré" for 3 s;
     /// a move (`moved`) over its title, else in its place.
@@ -264,6 +277,8 @@ pub struct Field {
     pub text: String,
     /// It holds the keyboard (else it waits, its text kept, for a click).
     pub focused: bool,
+    /// It renames this task in its line (#1015, spec §3.2), not adds one.
+    pub renaming: Option<TaskId>,
 }
 
 /// The field open: the shell's text field (#771), one line of text
@@ -273,6 +288,7 @@ struct Open {
     at: At,
     focused: bool,
     entry: Entry,
+    renaming: Option<TaskId>,
 }
 
 impl Open {
@@ -281,6 +297,7 @@ impl Open {
             at: self.at.clone(),
             text: self.entry.text().to_owned(),
             focused: self.focused,
+            renaming: self.renaming.clone(),
         }
     }
 }
@@ -306,6 +323,9 @@ struct Ui {
     /// While a line is dragged: the lines as it was taken, what the views
     /// show until the drop (a sync waits for it, spec §2.2).
     held: Option<Lines>,
+    /// The task whose detail is open in the popover (spec §3.5): one at a
+    /// time.
+    detail: Option<TaskId>,
 }
 
 static UI: Mutex<Option<Ui>> = Mutex::new(None);
@@ -514,6 +534,7 @@ fn lines_of(ui: &Ui, day: &Day, now: Instant) -> Lines {
                 ..line(Look::Ticked)
             }),
             Some(Mark::Unsaved { moved: true, .. }) => lines.push(line(Look::Unmoved)),
+            Some(Mark::Deleted { .. }) => lines.push(line(Look::Deleted)),
             Some(Mark::Unsaved { ticked, .. }) => {
                 lines.push(line(Look::Unsaved { ticked: *ticked }));
             }
@@ -532,6 +553,7 @@ fn lines_of(ui: &Ui, day: &Day, now: Instant) -> Lines {
                     (task, *index, Look::Ticked, Some(close(*since)))
                 }
                 Mark::Back { task, index, .. } => (task, *index, Look::Open, None),
+                Mark::Deleted { task, index, .. } => (task, *index, Look::Deleted, None),
                 Mark::Unsaved {
                     task,
                     index,
@@ -567,7 +589,27 @@ fn column_of(ui: &Ui, tasks: &Snapshot) -> Vec<Task> {
     for moved in &ui.moves {
         move_task(&mut column, &moved.task, moved.after.as_ref());
     }
+    // A title or a date the user set shows at once (#1015), as a move.
+    for task in &mut column {
+        edited(task, tasks);
+    }
     column
+}
+
+/// `task` with the user's edits the source does not have yet over it.
+fn edited(task: &mut Task, tasks: &Snapshot) {
+    for pending in tasks.pending.iter().filter(|p| p.refused.is_none()) {
+        if let Change::Edit { task: id, edit } = &pending.change
+            && *id == task.id
+        {
+            if let Some(title) = &edit.title {
+                title.clone_into(&mut task.title);
+            }
+            if let Some(due) = edit.due {
+                task.due = due;
+            }
+        }
+    }
 }
 
 /// What the day and the time say of the marks: refusals, the 1.5 s over,
@@ -582,7 +624,8 @@ fn settle(ui: &mut Ui, day: &Day, now: Instant, motion: bool) {
     let listed = |id: &TaskId| tasks.tasks.iter().find(|t| t.id == *id);
     let pending = |id: &TaskId, tick: bool| {
         tasks.pending.iter().any(|p| match &p.change {
-            Change::Tick { task } => tick && task == id,
+            // A deletion sent hides it as a tick does.
+            Change::Tick { task } | Change::Delete { task } => tick && task == id,
             Change::Untick { task } => !tick && task == id,
             _ => false,
         })
@@ -782,6 +825,7 @@ fn say(ui: &mut Ui, lines: &Lines) {
                 Look::Unsaved { ticked: true } => "[x!]",
                 Look::Unmoved => "[ !]",
                 Look::Adding => "[+]",
+                Look::Deleted => "[-]",
             };
             let title = match l.look {
                 Look::Unsaved { .. } => words.unsaved(),
@@ -1155,12 +1199,13 @@ pub fn open_field(at: At) {
     let before = ui(|ui| {
         let before = ui.field.as_ref().map(Open::said);
         match &mut ui.field {
-            Some(field) if field.at == at => field.focused = true,
+            Some(field) if field.at == at && field.renaming.is_none() => field.focused = true,
             _ => {
                 ui.field = Some(Open {
                     at: at.clone(),
                     focused: true,
                     entry: Entry::new(field::Kind::Line, LONGEST),
+                    renaming: None,
                 });
                 ui.paste = None;
             }
@@ -1236,6 +1281,12 @@ pub fn pressed_elsewhere() {
     let Some(field) = field() else {
         return;
     };
+    // Leaving a rename writes it (spec §3.2).
+    if let Some(id) = &field.renaming {
+        renamed(id, &field.text);
+        close_field("a press elsewhere");
+        return;
+    }
     if field.text.trim().is_empty() {
         close_field("a press elsewhere");
         return;
@@ -1289,8 +1340,12 @@ pub fn field_key(at: &At, pressed: &Pressed) -> bool {
         K::Named(Named::Escape) => close_field("Escape"),
         K::Named(Named::Enter) => {
             let text = field.text.trim();
-            if !text.is_empty() {
-                crate::day::change(added(text, &crate::notifications::wall()));
+            match &field.renaming {
+                Some(id) => renamed(id, text),
+                None if !text.is_empty() => {
+                    crate::day::change(added(text, &crate::notifications::wall()));
+                }
+                None => {}
             }
             close_field("Enter");
         }
@@ -1402,6 +1457,259 @@ pub fn act(act: Act) {
     }
 }
 
+// --- The user's list (#1015) -----------------------------------------------------------
+
+/// What the tasks' source can do (spec §3.1: what it cannot is not
+/// offered).
+pub fn caps() -> Caps {
+    tasks_of(&crate::day::snapshot()).map_or(Caps::NONE, |s| s.caps)
+}
+
+/// Task `id` as the views show it: the source's, the user's edits over
+/// it.
+pub fn task(id: &TaskId) -> Option<Task> {
+    let day = crate::day::snapshot();
+    let tasks = tasks_of(&day)?;
+    ui(|ui| column_of(ui, tasks).into_iter().find(|t| t.id == *id))
+}
+
+/// The open line `key`'s title, as shown.
+fn shown_title(key: &Key) -> Option<String> {
+    let day = crate::day::snapshot();
+    let now = Instant::now();
+    ui(|ui| {
+        lines_of(ui, &day, now)
+            .lines
+            .into_iter()
+            .find(|l| l.key == *key && l.look.open() && l.going.is_none())
+            .map(|l| l.title)
+    })
+}
+
+/// "Renommer", `F2` or a double click on line `key` in the popover: its
+/// title becomes the field's editor in its place, whole and selected
+/// (spec §3.2).
+pub fn rename(key: &Key) {
+    let Key::Task(id) = key else {
+        return;
+    };
+    if !caps().rename {
+        return;
+    }
+    let Some(title) = shown_title(key) else {
+        return;
+    };
+    if field().is_some() {
+        close_field("a rename");
+    }
+    ui(|ui| {
+        let mut entry = Entry::new(field::Kind::Line, LONGEST);
+        entry.set(&title);
+        entry.select_all();
+        ui.field = Some(Open {
+            at: At::Popover,
+            focused: true,
+            entry,
+            renaming: Some(id.clone()),
+        });
+        ui.paste = None;
+        ui.detail = None;
+    });
+    tracing::debug!(task = id.0, "a task is renamed in its line");
+    popover::event(popover::Event::Hold);
+    wake();
+}
+
+/// The rename's `text` written as task `id`'s title, said, unless empty
+/// or the same.
+fn renamed(id: &TaskId, text: &str) {
+    let text = text.trim();
+    let same = task(id).is_some_and(|t| t.title == text);
+    if text.is_empty() || same {
+        tracing::debug!(task = id.0, "a rename left as it was");
+        return;
+    }
+    let said = Words::new(Lang::of_messages()).renamed(text);
+    tracing::info!(task = id.0, said, "a task renamed");
+    crate::a11y::say(said);
+    crate::day::change(Change::Edit {
+        task: id.clone(),
+        edit: Edit {
+            title: Some(text.to_owned()),
+            ..Edit::default()
+        },
+    });
+}
+
+/// "Échéance ▸" on line `key`: its due date set, or taken away (`None`).
+pub fn set_due(key: &Key, due: Option<jiff::Timestamp>) {
+    let Key::Task(id) = key else {
+        return;
+    };
+    tracing::debug!(task = id.0, ?due, "a task's due date set");
+    crate::day::change(Change::Edit {
+        task: id.clone(),
+        edit: Edit {
+            due: Some(due),
+            ..Edit::default()
+        },
+    });
+    wake();
+}
+
+/// "Monter en haut" on line `key`: to the top, written at once.
+pub fn to_top(key: &Key, at: &At) {
+    if !drop(key, None, at) {
+        crate::a11y::say(Words::new(Lang::of_messages()).already_first().to_owned());
+    }
+}
+
+/// "Supprimer" or `Suppr` on line `key`: "Supprimée · Annuler" in its
+/// place for [`HOLD`], only then sent (spec §3.4).
+pub fn delete(key: &Key) {
+    let Key::Task(id) = key else {
+        return;
+    };
+    if !caps().delete {
+        return;
+    }
+    let now = Instant::now();
+    let day = crate::day::snapshot();
+    let held = ui(|ui| {
+        let lines = lines_of(ui, &day, now);
+        let index = lines.lines.iter().position(|l| l.key == *key)?;
+        let task =
+            tasks_of(&day).and_then(|s| column_of(ui, s).into_iter().find(|t| t.id == *id))?;
+        ui.marks.insert(
+            id.clone(),
+            Mark::Deleted {
+                task,
+                index,
+                at: now,
+            },
+        );
+        if ui.detail.as_ref() == Some(id) {
+            ui.detail = None;
+        }
+        Some(())
+    });
+    if held.is_some() {
+        tracing::info!(task = id.0, "a task deleted, held 5 s");
+        crate::a11y::say(Words::new(Lang::of_messages()).deleted().to_owned());
+        wake();
+    }
+}
+
+/// "Annuler" on a deleted line (`key`), or `Ctrl+Z` in the popover (the
+/// last deleted, `None`): it comes back, nothing sent.
+pub fn undelete(key: Option<&Key>) -> bool {
+    let back = ui(|ui| {
+        let id = match key {
+            Some(Key::Task(id)) => id.clone(),
+            Some(Key::Adding(_)) => return None,
+            None => {
+                ui.marks
+                    .iter()
+                    .filter_map(|(id, m)| match m {
+                        Mark::Deleted { at, .. } => Some((*at, id.clone())),
+                        _ => None,
+                    })
+                    .max()?
+                    .1
+            }
+        };
+        matches!(ui.marks.get(&id), Some(Mark::Deleted { .. })).then(|| {
+            ui.marks.remove(&id);
+            id
+        })
+    });
+    let Some(id) = back else {
+        return false;
+    };
+    tracing::info!(task = id.0, "a task deleted comes back");
+    wake();
+    true
+}
+
+/// The deletions held [`HOLD`] sent, their lines gone: whether any was.
+fn send_deletes(now: Instant) -> bool {
+    let generation = GENERATION.load(Ordering::Relaxed);
+    let sent: Vec<TaskId> = ui(|ui| {
+        let due: Vec<TaskId> = ui
+            .marks
+            .iter()
+            .filter(|(_, m)| matches!(m, Mark::Deleted { at, .. } if *at + HOLD <= now))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in &due {
+            ui.marks.insert(id.clone(), Mark::Gone { generation });
+        }
+        due
+    });
+    for id in &sent {
+        tracing::info!(task = id.0, "a task deleted is sent");
+        crate::day::change(Change::Delete { task: id.clone() });
+    }
+    !sent.is_empty()
+}
+
+/// The done column's last tasks (spec §3.6), those unticked here left out.
+pub fn done() -> Vec<Task> {
+    let day = crate::day::snapshot();
+    let Some(tasks) = tasks_of(&day) else {
+        return Vec::new();
+    };
+    tasks
+        .done
+        .iter()
+        .filter(|t| {
+            !tasks.pending.iter().any(|p| {
+                p.refused.is_none() && matches!(&p.change, Change::Untick { task } if *task == t.id)
+            })
+        })
+        .cloned()
+        .collect()
+}
+
+/// A box of "Fait · N" clicked: the task goes back to the open column.
+pub fn untick_done(id: &TaskId) {
+    tracing::debug!(task = id.0, "a done task unticked");
+    crate::day::change(Change::Untick { task: id.clone() });
+    wake();
+}
+
+/// The task whose detail is open in the popover.
+pub fn detail() -> Option<TaskId> {
+    ui(|ui| ui.detail.clone())
+}
+
+/// A click on line `key`'s title: its detail opens, another's closing;
+/// a second click on it closes it (spec §3.5).
+pub fn show_detail(key: &Key) {
+    let Key::Task(id) = key else {
+        return;
+    };
+    let open = ui(|ui| {
+        ui.detail = if ui.detail.as_ref() == Some(id) {
+            None
+        } else {
+            Some(id.clone())
+        };
+        ui.detail.is_some()
+    });
+    tracing::debug!(task = id.0, open, "a task's detail");
+    wake();
+}
+
+/// `Esc` on an open detail: it closes. Whether one was open.
+pub fn close_detail() -> bool {
+    let was = ui(|ui| ui.detail.take().is_some());
+    if was {
+        wake();
+    }
+    was
+}
+
 // --- Time ------------------------------------------------------------------------------
 
 /// When something is due: a ticked line's 1.5 s, a close, a "not saved"'s
@@ -1412,6 +1720,7 @@ pub fn deadline() -> Option<Instant> {
             Mark::Ticked { at, .. } => Some(*at + STAYS),
             Mark::Closing { since, .. } => Some(*since + CLOSE),
             Mark::Unsaved { at, .. } => Some(*at + UNSAVED),
+            Mark::Deleted { at, .. } => Some(*at + HOLD),
             Mark::Gone { .. } | Mark::Back { .. } => None,
         });
         let adds = ui.adds_unsaved.values().map(|at| *at + UNSAVED);
@@ -1427,15 +1736,17 @@ pub fn deadline() -> Option<Instant> {
 pub fn tick(now: Instant) -> Vec<Effect> {
     send_moves(now, None);
     let mut effects = Vec::new();
-    let due = ui(|ui| {
-        let marks = ui.marks.values().any(|m| match m {
-            Mark::Ticked { at, .. } => *at + STAYS <= now,
-            Mark::Closing { since, .. } => *since + CLOSE <= now,
-            Mark::Unsaved { at, .. } => *at + UNSAVED <= now,
-            Mark::Gone { .. } | Mark::Back { .. } => false,
+    let deleted = send_deletes(now);
+    let due = deleted
+        || ui(|ui| {
+            let marks = ui.marks.values().any(|m| match m {
+                Mark::Ticked { at, .. } => *at + STAYS <= now,
+                Mark::Closing { since, .. } => *since + CLOSE <= now,
+                Mark::Unsaved { at, .. } => *at + UNSAVED <= now,
+                Mark::Deleted { .. } | Mark::Gone { .. } | Mark::Back { .. } => false,
+            });
+            marks || ui.adds_unsaved.values().any(|at| *at + UNSAVED <= now)
         });
-        marks || ui.adds_unsaved.values().any(|at| *at + UNSAVED <= now)
-    });
     if due {
         // Settled now, so that the deadline moves on.
         let day = crate::day::snapshot();
@@ -1557,6 +1868,37 @@ impl Words {
                 title,
             },
         )
+    }
+
+    /// A rename, said: "Renommée : « … »".
+    pub fn renamed(self, title: &str) -> String {
+        txt::renamed(self.lang, title)
+    }
+
+    /// A line deleted, held: "Supprimée".
+    pub fn deleted(self) -> &'static str {
+        txt::DELETED.get(self.lang)
+    }
+
+    pub fn undo(self) -> &'static str {
+        txt::UNDO.get(self.lang)
+    }
+
+    /// "Fait · N" (spec §3.6).
+    pub fn done(self, n: usize) -> String {
+        txt::done(self.lang, n)
+    }
+
+    pub fn detail_due(self, when: &str) -> String {
+        txt::detail_due(self.lang, when)
+    }
+
+    pub fn detail_project(self, name: &str) -> String {
+        txt::detail_project(self.lang, name)
+    }
+
+    pub fn rename_field(self) -> &'static str {
+        txt::RENAME_FIELD.get(self.lang)
     }
 
     pub fn already_first(self) -> &'static str {

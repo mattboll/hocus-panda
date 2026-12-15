@@ -68,6 +68,7 @@ use crate::{
         spring::{LAND, LIFT, PX, SCALE, SETTLE, Spring},
     },
 };
+use hocus_day::due::Said;
 
 /// The surfaces' widths: the bar inside its rim.
 const FULL_WIDTH: u32 = 194;
@@ -163,6 +164,9 @@ struct Row {
     title: String,
     shown: Vec<String>,
     cut: bool,
+    /// Its due date at its first row's right, only when late, today or
+    /// tomorrow (spec §3.3: the group's lines keep their room for titles).
+    due: Option<Said>,
     top: f32,
     /// Its height now (less while it closes), and at rest.
     height: f32,
@@ -217,10 +221,11 @@ fn title_room() -> f32 {
 pub fn title_rows(
     title: &str,
     room: f32,
+    first: f32,
     most: Option<usize>,
     width: impl Fn(&str) -> f32,
 ) -> (Vec<String>, bool) {
-    let ranges = field::view::wrap(title, room, &width);
+    let ranges = wrap_beside(title, room, first, &width);
     let shown = |r: &std::ops::Range<usize>| title[r.clone()].to_owned();
     let most = match most {
         Some(most) if ranges.len() > most.max(1) => most.max(1),
@@ -238,6 +243,54 @@ pub fn title_rows(
     };
     rows.push(ended);
     (rows, true)
+}
+
+/// `title` wrapped onto rows `room` across, its first `first` across (a
+/// due date beside it, #1015).
+fn wrap_beside(
+    title: &str,
+    room: f32,
+    first: f32,
+    width: &impl Fn(&str) -> f32,
+) -> Vec<std::ops::Range<usize>> {
+    let all = field::view::wrap(title, room, width);
+    if first >= room || all.is_empty() {
+        return all;
+    }
+    let head = field::view::wrap(title, first, width);
+    let Some(one) = head.first().cloned() else {
+        return all;
+    };
+    let rest = &title[one.end..];
+    let skip = rest.len() - rest.trim_start().len();
+    let from = one.end + skip;
+    let mut rows = vec![one];
+    if from < title.len() {
+        rows.extend(
+            field::view::wrap(&title[from..], room, width)
+                .into_iter()
+                .map(|r| r.start + from..r.end + from),
+        );
+    }
+    rows
+}
+
+/// A due date's words in the group: Martian Mono 11 px, 8 px from the
+/// title.
+const DUE_TEXT: f32 = 11.0;
+const DUE_GAP: f32 = 8.0;
+
+/// What of `line`'s due date the group shows: late, today, tomorrow.
+fn bar_due(line: &super::Line) -> Option<Said> {
+    line.due.filter(|d| d.in_bar() && !line.look.ticked())
+}
+
+fn due_words(said: Said) -> String {
+    super::Words::new(crate::clock::time::Lang::of_messages()).due(said)
+}
+
+fn due_width(said: Said) -> f32 {
+    kit::measure(&due_words(said), DUE_TEXT, MONO)
 }
 
 /// A line's height for its title's `rows`: 22 px, 18 more a row past the
@@ -299,10 +352,15 @@ fn lay_out(
     let mut staying = 0;
     for line in &lines.lines {
         let goes = line.going.is_some();
-        if !goes && staying == most {
+        // A deletion held shows in the popover only, where it is undone.
+        if line.look == Look::Deleted || (!goes && staying == most) {
             continue;
         }
-        let (shown, cut) = title_rows(&line.title, room, Some(TITLE_ROWS), |t| width(t, TITLE));
+        let due = bar_due(line);
+        let first = room - due.map_or(0.0, |d| due_width(d) + DUE_GAP);
+        let (shown, cut) = title_rows(&line.title, room, first, Some(TITLE_ROWS), |t| {
+            width(t, TITLE)
+        });
         let full = line_height(shown.len());
         let (height, alpha) = match line.going {
             Some(t) => {
@@ -323,6 +381,7 @@ fn lay_out(
             title: line.title.clone(),
             shown,
             cut,
+            due,
             top: y,
             height,
             full,
@@ -659,10 +718,11 @@ fn most_for(bar: &str, lines: &Lines) -> usize {
     let heights: Vec<f32> = lines
         .lines
         .iter()
-        .filter(|l| l.going.is_none())
+        .filter(|l| l.going.is_none() && l.look != Look::Deleted)
         .take(GROUP_LINES + 1)
         .map(|l| {
-            let (rows, _) = title_rows(&l.title, title_room(), Some(TITLE_ROWS), |t| {
+            let first = title_room() - bar_due(l).map_or(0.0, |d| due_width(d) + DUE_GAP);
+            let (rows, _) = title_rows(&l.title, title_room(), first, Some(TITLE_ROWS), |t| {
                 kit::measure(t, TITLE, MANROPE)
             });
             line_height(rows.len())
@@ -1541,7 +1601,12 @@ impl Group {
         let titles: Vec<String> = laid
             .rows
             .iter()
-            .map(|r| format!("{}{}", r.shown.len(), if r.cut { "…" } else { "" }))
+            .map(|r| {
+                let due = r
+                    .due
+                    .map_or(String::new(), |d| format!(" ({})", due_words(d)));
+                format!("{}{}{due}", r.shown.len(), if r.cut { "…" } else { "" })
+            })
             .collect();
         let field = laid.field.map_or(0, |f| {
             1 + ((f.height - FIELD) / field_style().line).round().max(0.0) as usize
@@ -1757,6 +1822,25 @@ impl Group {
                 for (i, said) in row.shown.iter().enumerate() {
                     let at = middle + Vector::new(0.0, i as f32 * TITLE_ROW);
                     title(f, said, at, TITLE, look.ticked(), a);
+                }
+                if let Some(due) = row.due {
+                    let ink = if due.late() {
+                        DUE_LATE_INK.get()
+                    } else if due == Said::Today {
+                        TEXT.get()
+                    } else {
+                        DIM.get()
+                    };
+                    f.fill_text(kit::text_in(
+                        MONO,
+                        kit::text(
+                            due_words(due),
+                            Point::new(o.x + WIDTH, middle.y),
+                            DUE_TEXT,
+                            faded(ink, a),
+                            iced::widget::text::Alignment::Right,
+                        ),
+                    ));
                 }
             }
         }
@@ -2238,6 +2322,17 @@ mod tests {
     }
 
     #[test]
+    fn only_the_first_row_makes_room_for_a_due_date() {
+        // 10 px a character: 20 across, the first row 12 beside its date.
+        let width = |t: &str| t.chars().count() as f32 * 10.0;
+        let title = "aaaa bbbb cccc dddd eeee ffff";
+        let (rows, _) = title_rows(title, 200.0, 120.0, None, width);
+        assert_eq!(rows, ["aaaa bbbb", "cccc dddd eeee ffff"]);
+        let (same, _) = title_rows(title, 200.0, 200.0, None, width);
+        assert_eq!(same.len(), 2);
+    }
+
+    #[test]
     fn a_long_title_wraps_onto_3_rows_its_line_growing_then_ends_with_an_ellipsis() {
         // 6.5 px a character at 13 px: 23 in the title's 150 px.
         let mut lines: Vec<Line> = (0..3).map(|i| line(&i.to_string(), Look::Open)).collect();
@@ -2258,7 +2353,7 @@ mod tests {
         assert_eq!(l.rows[2].top, 18.0 + 22.0 + 40.0);
         assert_eq!(l.height, 18.0 + 22.0 + 40.0 + 58.0);
         // In the popover, whole.
-        let (all, cut) = title_rows(&l.rows[2].title, 150.0, None, |t| {
+        let (all, cut) = title_rows(&l.rows[2].title, 150.0, 150.0, None, |t| {
             t.chars().count() as f32 * 6.5
         });
         assert!(all.len() > 3 && !cut, "{all:?}");

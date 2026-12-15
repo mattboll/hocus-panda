@@ -4121,15 +4121,51 @@ spec (issue #428).
   under it says how many are past the six. Opened by hovering, it takes the keyboard when
   its field opens. `Tab` goes through the `+` and each box, `Space` or
   `Enter` acts, `Esc` closes the field, then the popover.
-- **Due dates** (#1015, spec §3.3, as built so far): in the popover, a
-  task's due date at its first row's right, terse (Martian Mono 11 px):
-  "aujourd'hui" (`text`), "demain", "ven.", "12 janv." (`text.dim`),
-  late in amber `#F5C46E` ("hier", "3 j de retard"); the title wraps
-  before it (every row keeps its room, not only the first). A day typed
-  at the end of the field's title ("… demain", "… vendredi 14h") is the
-  new task's due date, the words left out of its title. Not built yet:
-  the date in the group (late, today, tomorrow), the words tinted while
-  typed, `Ctrl+Z` keeping them as words.
+- **Due dates** (#1015, spec §3.3, as built so far): a task's due date
+  at its first row's right, terse (Martian Mono 11 px): "aujourd'hui"
+  (`text`), "demain", "ven.", "12 janv." (`text.dim`), late in amber
+  `#F5C46E` ("hier", "3 j de retard"); only the first row makes room for
+  it, the title wrapping under it across the line. In the popover every
+  date shows; in the bar's group only late ones, today's and tomorrow's.
+  A day typed at the end of the field's title ("… demain", "… vendredi
+  14h") is the new task's due date, the words left out of its title. Not
+  built yet: the words tinted while typed, `Ctrl+Z` keeping them as
+  words.
+- **A task's menu** (#1015, spec §3.1, in the popover): a right click on
+  a line, or `Menu` / `Shift+F10` on its box, opens it under the line's
+  first row, over the list (208 px, 5 px in, 30 px rows, 13 px words,
+  their keys in Martian Mono, a rule before "Supprimer" in the windows'
+  close orange; the popover grows if it reaches past its foot):
+  "Renommer" (`F2`), "Échéance ›", "Monter en haut", "Supprimer"
+  (`Suppr`), each only when the source can (`Snapshot::caps`); none, no
+  menu. "Échéance ›" opens beside it: "Aujourd'hui", "Demain", the next
+  working day when it is not tomorrow ("Lundi" on a Friday or a
+  Saturday), "Retirer" when the task has one; each the end of that day.
+  The arrows go through it (`→` into "Échéance", `←` out), `Enter` acts,
+  `Esc` or a click elsewhere closes it. Not built yet: its 120 ms
+  opening, "Choisir…" (Day.5's grid), "Projet ›", "Ouvrir dans Planka",
+  the menu from the bar's group.
+- **Rename in place** (spec §3.2): `F2` on a box, "Renommer", or a double
+  click on a title: the title becomes the field's editor where it was,
+  same font and wrap, the whole title selected; `Enter` or a click
+  elsewhere writes it (`Change::Edit`), said "Renommée : « … »"; `Esc`
+  leaves it as it was. The new title shows at once.
+- **Delete** (spec §3.4): `Suppr` on a box, or "Supprimer": the line
+  says "Supprimée · Annuler" as tall for 5 s, then goes and only then is
+  sent (`Change::Delete`); "Annuler", or `Ctrl+Z` in the popover (the
+  last one), puts it back, nothing sent. The bar's group leaves such a
+  line out meanwhile.
+- **The detail** (spec §3.5): a click on a title (no 4 px move), or
+  `Enter` on it (a title is a button after its box for `Tab`), opens
+  under it, in 12 px `text.dim` rows: the description's first three rows,
+  "Échéance : …", "Projet : …" (its first label). A second click, `Esc`
+  or another title closes it; one at a time. Not built yet: links
+  clickable, "Plus", the latest note, "Ouvrir dans Planka", the settle.
+- **"Fait · N"** (spec §3.6): at the popover's foot, 12.5 px
+  `text.dim`, when the done column has tasks: a click (or `Enter`) lists
+  them under it (the column's last 5), ticked and struck through; a box
+  unticks its task (`Change::Untick`), which leaves the list and comes
+  back among the open ones when the source moved it.
 - **The keyboard in the bar**: the `+`, each box and "+ N autres" are the
   bar's items: `Tab` and `Shift+Tab` (or the arrows) go through them with
   the bar's others, from the `+` down; `Space` or `Enter` on a box ticks

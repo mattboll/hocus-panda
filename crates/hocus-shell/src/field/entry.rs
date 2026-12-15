@@ -161,6 +161,11 @@ impl Entry {
         self.clicks = None;
     }
 
+    /// Its whole text selected, as `Ctrl+A` does.
+    pub fn select_all(&mut self) {
+        let _ = self.key(&Key::Character("a".into()), Modifiers::CTRL, None);
+    }
+
     /// What `key` does to it, once the surface took its own keys.
     pub fn key(&mut self, key: &Key, modifiers: Modifiers, text: Option<&str>) -> Took {
         match keys::act(key, modifiers, text) {
