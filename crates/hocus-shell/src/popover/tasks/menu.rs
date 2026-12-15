@@ -3,9 +3,14 @@
 //! line's first row, over the list. "Renommer" (`F2`), "Échéance ▸",
 //! "Projet ▸", "Monter en haut", —, "Supprimer" (`Suppr`), each listed
 //! only when the source can do it; "Échéance ▸" opens its own beside it:
-//! today, tomorrow, the next working day when it is not tomorrow, and
-//! "Retirer" when the task has one; "Projet ▸" the open projects, then
-//! the others, each with its monogram, —, "Aucun" (spec §3.8).
+//! today, tomorrow, the next working day when it is not tomorrow,
+//! "Choisir…", and —, "Retirer" when the task has one; "Projet ▸" the
+//! open projects, then the others, each with its monogram, —, "Aucun"
+//! (spec §3.8).
+//!
+//! "Choisir…" opens the calendar's month ([`month`]) in the menu's place
+//! as a picker (board T2): today ringed and holding the keyboard, a day
+//! picked is the due date, `Esc` or a press elsewhere closes it.
 //!
 //! The look is the window's menu's (its 30 px rows, 13 px words, keys in
 //! Martian Mono), on a panel of its own since it lies over the popover.
@@ -18,16 +23,22 @@ use iced::{
     alignment::Vertical,
     widget::{button, column, container, pin, row, space},
 };
-use jiff::{Zoned, civil::Weekday};
+use jiff::{
+    Zoned,
+    civil::{Date, Weekday},
+};
 use std::time::{Duration, Instant};
 
 use super::{El, MONO, Msg, Target};
 use crate::{
-    levels::draw::{FAINT, MANROPE, TEXT},
+    levels::draw::{FAINT, MANROPE, MANROPE_BOLD, TEXT},
+    popover::{calendar::words::Words as DayWords, kit::MANROPE_SEMIBOLD},
     tasks::{Key, Words},
     theme::Ink,
     ui::{
-        control, moved,
+        self, control,
+        month::{self, Days},
+        moved,
         style::{self, said},
     },
     windows::draw::CLOSE_INK,
@@ -49,6 +60,32 @@ const EDGE: Ink = Ink::Dark(Color::from_rgba8(255, 255, 255, 0.10));
 const LIT: Ink = Ink::Dark(Color::from_rgba8(255, 255, 255, 0.08));
 /// A project's monogram before its name.
 const MONO_GAP: f32 = 8.0;
+/// "Choisir…"'s picker (board T2): 232 px, 10 px in, radius 12; its
+/// month 13 px 700, 4 px in, 8 px over the letters (10.5 px, 600, a
+/// 14 px row); the weeks the month spans, of 28 px days 2 px apart, their
+/// numbers 12 px, radius 7.
+const PICKER_WIDTH: f32 = 232.0;
+const PICKER_PAD: f32 = 10.0;
+const PICKER_RADIUS: f32 = 12.0;
+const PICKER_TITLE: f32 = 13.0;
+const PICKER_TITLE_IN: f32 = 4.0;
+const PICKER_TITLE_GAP: f32 = 8.0;
+const PICKER_DAYS: month::Sizes = month::Sizes {
+    room: PICKER_WIDTH - 2.0 * PICKER_PAD,
+    week_column: 0.0,
+    letters_row: 14.0,
+    letter: 10.5,
+    letter_font: MANROPE_SEMIBOLD,
+    week_word: 0.0,
+    week_number: 0.0,
+    row: 28.0,
+    row_gap: 2.0,
+    day: Size::new(28.0, 28.0),
+    radius: 7.0,
+    number: 12.0,
+    number_top: 8.0,
+    weeks: month::Weeks::Spanned,
+};
 
 /// What the menu offers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,6 +106,8 @@ pub enum Due {
     Tomorrow,
     /// The next working day, when it is not tomorrow (a Friday's Monday).
     Next(Weekday),
+    /// "Choisir…": a day of a month's picker.
+    Choose,
     Remove,
 }
 
@@ -80,11 +119,64 @@ impl Due {
             Self::Today => today,
             Self::Tomorrow => today.tomorrow().ok()?,
             Self::Next(day) => today.nth_weekday(1, day).ok()?,
-            Self::Remove => return None,
+            Self::Choose | Self::Remove => return None,
         };
         Some(hocus_day::due::end_of_day(date, now.time_zone()))
     }
 }
+
+/// "Choisir…"'s month, open in the menu's place.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Picker {
+    /// The month shown, its first day.
+    pub month: Date,
+    /// The day the keyboard is on.
+    pub on: Date,
+    pub today: Date,
+    /// The keyboard was used: its day is outlined.
+    pub keyed: bool,
+}
+
+impl Picker {
+    /// On `today`'s month, the keyboard on it.
+    pub fn on(today: Date, keyed: bool) -> Self {
+        Self {
+            month: today.first_of_month(),
+            on: today,
+            today,
+            keyed,
+        }
+    }
+
+    /// The keyboard moved to `day`: its month shows.
+    pub fn move_to(&mut self, day: Date) {
+        self.on = day;
+        self.keyed = true;
+        self.month = day.first_of_month();
+    }
+
+    fn lay_out(&self) -> (month::Grid, Vec<month::Week>) {
+        month::lay_out(
+            &PICKER_DAYS,
+            Point::ORIGIN,
+            &Days {
+                month: self.month,
+                today: self.today,
+                selected: None,
+                outlined: self.keyed.then_some(self.on),
+                busy: &|_| false,
+            },
+        )
+    }
+
+    /// Its height, for the weeks its month spans.
+    fn height(&self) -> f32 {
+        2.0 * PICKER_PAD + PICKER_TITLE * LINE_HEIGHT + PICKER_TITLE_GAP + self.lay_out().0.end
+    }
+}
+
+/// The picker's month's line, as iced lays a line of Manrope out.
+const LINE_HEIGHT: f32 = 1.3;
 
 /// What a submenu offers: "Échéance ▸"'s dates, "Projet ▸"'s projects
 /// (`None`: "Aucun").
@@ -114,6 +206,8 @@ pub struct Menu {
     pub ring: Option<usize>,
     /// "Échéance ▸"'s or "Projet ▸"'s, open.
     pub sub: Option<Sub>,
+    /// "Choisir…"'s month, open in its place.
+    pub picker: Option<Picker>,
     /// When it opened, growing and coming in over [`OPENING`]; `None`:
     /// at once (reduced motion).
     pub opened: Option<Instant>,
@@ -155,6 +249,7 @@ pub fn dues(now: &Zoned, has_due: bool) -> Vec<Due> {
         _ => None,
     };
     dues.extend(next.map(Due::Next));
+    dues.push(Due::Choose);
     if has_due {
         dues.push(Due::Remove);
     }
@@ -176,9 +271,14 @@ fn height(rows: usize, rule: bool) -> f32 {
     2.0 * PAD + rows as f32 * ROW + if rule { RULE } else { 0.0 }
 }
 
-/// A submenu's rule: before "Aucun", when projects are above it.
+/// A submenu's rule: before "Aucun" or "Retirer", when others are above
+/// it.
 fn sub_ruled(picks: &[Pick]) -> bool {
-    picks.len() > 1 && picks.last() == Some(&Pick::Project(None))
+    picks.len() > 1
+        && matches!(
+            picks.last(),
+            Some(Pick::Project(None) | Pick::Due(Due::Remove))
+        )
 }
 
 /// The rule's place: before "Ouvrir dans Planka" and "Supprimer", when
@@ -207,8 +307,16 @@ impl Menu {
         Point::new(x, self.at.y + row as f32 * ROW)
     }
 
-    /// The lowest it reaches, its submenu's counted.
+    /// Its picker's top left: its own, kept inside `width`.
+    fn picker_at(&self, width: f32) -> Point {
+        Point::new(self.at.x.min(width - PICKER_WIDTH - PAD), self.at.y)
+    }
+
+    /// The lowest it reaches, its submenu's or its picker's counted.
     pub fn bottom(&self, width: f32) -> f32 {
+        if let Some(picker) = &self.picker {
+            return self.picker_at(width).y + picker.height();
+        }
         let own = self.at.y + self.size().height;
         match &self.sub {
             Some(sub) => {
@@ -256,6 +364,7 @@ fn due_named(words: Words, due: Due) -> String {
                 c.to_uppercase().chain(chars).collect::<String>()
             })
         }
+        Due::Choose => txt::DUE_CHOOSE.get(lang).to_owned(),
         Due::Remove => txt::DUE_REMOVE.get(lang).to_owned(),
     }
 }
@@ -357,6 +466,14 @@ pub fn view<'a>(
     motion: bool,
     mono: impl Fn(&str) -> El<'a>,
 ) -> El<'a> {
+    if let Some(picker) = &menu.picker {
+        let at = menu.picker_at(width);
+        return iced::widget::Stack::new()
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .push(pin(picker_view(picker, words)).x(at.x).y(at.y))
+            .into();
+    }
     let opened = menu.opened.filter(|_| motion);
     let mut rows = column![];
     for (i, entry) in menu.entries.iter().enumerate() {
@@ -389,7 +506,7 @@ pub fn view<'a>(
     if let Some(sub) = &menu.sub {
         let mut rows = column![];
         for (i, pick) in sub.picks.iter().enumerate() {
-            if *pick == Pick::Project(None) && sub_ruled(&sub.picks) {
+            if i + 1 == sub.picks.len() && sub_ruled(&sub.picks) {
                 rows = rows.push(rule());
             }
             let (target, message, chip) = match pick {
@@ -417,8 +534,72 @@ pub fn view<'a>(
     layers.into()
 }
 
+/// "Choisir…"'s picker: its month over its days, on the menu's glass.
+fn picker_view<'a>(picker: &Picker, words: Words) -> El<'a> {
+    let day_words = DayWords::new(words.lang);
+    let (grid, weeks) = picker.lay_out();
+    let mut layers = Vec::new();
+    month::layers(
+        &mut layers,
+        (&grid, &weeks),
+        &PICKER_DAYS,
+        PICKER_DAYS.room,
+        month::Said {
+            letters: day_words.letters(),
+            week: "",
+            id: &Target::Days.id(),
+            on: picker.on,
+            name: day_words.date_name(picker.on, picker.today),
+            holds: true,
+            on_focus: Msg::Focus(Target::Days),
+        },
+        Msg::Pick,
+    );
+    let title = day_words.month_title(picker.month);
+    let days = iced::widget::Stack::with_children(layers)
+        .width(PICKER_DAYS.room)
+        .height(grid.end);
+    let content = column![
+        container(ui::line(
+            said(title.clone(), PICKER_TITLE, MANROPE_BOLD, TEXT.get())
+                .line_height(iced::widget::text::LineHeight::Relative(LINE_HEIGHT)),
+            title,
+        ))
+        .padding(Padding::from([0.0, PICKER_TITLE_IN])),
+        days,
+    ]
+    .spacing(PICKER_TITLE_GAP);
+    container(content)
+        .padding(PICKER_PAD)
+        .width(PICKER_WIDTH)
+        .style(|_| container::Style {
+            background: Some(Background::Color(PANEL.get())),
+            border: Border {
+                color: EDGE.get(),
+                width: 1.0,
+                radius: PICKER_RADIUS.into(),
+            },
+            shadow: Shadow {
+                color: Color::from_rgba8(0, 0, 0, 0.5),
+                offset: Vector::new(0.0, 14.0),
+                blur_radius: 40.0,
+            },
+            ..container::Style::default()
+        })
+        .into()
+}
+
 /// What the menu shows, for the log.
 pub fn said_of(menu: &Menu, words: Words) -> String {
+    if let Some(picker) = &menu.picker {
+        return format!(
+            "{} {} on={}{}",
+            txt::DUE_CHOOSE.get(words.lang),
+            picker.month.strftime("%Y-%m"),
+            picker.on,
+            if picker.keyed { " keyed" } else { "" }
+        );
+    }
     let mut said: Vec<String> = menu
         .entries
         .iter()
@@ -473,7 +654,7 @@ mod tests {
     }
 
     #[test]
-    fn a_fridays_next_working_day_is_monday_and_remove_only_when_due() {
+    fn a_fridays_next_working_day_is_monday_then_choose_and_remove_only_when_due() {
         let friday: Zoned = "2026-11-06T10:00[UTC]".parse().unwrap();
         assert_eq!(
             dues(&friday, true),
@@ -481,11 +662,16 @@ mod tests {
                 Due::Today,
                 Due::Tomorrow,
                 Due::Next(Weekday::Monday),
+                Due::Choose,
                 Due::Remove
             ]
         );
         let wednesday: Zoned = "2026-11-04T10:00[UTC]".parse().unwrap();
-        assert_eq!(dues(&wednesday, false), vec![Due::Today, Due::Tomorrow]);
+        assert_eq!(
+            dues(&wednesday, false),
+            vec![Due::Today, Due::Tomorrow, Due::Choose]
+        );
+        assert_eq!(Due::Choose.when(&wednesday), None);
         let monday = Due::Next(Weekday::Monday).when(&friday).unwrap();
         assert_eq!(
             monday.to_zoned(jiff::tz::TimeZone::UTC).date(),

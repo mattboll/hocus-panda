@@ -1814,6 +1814,67 @@ fn rename_due_and_delete_from_the_keys_each_one_change_delete_held_5_s() -> anyh
     Ok(())
 }
 
+/// Spec §3 and board T2: "Échéance ▸ Choisir…" opens a month in the
+/// menu's place, on today; `Esc` closes it and sends nothing; a day
+/// picked by the calendar's keys is written as the due date, one change.
+#[test]
+fn choisir_writes_the_date() -> anyhow::Result<()> {
+    const KEY_PAGEDOWN: u32 = 109;
+    let Some(mut bed) = Bed::start("menu-choose", "1920x1080", WITH_TASKS, &dated())? else {
+        return Ok(());
+    };
+    bed.group_after(0, &["more=+ 4 autres"])?;
+    bed.popover_by_keys()?;
+    bed.ring_to("Box(t4)")?;
+    // "Échéance ▸", then "Choisir…" after "Aujourd'hui" and "Demain".
+    let choose = |bed: &mut Bed| -> anyhow::Result<()> {
+        let from = bed.mark();
+        bed.with(KEY_LEFTSHIFT, KEY_F10);
+        bed.press(KEY_DOWN);
+        bed.press(KEY_RIGHT);
+        bed.logged_after(
+            from,
+            &[
+                "the tasks' popover shows it",
+                "[Aujourd’hui, Demain, Choisir…]",
+            ],
+        )?;
+        bed.press(KEY_DOWN);
+        bed.press(KEY_DOWN);
+        bed.press(KEY_ENTER);
+        bed.logged_after(
+            from,
+            &[
+                "the tasks' popover shows it",
+                "menu=[Choisir… 2026-11 on=2026-11-04 keyed]",
+            ],
+        )?;
+        Ok(())
+    };
+    choose(&mut bed)?;
+    let from = bed.mark();
+    bed.press(KEY_ESC);
+    bed.logged_after(from, &["the tasks' popover shows it", "menu=none"])?;
+    // A day on, a month on: Saturday 5 December.
+    choose(&mut bed)?;
+    bed.press(KEY_RIGHT);
+    bed.press(KEY_PAGEDOWN);
+    bed.logged_after(
+        from,
+        &[
+            "the tasks' popover shows it",
+            "menu=[Choisir… 2026-12 on=2026-12-05 keyed]",
+        ],
+    )?;
+    bed.press(KEY_ENTER);
+    bed.logged_after(from, &["a task's due date set", "t4"])?;
+    bed.logged_after(from, &["the tasks' popover shows it", "menu=none"])?;
+    let dues = bed.changes_since(from, "Edit {");
+    assert_eq!(dues.len(), 1, "{dues:?}");
+    assert!(dues[0].contains("due: Some(Some(2026-12-05T"), "{dues:?}");
+    Ok(())
+}
+
 /// Spec §11 T2 and §3.8: on a project's desktop the group lists only its
 /// tasks, and `Alt+↓` there lands a task after the one shown below it,
 /// whatever lies between (§2.6); `Super+T` adds a task with the project's

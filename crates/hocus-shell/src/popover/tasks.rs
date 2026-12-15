@@ -38,7 +38,7 @@ use std::{
 };
 
 use hocus_day::model::TaskId;
-use menu::{Due, Entry, Menu, Pick, Sub};
+use menu::{Due, Entry, Menu, Pick, Picker, Sub};
 
 use hocus_a11y::Role;
 use hocus_link::POPOVER_WIDTH;
@@ -140,6 +140,8 @@ pub enum Target {
     /// The task's menu's entries.
     Entry(Entry),
     Due(Due),
+    /// "Choisir…"'s days: one stop, on the day the keyboard is on.
+    Days,
     /// An open detail's links (by their place in it), its "Plus", its
     /// "Ouvrir dans Planka".
     Link(usize),
@@ -688,6 +690,10 @@ pub enum Msg {
     MenuKey(MenuKey),
     Entry(Entry),
     Due(Due),
+    /// A day picked in "Choisir…"'s month; a key on its days (an arrow, a
+    /// page, an end).
+    Pick(jiff::civil::Date),
+    PickerKey(iced::keyboard::key::Named),
     /// `F2` on a box, `Suppr` on a box, "Annuler" (or `Ctrl+Z`: the last).
     Rename(Key),
     Delete(Key),
@@ -748,6 +754,18 @@ fn box_key(pressed: &Pressed, key: Key) -> Option<Msg> {
     }
 }
 
+/// What a key asks while "Choisir…"'s month is open, the keyboard on
+/// day `on`: the calendar's keys on its days, `Esc` closes it.
+fn picker_key(pressed: &Pressed, on: jiff::civil::Date) -> Option<Msg> {
+    use iced::keyboard::{Key as K, key::Named};
+    match &pressed.key {
+        K::Named(Named::Enter | Named::Space) => Some(Msg::Pick(on)),
+        K::Named(Named::Escape) => Some(Msg::MenuKey(MenuKey::Close)),
+        K::Named(named) => ui::month::key(on, *named).map(|_| Msg::PickerKey(*named)),
+        _ => None,
+    }
+}
+
 /// The popover on its surface.
 pub fn view<'a>(panel: &Panel) -> Element<'a, crate::Message> {
     let words = panel.words;
@@ -759,6 +777,9 @@ pub fn view<'a>(panel: &Panel) -> Element<'a, crate::Message> {
                 pressed.key == iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape);
             if escape && ui(|ui| matches!(ui.grip, Grip::Lifted(_))) {
                 return Some(Msg::Cancel);
+            }
+            if let Some(on) = ui(|ui| ui.menu.as_ref()?.picker.as_ref().map(|p| p.on)) {
+                return picker_key(pressed, on);
             }
             if ui(|ui| ui.menu.is_some()) {
                 return MenuKey::of(pressed).map(Msg::MenuKey);
@@ -822,12 +843,15 @@ fn build<'a>(words: Words) -> El<'a> {
         };
         let all = content(words, &lines, &rows, &laid, &shown, ui);
         match &ui.menu {
+            // As tall as the popover, which grew for it: a menu or a month
+            // reaching past the lines is not cut at their end.
             Some(menu) => stack![
                 all,
                 menu::view(menu, words, WIDTH as f32, motion, |name| mono_chip(
                     hocus_link::projects::monogram(name)
                 ))
             ]
+            .height(Length::Fill)
             .into(),
             None => all,
         }
@@ -1743,7 +1767,9 @@ fn handle(message: Msg) {
         }
         Msg::Focus(target) => {
             tracing::debug!(target = target.id(), "the tasks' popover's ring moves");
-            LATER.push(ui::reveal(Id::new(LIST_ID), Id::from(target.id())));
+            if target != Target::Days {
+                LATER.push(ui::reveal(Id::new(LIST_ID), Id::from(target.id())));
+            }
             ui(|ui| ui.focus = Some(target));
         }
         Msg::Act(Target::Add | Target::Field) => tasks::open_field(At::Popover),
@@ -1759,6 +1785,24 @@ fn handle(message: Msg) {
         Msg::Menu(key, by_keys) => open_menu(key, by_keys),
         Msg::MenuKey(menu_key) => self::menu_key(menu_key),
         Msg::Entry(entry) => self::entry_chosen(entry),
+        Msg::Due(Due::Choose) => open_picker(),
+        Msg::Pick(day) => {
+            if let Some(menu) = ui(|ui| ui.menu.take()) {
+                let zone = crate::notifications::wall().time_zone().clone();
+                tracing::debug!(task = ?menu.key, %day, "a task's due date picked");
+                tasks::set_due(&menu.key, Some(hocus_day::due::end_of_day(day, &zone)));
+                // Picked by the keys, the ring goes back to the task's box.
+                let keyed = menu.picker.as_ref().is_some_and(|p| p.keyed);
+                ui(|ui| ui.focus = keyed.then_some(Target::Box(menu.key)));
+            }
+        }
+        Msg::PickerKey(named) => ui(|ui| {
+            if let Some(picker) = ui.menu.as_mut().and_then(|m| m.picker.as_mut())
+                && let Some(to) = ui::month::key(picker.on, named)
+            {
+                picker.move_to(to);
+            }
+        }),
         Msg::Due(due) => {
             if let Some(menu) = ui(|ui| ui.menu.take()) {
                 let when = due.when(&crate::notifications::wall());
@@ -1767,6 +1811,8 @@ fn handle(message: Msg) {
         }
         Msg::Act(Target::Entry(entry)) => self::entry_chosen(entry),
         Msg::Act(Target::Due(due)) => handle(Msg::Due(due)),
+        // The days' stop: what its day's button sends on a press.
+        Msg::Act(Target::Days) => {}
         // Activated by the keys: what their buttons send on a press.
         Msg::Act(Target::Link(_) | Target::More | Target::Planka) => {}
         Msg::Act(Target::Here) => handle(Msg::Everything(false)),
@@ -2010,11 +2056,28 @@ fn menu_for(key: Key, by_keys: bool) -> Option<Menu> {
         entries,
         ring: by_keys.then_some(0),
         sub: None,
+        picker: None,
         // It opens over 120 ms; at once with reduced motion (spec §3.1),
         // which its view knows (asked here, it would wait on the bar's
         // own hold on the popover).
         opened: Some(Instant::now()),
     })
+}
+
+/// "Choisir…": the menu gives its place to the month, on today, which
+/// holds the keyboard (outlined when the keys chose it).
+fn open_picker() {
+    let today = crate::notifications::wall().date();
+    ui(|ui| {
+        if let Some(m) = &mut ui.menu {
+            let keyed = m.sub.as_ref().is_some_and(|s| s.ring.is_some());
+            m.sub = None;
+            m.ring = None;
+            m.picker = Some(Picker::on(today, keyed));
+            ui.focus = Some(Target::Days);
+            tracing::debug!(task = ?m.key, keyed, "a task's month to pick its due date opens");
+        }
+    });
 }
 
 /// An entry of the menu chosen.
@@ -2084,7 +2147,13 @@ fn menu_key(key: MenuKey) {
         }
         (MenuKey::Close, None) => {
             tracing::debug!("a task's menu closes");
-            ui(|ui| ui.menu = None);
+            ui(|ui| {
+                ui.menu = None;
+                // Its month closed: the ring back on the task's box.
+                if menu.picker.is_some() {
+                    ui.focus = Some(Target::Box(menu.key.clone()));
+                }
+            });
         }
         (MenuKey::Up | MenuKey::Down, Some(sub)) => {
             let next = step(sub.ring, sub.picks.len(), key == MenuKey::Down);

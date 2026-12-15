@@ -597,25 +597,14 @@ fn act_on(id: &EventId) {
 
 /// A key on the days.
 fn day_key(named: keyboard::key::Named) {
-    use keyboard::key::Named;
     let from = shown(|v| v.focus_day);
-    let to = match named {
-        Named::ArrowLeft => layout::days_on(from, -1),
-        Named::ArrowRight => layout::days_on(from, 1),
-        Named::ArrowUp => layout::days_on(from, -7),
-        Named::ArrowDown => layout::days_on(from, 7),
-        Named::PageUp => layout::months_on(from, -1),
-        Named::PageDown => layout::months_on(from, 1),
-        Named::Home => layout::week_end(from, true),
-        Named::End => layout::week_end(from, false),
-        _ => {
-            shown(|v| {
-                v.select(v.focus_day);
-                v.focus = Some(Stop::Days);
-                v.keyed = true;
-            });
-            return;
-        }
+    let Some(to) = crate::ui::month::key(from, named) else {
+        shown(|v| {
+            v.select(v.focus_day);
+            v.focus = Some(Stop::Days);
+            v.keyed = true;
+        });
+        return;
     };
     shown(|v| v.focus_on(to));
 }
