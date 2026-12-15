@@ -17,7 +17,7 @@ use std::{
 
 use hocus_day::{
     Change, Clock, Day, Env, Login, Snapshot, SourceError, State, Update, Workers, config,
-    model::TaskId,
+    model::{Edit, TaskId},
     secrets::{Secrets, Token},
 };
 use serde_json::{Value, json};
@@ -40,7 +40,8 @@ struct Card {
     list: String,
     name: String,
     position: f64,
-    due: Option<&'static str>,
+    due: Option<String>,
+    description: Option<String>,
 }
 
 struct Board {
@@ -56,6 +57,9 @@ struct Board {
     viewer: bool,
     lists: Vec<List>,
     cards: Vec<Card>,
+    /// Its labels (id, name) and which card wears which (card, label).
+    labels: Vec<(String, String)>,
+    card_labels: Vec<(String, String)>,
     /// What it was asked to change: `POST …` and `PATCH …` with their
     /// bodies.
     asked: Vec<(String, Value)>,
@@ -80,7 +84,7 @@ impl Board {
             "type": "project",
             "position": card.position,
             "name": card.name,
-            "description": null,
+            "description": card.description,
             "dueDate": card.due,
             "isDueCompleted": false,
             "stopwatch": null,
@@ -138,11 +142,15 @@ impl Board {
                 "users": [{"id": "100", "name": "Alex", "username": "alex"}],
                 "projects": [{"id": "2", "name": "Équipe"}],
                 "boardMemberships": [],
-                "labels": [],
+                "labels": self.labels.iter().map(|(id, name)| json!({
+                    "id": id, "boardId": "1", "position": 65536, "name": name, "color": "berry-red",
+                })).collect::<Vec<_>>(),
                 "lists": lists,
                 "cards": cards,
                 "cardMemberships": [],
-                "cardLabels": [],
+                "cardLabels": self.card_labels.iter().map(|(card, label)| json!({
+                    "id": format!("{card}-{label}"), "cardId": card, "labelId": label,
+                })).collect::<Vec<_>>(),
                 "taskLists": [],
                 "tasks": [],
                 "attachments": [],
@@ -214,8 +222,11 @@ impl Fake {
                     name: (*name).to_owned(),
                     position: *position,
                     due: None,
+                    description: None,
                 })
                 .collect(),
+            labels: Vec::new(),
+            card_labels: Vec::new(),
             asked: Vec::new(),
             next: 0,
         }));
@@ -367,7 +378,8 @@ fn answer(
                 list: (*list).to_owned(),
                 name: name.to_owned(),
                 position,
-                due: None,
+                due: body["dueDate"].as_str().map(str::to_owned),
+                description: body["description"].as_str().map(str::to_owned),
             };
             let item = board.card_json(&card);
             board.cards.push(card);
@@ -384,8 +396,35 @@ fn answer(
                 );
             }
             let Some(list) = body["listId"].as_str().map(str::to_owned) else {
-                return (422, json!({"code": "E_UNPROCESSABLE_ENTITY"}));
+                // Its name, due date or description.
+                let Some(card) = board.cards.iter_mut().find(|c| c.id == *id) else {
+                    return not_found("Card not found");
+                };
+                if let Some(name) = body["name"].as_str() {
+                    name.clone_into(&mut card.name);
+                }
+                if let Some(due) = body.get("dueDate") {
+                    card.due = due.as_str().map(str::to_owned);
+                }
+                if let Some(description) = body.get("description") {
+                    card.description = description.as_str().map(str::to_owned);
+                }
+                let card = card.clone();
+                return (200, json!({"item": board.card_json(&card)}));
             };
+            let trash = board
+                .lists
+                .iter()
+                .any(|l| l.id == list && (l.kind == "trash" || l.kind == "archive"));
+            if trash {
+                // Planka 2's trash: no position.
+                let Some(card) = board.cards.iter_mut().find(|c| c.id == *id) else {
+                    return not_found("Card not found");
+                };
+                card.list = list;
+                let card = card.clone();
+                return (200, json!({"item": board.card_json(&card)}));
+            }
             let Some(position) = body["position"].as_f64().filter(|p| *p >= 0.0) else {
                 return (
                     422,
@@ -402,6 +441,57 @@ fn answer(
             card.position = position;
             let card = card.clone();
             (200, json!({"item": board.card_json(&card)}))
+        }
+        ("POST", ["api", "boards", "1", "labels"]) => {
+            board
+                .asked
+                .push(("POST /api/boards/1/labels".to_owned(), body.clone()));
+            let Some(name) = body["name"].as_str() else {
+                return (400, json!({"code": "E_MISSING_OR_INVALID_PARAMS"}));
+            };
+            board.next += 1;
+            let id = format!("l{}", board.next);
+            board.labels.push((id.clone(), name.to_owned()));
+            (
+                200,
+                json!({"item": {"id": id, "boardId": "1", "name": name, "color": body["color"]}}),
+            )
+        }
+        ("POST", ["api", "cards", id, "card-labels"]) => {
+            board
+                .asked
+                .push((format!("POST /api/cards/{id}/card-labels"), body.clone()));
+            let Some(label) = body["labelId"].as_str() else {
+                return (400, json!({"code": "E_MISSING_OR_INVALID_PARAMS"}));
+            };
+            if !board.labels.iter().any(|(l, _)| l == label) {
+                return not_found("Label not found");
+            }
+            board.card_labels.push(((*id).to_owned(), label.to_owned()));
+            (
+                200,
+                json!({"item": {"id": "x", "cardId": id, "labelId": label}}),
+            )
+        }
+        ("DELETE", ["api", "cards", id, "card-labels", label]) => {
+            board.asked.push((
+                format!("DELETE /api/cards/{id}/card-labels/{label}"),
+                Value::Null,
+            ));
+            let label = label.trim_start_matches("labelId:");
+            let before = board.card_labels.len();
+            board.card_labels.retain(|(c, l)| !(c == id && l == label));
+            if board.card_labels.len() == before {
+                return not_found("Card label not found");
+            }
+            (200, json!({"item": {"cardId": id, "labelId": label}}))
+        }
+        ("DELETE", ["api", "cards", id]) => {
+            board
+                .asked
+                .push((format!("DELETE /api/cards/{id}"), Value::Null));
+            board.cards.retain(|c| c.id != *id);
+            (200, json!({"item": {"id": id}}))
         }
         _ => not_found("Not found"),
     }
@@ -483,10 +573,14 @@ impl Drop for Running {
 
 fn summary(s: &Snapshot) -> String {
     format!(
-        "{:?} tasks={:?} pending={:?}",
+        "{:?} tasks={:?} pending={:?} dropped={:?}",
         s.state,
-        titles(s),
-        s.pending
+        s.tasks
+            .iter()
+            .map(|t| (t.title.as_str(), t.due, &t.labels))
+            .collect::<Vec<_>>(),
+        s.pending,
+        s.dropped
     )
 }
 
@@ -517,7 +611,7 @@ fn sprint() -> anyhow::Result<Fake> {
     ])?;
     fake.with(|b| {
         if let Some(c) = b.cards.iter_mut().find(|c| c.id == "c1") {
-            c.due = Some("2026-11-05T17:00:00.000Z");
+            c.due = Some("2026-11-05T17:00:00.000Z".to_owned());
         }
     });
     Ok(fake)
@@ -607,9 +701,7 @@ fn add_creates_a_card_at_the_top_of_the_add_column() -> anyhow::Result<()> {
     // The tasks' column by default.
     let mut run = start(&planka(&fake, ""), Some(TOKEN))?;
     run.until(fresh)?;
-    run.change(Change::Add {
-        title: "Nouvelle tâche".to_owned(),
-    });
+    run.change(Change::add("Nouvelle tâche"));
     let tasks = run.until(|s| s.pending.is_empty() && s.tasks.len() == 4)?;
     assert_eq!(titles(&tasks)[0], "Nouvelle tâche");
     let asked = fake.asked();
@@ -625,9 +717,7 @@ fn add_creates_a_card_at_the_top_of_the_add_column() -> anyhow::Result<()> {
     let fake = sprint()?;
     let mut run = start(&planka(&fake, "add = \"backlog\"\n"), Some(TOKEN))?;
     run.until(fresh)?;
-    run.change(Change::Add {
-        title: "Plus tard".to_owned(),
-    });
+    run.change(Change::add("Plus tard"));
     // Nothing changes in the bar: done once the worker is.
     run.workers.flush(Duration::from_secs(20));
     assert_eq!(fake.asked()[0].0, "POST /api/lists/10/cards");
@@ -704,9 +794,7 @@ fn offline_the_change_is_kept_and_sent_when_the_server_answers() -> anyhow::Resu
     run.change(Change::Tick {
         task: TaskId::new("c1"),
     });
-    run.change(Change::Add {
-        title: "Hors ligne".to_owned(),
-    });
+    run.change(Change::add("Hors ligne"));
     let kept = run.until(|s| {
         s.pending.len() == 2
             && s.pending
@@ -954,5 +1042,158 @@ fn a_refused_move_is_dropped_and_a_tick_drops_a_queued_move() -> anyhow::Result<
     let asked = patches(&fake);
     assert_eq!(asked.len(), 2, "{asked:?}");
     assert_eq!(asked[1].1["listId"], "12");
+    Ok(())
+}
+
+/// The requests that changed something, without their bodies.
+fn changes(fake: &Fake) -> Vec<String> {
+    fake.asked().into_iter().map(|(what, _)| what).collect()
+}
+
+#[test]
+fn rename_due_project_and_delete_are_one_call_each() -> anyhow::Result<()> {
+    let fake = sprint()?;
+    let mut run = start(&planka(&fake, ""), Some(TOKEN))?;
+    let read = run.until(fresh)?;
+    // A board this user edits: everything offered, notes aside (T3).
+    assert!(read.caps.rename && read.caps.due && read.caps.project && read.caps.delete);
+
+    run.change(Change::Edit {
+        task: TaskId::new("c2"),
+        edit: Edit {
+            title: Some("Appeler Sam demain".to_owned()),
+            ..Edit::default()
+        },
+    });
+    let tasks = run.until(|s| s.pending.is_empty() && titles(s).contains(&"Appeler Sam demain"))?;
+    assert_eq!(titles(&tasks)[1], "Appeler Sam demain");
+    assert_eq!(changes(&fake), ["PATCH /api/cards/c2"]);
+    assert_eq!(fake.asked()[0].1, json!({"name": "Appeler Sam demain"}));
+
+    // "Demain": the end of tomorrow (the clock's 4 November, UTC).
+    let tomorrow: jiff::Timestamp = "2026-11-05T23:59:59Z".parse()?;
+    run.change(Change::Edit {
+        task: TaskId::new("c2"),
+        edit: Edit {
+            due: Some(Some(tomorrow)),
+            ..Edit::default()
+        },
+    });
+    run.until(|s| s.pending.is_empty() && s.tasks[1].due == Some(tomorrow))?;
+    assert_eq!(fake.asked().len(), 2);
+    assert_eq!(
+        fake.asked()[1].1,
+        json!({"dueDate": "2026-11-05T23:59:59Z"})
+    );
+
+    // A project: its label made on the board, then put on the card.
+    run.change(Change::Project {
+        task: TaskId::new("c2"),
+        project: Some("hocus-site".to_owned()),
+        was: None,
+    });
+    let tasks = run.until(|s| s.pending.is_empty() && s.tasks[1].labels == ["hocus-site"])?;
+    assert_eq!(
+        changes(&fake)[2..],
+        [
+            "POST /api/boards/1/labels",
+            "POST /api/cards/c2/card-labels"
+        ]
+    );
+    assert_eq!(
+        tasks.tasks[1].project_in(&["Hocus-Site".to_owned()]),
+        Some("Hocus-Site")
+    );
+    // Another card to the same project: the label is the board's already
+    // (case and accents ignored).
+    run.change(Change::Project {
+        task: TaskId::new("c1"),
+        project: Some("HOCUS-SITE".to_owned()),
+        was: None,
+    });
+    run.until(|s| s.pending.is_empty() && !s.tasks[0].labels.is_empty())?;
+    assert_eq!(changes(&fake)[4..], ["POST /api/cards/c1/card-labels"]);
+    // Taken off.
+    run.change(Change::Project {
+        task: TaskId::new("c1"),
+        project: None,
+        was: Some("hocus-site".to_owned()),
+    });
+    run.until(|s| s.pending.is_empty() && s.tasks[0].labels.is_empty())?;
+    assert_eq!(
+        changes(&fake)[5..],
+        [format!(
+            "DELETE /api/cards/c1/card-labels/labelId:{}",
+            fake.with(|b| b.labels[0].0.clone())
+        )]
+    );
+
+    // Deleted: Planka 2's trash, one call.
+    run.change(Change::Delete {
+        task: TaskId::new("c3"),
+    });
+    let tasks = run.until(|s| s.pending.is_empty() && s.tasks.len() == 2)?;
+    assert_eq!(titles(&tasks), ["Relire la spec", "Appeler Sam demain"]);
+    assert_eq!(changes(&fake)[6..], ["PATCH /api/cards/c3"]);
+    assert_eq!(fake.asked()[6].1, json!({"listId": "14"}));
+    assert_eq!(fake.ids("14"), ["c3"]);
+    Ok(())
+}
+
+#[test]
+fn planka_1_deletes_for_good_and_the_done_columns_top_is_read() -> anyhow::Result<()> {
+    let fake = sprint()?;
+    // Planka 1: no archive, no trash lists.
+    fake.with(|b| b.lists.retain(|l| l.kind == "active" || l.kind == "closed"));
+    fake.with(|b| {
+        for i in 0..6 {
+            b.cards.push(Card {
+                id: format!("d{}", i + 2),
+                list: "12".to_owned(),
+                name: format!("Fait {i}"),
+                position: 8192.0 * f64::from(i + 1),
+                due: None,
+                description: None,
+            });
+        }
+    });
+    let mut run = start(&planka(&fake, ""), Some(TOKEN))?;
+    let read = run.until(fresh)?;
+    // The latest ticked: the done column's first 5.
+    let done: Vec<&str> = read.done.iter().map(|t| t.title.as_str()).collect();
+    assert_eq!(done, ["Fait hier", "Fait 0", "Fait 1", "Fait 2", "Fait 3"]);
+    run.change(Change::Delete {
+        task: TaskId::new("c3"),
+    });
+    run.until(|s| s.pending.is_empty() && s.tasks.len() == 2)?;
+    assert_eq!(changes(&fake), ["DELETE /api/cards/c3"]);
+    // Unticking one of them: back to the top of the tasks.
+    run.change(Change::Untick {
+        task: TaskId::new("d3"),
+    });
+    let tasks = run.until(|s| s.pending.is_empty() && s.tasks.len() == 3)?;
+    assert_eq!(titles(&tasks)[0], "Fait 1");
+    Ok(())
+}
+
+#[test]
+fn a_refused_edit_is_put_back_and_dropped() -> anyhow::Result<()> {
+    let fake = sprint()?;
+    fake.with(|b| b.viewer = true);
+    let mut run = start(&planka(&fake, ""), Some(TOKEN))?;
+    run.until(fresh)?;
+    run.change(Change::Edit {
+        task: TaskId::new("c2"),
+        edit: Edit {
+            title: Some("Autre".to_owned()),
+            ..Edit::default()
+        },
+    });
+    let tasks = run.until(|s| s.pending.is_empty() && !s.dropped.is_empty())?;
+    assert_eq!(titles(&tasks)[1], "Appeler Sam");
+    assert!(matches!(
+        tasks.dropped[0].refused,
+        Some(SourceError::Refused(_))
+    ));
     Ok(())
 }

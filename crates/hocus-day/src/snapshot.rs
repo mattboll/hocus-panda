@@ -6,7 +6,7 @@ use std::{collections::BTreeMap, fmt::Write as _};
 use jiff::{Timestamp, Zoned, civil::Date, tz::TimeZone};
 
 use crate::{
-    model::{AccountId, Calendar, Event, Task, TaskBoard, TaskId, today},
+    model::{AccountId, Calendar, Caps, Edit, Event, NewCard, Task, TaskBoard, TaskId, today},
     source::SourceError,
 };
 
@@ -97,8 +97,12 @@ pub enum MonthState {
 /// A change the bar asks of a tasks' account.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Change {
-    /// A new task at the top of the add column.
-    Add { title: String },
+    /// A new card in the add column, at its top (its bottom when
+    /// `card.bottom`), with `project`'s label when one is given (#1015).
+    Add {
+        card: NewCard,
+        project: Option<String>,
+    },
     /// A task ticked: to the top of the done column.
     Tick { task: TaskId },
     /// A task ticked this session unticked: back where it was (else to
@@ -109,17 +113,47 @@ pub enum Change {
     /// refused, it is dropped, not tried again (said in
     /// [`Snapshot::dropped`]).
     Move { task: TaskId, after: Option<TaskId> },
+    /// A task's title, due date or description changed (#1015).
+    Edit { task: TaskId, edit: Edit },
+    /// A task's project: `project`'s label on (`None`: none), `was`'s off.
+    Project {
+        task: TaskId,
+        project: Option<String>,
+        was: Option<String>,
+    },
+    /// A task deleted: sent once the user's 5 s to take it back are over
+    /// (the shell holds it until then).
+    Delete { task: TaskId },
 }
 
 impl Change {
+    /// A new task at the top, as `+` adds it.
+    pub fn add(title: impl Into<String>) -> Self {
+        Self::Add {
+            card: NewCard {
+                title: title.into(),
+                ..NewCard::default()
+            },
+            project: None,
+        }
+    }
+
     /// The task it changes, if it names one.
     pub fn task(&self) -> Option<&TaskId> {
         match self {
             Self::Add { .. } => None,
-            Self::Tick { task } | Self::Untick { task } | Self::Move { task, .. } => Some(task),
+            Self::Tick { task }
+            | Self::Untick { task }
+            | Self::Move { task, .. }
+            | Self::Edit { task, .. }
+            | Self::Project { task, .. }
+            | Self::Delete { task } => Some(task),
         }
     }
 }
+
+/// How many of the done column's cards a snapshot keeps.
+pub const DONE_KEPT: usize = 5;
 
 /// How many changes refused and dropped a snapshot keeps.
 pub const DROPPED_KEPT: usize = 8;
@@ -157,6 +191,11 @@ pub struct Snapshot {
     pub board: Option<TaskBoard>,
     /// The tasks' column's cards, in its order.
     pub tasks: Vec<Task>,
+    /// The done column's first cards (the latest ticked), [`DONE_KEPT`]
+    /// at most (#1015, "Fait · N").
+    pub done: Vec<Task>,
+    /// What the tasks' source can do.
+    pub caps: Caps,
     /// Changes queued, in their order.
     pub pending: Vec<Pending>,
     /// The last changes the source refused that are not tried again (a
@@ -178,6 +217,8 @@ impl Snapshot {
             months: BTreeMap::new(),
             board: None,
             tasks: Vec::new(),
+            done: Vec::new(),
+            caps: Caps::NONE,
             pending: Vec::new(),
             dropped: Vec::new(),
             login: None,

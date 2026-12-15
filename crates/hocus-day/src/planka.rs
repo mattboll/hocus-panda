@@ -34,8 +34,8 @@ use serde_json::{Value, json};
 
 use crate::{
     model::{
-        AccountId, BoardId, Column, ColumnId, Place, Spot, Task, TaskBoard, TaskId, after_position,
-        sort_tasks,
+        AccountId, BoardId, Caps, Column, ColumnId, Edit, NewCard, Place, Spot, Task, TaskBoard,
+        TaskId, after_position, name_key, sort_tasks,
     },
     secrets::{Secrets, Token},
     snapshot::Login,
@@ -48,6 +48,9 @@ const TIMEOUT: Duration = Duration::from_secs(20);
 const MOST: u64 = 32 << 20;
 /// Planka's own gap between positions: a card's in an empty list.
 const GAP: f64 = 65536.0;
+/// A project's label made on the board: one of the colours both Planka 1
+/// and 2 take.
+const LABEL_COLOUR: &str = "lagoon-blue";
 
 /// A Planka server's address, `https://host` (and a path, when it is
 /// served under one), without a trailing `/`.
@@ -368,6 +371,15 @@ pub struct Planka {
     card_type: String,
     /// The cards of each column, as last read or changed: where a top is.
     columns: HashMap<ColumnId, Vec<Task>>,
+    /// The token's user's id, once read.
+    me: Option<String>,
+    /// The board's labels: id and name.
+    labels: Vec<(String, String)>,
+    /// Planka 2's trash list: deleting goes there (restorable); Planka 1
+    /// has none, a card is deleted for good.
+    trash: Option<String>,
+    /// What the token's user may do on the board (#1015).
+    caps: Caps,
 }
 
 impl Planka {
@@ -382,6 +394,10 @@ impl Planka {
             login: None,
             card_type: "project".to_owned(),
             columns: HashMap::new(),
+            me: None,
+            labels: Vec::new(),
+            trash: None,
+            caps: Caps::BASIC,
         }
     }
 
@@ -402,6 +418,7 @@ impl Planka {
             .client
             .get("/api/users/me", Some(&credentials), Not::Found)?;
         tracing::info!(account = %self.account, user = %me.item.shown(), "a Planka token taken");
+        self.me = me.item.id.map(|id| id.0);
         self.credentials = Some(credentials.clone());
         Ok(credentials)
     }
@@ -431,6 +448,45 @@ impl Planka {
             .map_or(GAP, |first| (first / 2.0).max(0.0))
     }
 
+    /// `card` as the server now has it, where it is.
+    fn changed(&mut self, card: Task) {
+        for t in self.columns.values_mut().flatten() {
+            if t.id == card.id {
+                let labels = std::mem::take(&mut t.labels);
+                *t = Task { labels, ..card };
+                return;
+            }
+        }
+    }
+
+    /// The board's label named `name` (case and accents ignored), made when
+    /// missing: its id.
+    fn label(&mut self, name: &str) -> Result<String> {
+        let key = name_key(name);
+        if let Some((id, _)) = self.labels.iter().find(|(_, n)| name_key(n) == key) {
+            return Ok(id.clone());
+        }
+        let path = format!("/api/boards/{}/labels", self.board);
+        let position = GAP * (self.labels.len() + 1) as f64;
+        let body = json!({"position": position, "name": name.trim(), "color": LABEL_COLOUR});
+        let answer: Answer<Label> = self.signed(|client, credentials| {
+            client.send("POST", &path, &body, credentials, Not::Refused)
+        })?;
+        let id = answer.item.id.0;
+        self.labels.push((id.clone(), name.trim().to_owned()));
+        Ok(id)
+    }
+
+    /// The path of `card`'s labels: Planka 2's `card-labels`, Planka 1's
+    /// `labels`.
+    fn card_labels(&self, card: &TaskId) -> String {
+        if self.trash.is_some() {
+            format!("/api/cards/{card}/card-labels")
+        } else {
+            format!("/api/cards/{card}/labels")
+        }
+    }
+
     /// `card` now at `place`, as the server said.
     fn moved(&mut self, card: Task, column: &ColumnId) {
         for cards in self.columns.values_mut() {
@@ -449,6 +505,31 @@ impl KanbanSource for Planka {
             self.signed(|client, credentials| client.get(&path, Some(credentials), Not::Gone))?;
         if let Some(kind) = answer.item.default_card_type {
             self.card_type = kind;
+        }
+        self.trash = answer
+            .included
+            .lists
+            .iter()
+            .find(|l| l.kind.as_deref() == Some("trash"))
+            .map(|l| l.id.0.clone());
+        self.labels = answer
+            .included
+            .labels
+            .iter()
+            .map(|l| (l.id.0.clone(), l.name.clone().unwrap_or_default()))
+            .collect();
+        let viewer = answer.included.board_memberships.iter().any(|m| {
+            self.me.as_deref() == Some(m.user_id.0.as_str()) && m.role.as_deref() == Some("viewer")
+        });
+        self.caps = if viewer { Caps::NONE } else { Caps::ALL };
+        let mut card_labels: HashMap<String, Vec<String>> = HashMap::new();
+        for cl in &answer.included.card_labels {
+            if let Some((_, name)) = self.labels.iter().find(|(id, _)| *id == cl.label_id.0) {
+                card_labels
+                    .entry(cl.card_id.0.clone())
+                    .or_default()
+                    .push(name.clone());
+            }
         }
         let mut lists: Vec<(f64, Column)> = answer
             .included
@@ -478,7 +559,11 @@ impl KanbanSource for Planka {
             let Some(cards) = columns.get_mut(&ColumnId::new(card.list_id.0.clone())) else {
                 continue;
             };
-            cards.push(card.task());
+            let labels = card_labels.remove(&card.id.0).unwrap_or_default();
+            cards.push(Task {
+                labels,
+                ..card.task()
+            });
         }
         for cards in columns.values_mut() {
             sort_tasks(cards);
@@ -495,13 +580,30 @@ impl KanbanSource for Planka {
         Ok(self.columns.get(column).cloned().unwrap_or_default())
     }
 
-    fn create(&mut self, column: &ColumnId, title: &str) -> Result<Task> {
+    fn create(&mut self, column: &ColumnId, card: &NewCard) -> Result<Task> {
         let path = format!("/api/lists/{column}/cards");
-        let body = json!({
-            "type": self.card_type,
-            "position": self.top(column, None),
-            "name": title,
-        });
+        let position = if card.bottom {
+            self.columns
+                .get(column)
+                .into_iter()
+                .flatten()
+                .map(|t| t.position)
+                .max_by(f64::total_cmp)
+                .map_or(GAP, |last| last + GAP)
+        } else {
+            self.top(column, None)
+        };
+        let mut body = serde_json::Map::new();
+        body.insert("type".to_owned(), json!(self.card_type));
+        body.insert("position".to_owned(), json!(position));
+        body.insert("name".to_owned(), json!(card.title));
+        if let Some(due) = card.due {
+            body.insert("dueDate".to_owned(), json!(due.to_string()));
+        }
+        if !card.description.is_empty() {
+            body.insert("description".to_owned(), json!(card.description));
+        }
+        let body = Value::Object(body);
         let answer: Answer<Card> = self.signed(|client, credentials| {
             client.send("POST", &path, &body, credentials, Not::Refused)
         })?;
@@ -525,6 +627,99 @@ impl KanbanSource for Planka {
             client.send("PATCH", &path, &body, credentials, Not::Gone)
         })?;
         self.moved(answer.item.task(), &place.column);
+        Ok(())
+    }
+
+    fn can(&self) -> Caps {
+        self.caps
+    }
+
+    fn edit(&mut self, card: &TaskId, edit: &Edit) -> Result<Task> {
+        let mut body = serde_json::Map::new();
+        if let Some(title) = &edit.title {
+            body.insert("name".to_owned(), json!(title));
+        }
+        if let Some(due) = edit.due {
+            body.insert(
+                "dueDate".to_owned(),
+                due.map_or(Value::Null, |d| json!(d.to_string())),
+            );
+        }
+        if let Some(description) = &edit.description {
+            let text = if description.is_empty() {
+                Value::Null
+            } else {
+                json!(description)
+            };
+            body.insert("description".to_owned(), text);
+        }
+        let body = Value::Object(body);
+        let path = format!("/api/cards/{card}");
+        let answer: Answer<Card> = self.signed(|client, credentials| {
+            client.send("PATCH", &path, &body, credentials, Not::Gone)
+        })?;
+        let task = answer.item.task();
+        self.changed(task.clone());
+        Ok(task)
+    }
+
+    fn set_project(
+        &mut self,
+        card: &TaskId,
+        project: Option<&str>,
+        was: Option<&str>,
+    ) -> Result<()> {
+        let base = self.card_labels(card);
+        if let Some(was) = was {
+            let key = name_key(was);
+            let ids: Vec<String> = self
+                .labels
+                .iter()
+                .filter(|(_, n)| name_key(n) == key)
+                .map(|(id, _)| id.clone())
+                .collect();
+            for id in ids {
+                let path = if self.trash.is_some() {
+                    format!("{base}/labelId:{id}")
+                } else {
+                    format!("{base}/{id}")
+                };
+                // Not on the card: nothing to take off.
+                let gone: Result<Value> =
+                    self.signed(|client, credentials| client.delete(&path, credentials, Not::Gone));
+                match gone {
+                    Ok(_) | Err(SourceError::Gone) => {}
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+        if let Some(project) = project {
+            let id = self.label(project)?;
+            let body = json!({"labelId": id});
+            let _: Value = self.signed(|client, credentials| {
+                client.send("POST", &base, &body, credentials, Not::Gone)
+            })?;
+        }
+        Ok(())
+    }
+
+    fn delete(&mut self, card: &TaskId) -> Result<()> {
+        let path = format!("/api/cards/{card}");
+        let _: Value = match self.trash.clone() {
+            // Planka 2: to the board's trash, whence it can be restored.
+            Some(trash) => {
+                let body = json!({"listId": trash});
+                self.signed(|client, credentials| {
+                    client.send("PATCH", &path, &body, credentials, Not::Gone)
+                })?
+            }
+            None => {
+                self.signed(|client, credentials| client.delete(&path, credentials, Not::Gone))?
+            }
+        };
+        for cards in self.columns.values_mut() {
+            cards.retain(|t| t.id != *card);
+        }
         Ok(())
     }
 
@@ -602,6 +797,16 @@ impl Client {
         let answer = signed(request, credentials)
             .content_type("application/json")
             .send(body.to_string());
+        read(answer, path, not)
+    }
+
+    fn delete<T: for<'de> Deserialize<'de>>(
+        &self,
+        path: &str,
+        credentials: &Credentials,
+        not: Not,
+    ) -> Result<T> {
+        let answer = signed(self.agent.delete(self.url(path)), credentials).call();
         read(answer, path, not)
     }
 
@@ -715,6 +920,8 @@ impl<'de> Deserialize<'de> for Id {
 #[derive(Deserialize)]
 struct User {
     #[serde(default)]
+    id: Option<Id>,
+    #[serde(default)]
     name: Option<String>,
     #[serde(default)]
     username: Option<String>,
@@ -751,11 +958,41 @@ struct BoardItem {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Included {
     #[serde(default)]
     lists: Vec<List>,
     #[serde(default)]
     cards: Vec<Card>,
+    #[serde(default)]
+    labels: Vec<Label>,
+    #[serde(default)]
+    card_labels: Vec<CardLabel>,
+    #[serde(default)]
+    board_memberships: Vec<Membership>,
+}
+
+#[derive(Deserialize)]
+struct Label {
+    id: Id,
+    #[serde(default)]
+    name: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CardLabel {
+    card_id: Id,
+    label_id: Id,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Membership {
+    user_id: Id,
+    /// `editor` or `viewer`.
+    #[serde(default)]
+    role: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -782,6 +1019,8 @@ struct Card {
     position: Option<f64>,
     #[serde(default)]
     due_date: Option<String>,
+    #[serde(default)]
+    description: Option<String>,
 }
 
 impl Card {
@@ -792,10 +1031,9 @@ impl Card {
                 .ok()
         });
         Task {
-            id: TaskId::new(self.id.0),
-            title: self.name,
             due,
-            position: self.position.unwrap_or(f64::MAX),
+            description: self.description.unwrap_or_default(),
+            ..Task::new(self.id.0, self.name, self.position.unwrap_or(f64::MAX))
         }
     }
 }

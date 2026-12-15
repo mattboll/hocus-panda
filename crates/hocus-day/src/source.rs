@@ -11,7 +11,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     model::{
-        Calendar, CalendarId, Column, ColumnId, Event, EventId, Place, Task, TaskBoard, TaskId,
+        Calendar, CalendarId, Caps, Column, ColumnId, Edit, Event, EventId, NewCard, Place, Task,
+        TaskBoard, TaskId,
     },
     snapshot::Login,
 };
@@ -160,12 +161,48 @@ pub trait KanbanSource: Send {
     /// The cards of `column`, in its order.
     fn cards(&mut self, column: &ColumnId) -> Result<Vec<Task>>;
 
-    /// A new card titled `title` at the top of `column`.
-    fn create(&mut self, column: &ColumnId, title: &str) -> Result<Task>;
+    /// A new card at the top of `column` (its bottom, when `card` says).
+    fn create(&mut self, column: &ColumnId, card: &NewCard) -> Result<Task>;
 
     /// Moves `card` to `place`: the top of a column (a task ticked into
     /// the done column), or back where it was (unticked).
     fn move_card(&mut self, card: &TaskId, place: &Place) -> Result<()>;
+
+    /// What it can do (#1015): asked after each read of the board (a
+    /// Planka board's role may change).
+    fn can(&self) -> Caps {
+        Caps::BASIC
+    }
+
+    /// `card`'s title, due date or description changed: the card as it
+    /// is now.
+    fn edit(&mut self, card: &TaskId, edit: &Edit) -> Result<Task> {
+        let _ = (card, edit);
+        Err(SourceError::Refused(
+            "this list's cards are not edited".to_owned(),
+        ))
+    }
+
+    /// `card`'s project: the label `project` put on it (made on the board
+    /// when missing), `was` taken off; `None` takes `was` off only.
+    fn set_project(
+        &mut self,
+        card: &TaskId,
+        project: Option<&str>,
+        was: Option<&str>,
+    ) -> Result<()> {
+        let _ = (card, project, was);
+        Err(SourceError::Refused("this list has no projects".to_owned()))
+    }
+
+    /// `card` deleted: to the board's trash where it has one (Planka 2),
+    /// else for good.
+    fn delete(&mut self, card: &TaskId) -> Result<()> {
+        let _ = card;
+        Err(SourceError::Refused(
+            "this list's cards are not deleted".to_owned(),
+        ))
+    }
 
     /// How its server lets the user sign in, once it said; asked after
     /// each read of the board, so it may read it then, once. `None`: not

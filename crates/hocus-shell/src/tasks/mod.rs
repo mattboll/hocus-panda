@@ -471,7 +471,8 @@ fn lines_of(ui: &Ui, day: &Day, now: Instant) -> Lines {
     // Tasks added here, their cards not made yet: the latest first, as
     // the source puts them at its column's top.
     for pending in tasks.pending.iter().rev() {
-        if let Change::Add { title } = &pending.change {
+        if let Change::Add { card, .. } = &pending.change {
+            let title = &card.title;
             let unsaved = ui
                 .adds_unsaved
                 .get(&pending.id)
@@ -575,7 +576,7 @@ fn settle(ui: &mut Ui, day: &Day, now: Instant, motion: bool) {
         tasks.pending.iter().any(|p| match &p.change {
             Change::Tick { task } => tick && task == id,
             Change::Untick { task } => !tick && task == id,
-            Change::Add { .. } | Change::Move { .. } => false,
+            _ => false,
         })
     };
     // Refusals, each said once.
@@ -606,8 +607,12 @@ fn settle(ui: &mut Ui, day: &Day, now: Instant, motion: bool) {
             }
             Change::Tick { task } => (task, false),
             Change::Untick { task } => (task, true),
-            // Offline: kept, the order shown stays the user's (#1003).
-            Change::Move { .. } => continue,
+            // Offline: kept, the order shown stays the user's (#1003);
+            // so are a title, a date, a project the user set (#1015).
+            Change::Move { .. }
+            | Change::Edit { .. }
+            | Change::Project { .. }
+            | Change::Delete { .. } => continue,
         };
         let known = listed(task).cloned().or_else(|| match ui.marks.get(task) {
             Some(
@@ -1241,6 +1246,29 @@ pub fn pressed_elsewhere() {
     wake();
 }
 
+/// The task the field's `text` adds: a due date typed at its end
+/// ("… demain", #1015 spec §3.3) taken out of its title.
+fn added(text: &str, now: &jiff::Zoned) -> Change {
+    match hocus_day::due::typed(text, now) {
+        Some(typed) => {
+            let title = typed.title(text);
+            tracing::debug!(title, due = %typed.due, "a task added, due");
+            Change::Add {
+                card: hocus_day::model::NewCard {
+                    title: title.to_owned(),
+                    due: Some(typed.due),
+                    ..Default::default()
+                },
+                project: None,
+            }
+        }
+        None => {
+            tracing::debug!(title = text, "a task added");
+            Change::add(text)
+        }
+    }
+}
+
 /// A key for the field at `at`, while it holds the keyboard: whether it
 /// took it.
 pub fn field_key(at: &At, pressed: &Pressed) -> bool {
@@ -1252,10 +1280,9 @@ pub fn field_key(at: &At, pressed: &Pressed) -> bool {
     match &pressed.key {
         K::Named(Named::Escape) => close_field("Escape"),
         K::Named(Named::Enter) => {
-            let title = field.text.trim().to_owned();
-            if !title.is_empty() {
-                tracing::debug!(title, "a task added");
-                crate::day::change(Change::Add { title });
+            let text = field.text.trim();
+            if !text.is_empty() {
+                crate::day::change(added(text, &crate::notifications::wall()));
             }
             close_field("Enter");
         }
@@ -1527,6 +1554,27 @@ impl Words {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_day_typed_at_the_end_is_the_tasks_due_date_not_its_title() {
+        let now = jiff::civil::date(2026, 11, 4)
+            .at(14, 0, 0, 0)
+            .to_zoned(jiff::tz::TimeZone::UTC)
+            .expect("a time");
+        let Change::Add { card, project } = added("Appeler Sam demain", &now) else {
+            panic!("an addition");
+        };
+        assert_eq!(card.title, "Appeler Sam");
+        assert_eq!(
+            card.due,
+            Some(hocus_day::due::end_of_day(
+                now.date().tomorrow().expect("a day"),
+                &jiff::tz::TimeZone::UTC
+            ))
+        );
+        assert_eq!(project, None);
+        assert_eq!(added("demain", &now), Change::add("demain"));
+    }
 
     #[test]
     fn a_neighbour_makes_room_past_its_middle_by_4_px_and_the_ends_band() {

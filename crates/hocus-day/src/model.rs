@@ -360,6 +360,131 @@ pub struct Task {
     /// order is by this number, smallest first (Planka's own positions;
     /// the user's manual sort).
     pub position: f64,
+    /// Its description, as its source keeps it (Planka's Markdown), shown
+    /// as plain text (#1015).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    /// Its labels' names (Planka's; the local list's project): the one
+    /// named as a project is its project ([`Task::project_in`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub labels: Vec<String>,
+}
+
+impl Task {
+    /// A task of `title` at `position`, nothing more.
+    pub fn new(id: impl Into<String>, title: impl Into<String>, position: f64) -> Self {
+        Self {
+            id: TaskId::new(id),
+            title: title.into(),
+            due: None,
+            position,
+            description: String::new(),
+            labels: Vec::new(),
+        }
+    }
+
+    /// Its project among `projects`: its first label named as one of them
+    /// (case and accents ignored, #1015 spec §3.8), as `projects` writes it.
+    pub fn project_in<'a>(&self, projects: &'a [String]) -> Option<&'a str> {
+        self.labels.iter().find_map(|label| {
+            let key = name_key(label);
+            projects
+                .iter()
+                .find(|p| name_key(p) == key)
+                .map(String::as_str)
+        })
+    }
+
+    /// Whether it carries `project`'s label.
+    pub fn has_label(&self, project: &str) -> bool {
+        let key = name_key(project);
+        self.labels.iter().any(|l| name_key(l) == key)
+    }
+}
+
+/// A name as names are compared: case and accents ignored (as projects'
+/// are, hocus-link's `name_key`).
+pub fn name_key(name: &str) -> String {
+    use unicode_normalization::UnicodeNormalization as _;
+    name.trim()
+        .nfd()
+        .filter(|c| !unicode_normalization::char::is_combining_mark(*c))
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// What a tasks' source can do (#1015, spec §3.1): what it cannot is not
+/// offered, to the user nor to agents. A board the user only views can
+/// nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub struct Caps {
+    pub add: bool,
+    pub tick: bool,
+    pub order: bool,
+    pub rename: bool,
+    pub due: bool,
+    pub description: bool,
+    pub project: bool,
+    pub delete: bool,
+    pub note: bool,
+}
+
+impl Caps {
+    /// Everything but notes (T3): the local list, a Planka editor's.
+    pub const ALL: Self = Self {
+        add: true,
+        tick: true,
+        order: true,
+        rename: true,
+        due: true,
+        description: true,
+        project: true,
+        delete: true,
+        note: false,
+    };
+    /// Adding, ticking and ordering: what every source did before #1015.
+    pub const BASIC: Self = Self {
+        add: true,
+        tick: true,
+        order: true,
+        rename: false,
+        due: false,
+        description: false,
+        project: false,
+        delete: false,
+        note: false,
+    };
+    /// Reading only.
+    pub const NONE: Self = Self {
+        add: false,
+        tick: false,
+        order: false,
+        rename: false,
+        due: false,
+        description: false,
+        project: false,
+        delete: false,
+        note: false,
+    };
+}
+
+/// A card to make: its title and what comes with it.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct NewCard {
+    pub title: String,
+    pub due: Option<Timestamp>,
+    pub description: String,
+    /// At the column's bottom rather than its top (an agent's, spec §5).
+    pub bottom: bool,
+}
+
+/// What an edit changes of a card; `None`: left as it is.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Edit {
+    pub title: Option<String>,
+    /// `Some(None)` removes the due date.
+    pub due: Option<Option<Timestamp>>,
+    pub description: Option<String>,
 }
 
 /// Tasks in their column's order: by position, then by id.
@@ -442,12 +567,7 @@ mod tests {
 
     #[test]
     fn a_task_moves_right_after_another_or_to_the_top() {
-        let task = |id: &str| Task {
-            id: TaskId::new(id),
-            title: id.to_owned(),
-            due: None,
-            position: 0.0,
-        };
+        let task = |id: &str| Task::new(id, id, 0.0);
         let ids = |tasks: &[Task]| tasks.iter().map(|t| t.id.0.clone()).collect::<Vec<_>>();
         let mut tasks: Vec<Task> = ["a", "b", "c", "d"].into_iter().map(task).collect();
         let id = TaskId::new;
@@ -570,12 +690,7 @@ mod tests {
 
     #[test]
     fn tasks_are_in_their_columns_order() {
-        let task = |id: &str, position: f64| Task {
-            id: TaskId::new(id),
-            title: id.to_owned(),
-            due: None,
-            position,
-        };
+        let task = |id: &str, position: f64| Task::new(id, id, position);
         let mut tasks = vec![
             task("c", 131_070.0),
             task("a", 65_535.0),

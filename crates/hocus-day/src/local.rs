@@ -23,8 +23,10 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    fixture::{move_in, top},
-    model::{BoardId, Column, ColumnId, Place, Task, TaskBoard, TaskId, sort_tasks},
+    fixture::{delete_in, edit_in, label_in, move_in, new_card},
+    model::{
+        BoardId, Caps, Column, ColumnId, Edit, NewCard, Place, Task, TaskBoard, TaskId, sort_tasks,
+    },
     source::{KanbanSource, Result, SourceError},
 };
 
@@ -145,15 +147,10 @@ impl KanbanSource for LocalList {
         Ok(cards)
     }
 
-    fn create(&mut self, column: &ColumnId, title: &str) -> Result<Task> {
+    fn create(&mut self, column: &ColumnId, card: &NewCard) -> Result<Task> {
         self.writable()?;
         let cards = self.columns.entry(column.clone()).or_default();
-        let task = Task {
-            id: new_id(),
-            title: title.to_owned(),
-            due: None,
-            position: top(cards),
-        };
+        let task = new_card(cards, new_id(), card);
         cards.push(task.clone());
         self.write()?;
         Ok(task)
@@ -162,6 +159,34 @@ impl KanbanSource for LocalList {
     fn move_card(&mut self, card: &TaskId, place: &Place) -> Result<()> {
         self.writable()?;
         move_in(&mut self.columns, card, place)?;
+        self.write()
+    }
+
+    fn can(&self) -> Caps {
+        Caps::ALL
+    }
+
+    fn edit(&mut self, card: &TaskId, edit: &Edit) -> Result<Task> {
+        self.writable()?;
+        let task = edit_in(&mut self.columns, card, edit)?;
+        self.write()?;
+        Ok(task)
+    }
+
+    fn set_project(
+        &mut self,
+        card: &TaskId,
+        project: Option<&str>,
+        was: Option<&str>,
+    ) -> Result<()> {
+        self.writable()?;
+        label_in(&mut self.columns, card, project, was)?;
+        self.write()
+    }
+
+    fn delete(&mut self, card: &TaskId) -> Result<()> {
+        self.writable()?;
+        delete_in(&mut self.columns, card)?;
         self.write()
     }
 }
@@ -199,7 +224,13 @@ mod tests {
         let todo = ColumnId::new(TODO);
         let done = ColumnId::new(DONE);
         for title in ["Un", "Deux", "Trois"] {
-            list.create(&todo, title)?;
+            list.create(
+                &todo,
+                &NewCard {
+                    title: title.to_owned(),
+                    ..NewCard::default()
+                },
+            )?;
         }
         // Each at the top.
         assert_eq!(titles(&mut list, TODO), ["Trois", "Deux", "Un"]);
@@ -248,7 +279,13 @@ mod tests {
         let mut list = LocalList::open(Some(file.clone()));
         let todo = ColumnId::new(TODO);
         for title in ["Quatre", "Trois", "Deux", "Un"] {
-            list.create(&todo, title)?;
+            list.create(
+                &todo,
+                &NewCard {
+                    title: title.to_owned(),
+                    ..NewCard::default()
+                },
+            )?;
         }
         let ids: Vec<TaskId> = list.cards(&todo)?.into_iter().map(|t| t.id).collect();
         let place = |at| Place {
@@ -288,7 +325,13 @@ mod tests {
         std::fs::write(&file, "{ not json")?;
         let mut list = LocalList::open(Some(file.clone()));
         assert!(matches!(
-            list.create(&ColumnId::new(TODO), "Un"),
+            list.create(
+                &ColumnId::new(TODO),
+                &NewCard {
+                    title: "Un".to_owned(),
+                    ..NewCard::default()
+                }
+            ),
             Err(SourceError::Invalid(_))
         ));
         assert_eq!(std::fs::read_to_string(&file)?, "{ not json");

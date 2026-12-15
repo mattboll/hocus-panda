@@ -20,6 +20,8 @@ hocus-config.workspace = true
 thiserror.workspace = true
 # Times: instants, dates and the system's time zones; serde for the cache.
 jiff = { workspace = true, features = ["std", "tz-system", "tzdb-zoneinfo", "serde"] }
+# Projects named as labels, compared without case nor accents (#1015).
+unicode-normalization.workspace = true
 serde = { workspace = true, features = ["derive"] }
 # The cache and the local list on disk.
 serde_json.workspace = true
