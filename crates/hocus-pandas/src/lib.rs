@@ -26,6 +26,7 @@
 use std::time::Duration;
 
 pub mod creature;
+pub mod rig;
 
 /// The drawings' view box, `-3 -3.5 126 120.5`: its size.
 pub const VIEW_BOX: (f32, f32) = (126.0, 120.5);
@@ -216,6 +217,26 @@ impl Dress {
                 &drawing.replace(GREEN, PHOSPHOR),
                 &glasses(mood == Mood::Resting),
             ),
+        }
+    }
+}
+
+impl Dress {
+    /// Its layer over the face, for `mood`: none as drawn.
+    fn layer(self, mood: Mood) -> Option<String> {
+        match self {
+            Self::Plain => None,
+            Self::Visor => Some(visor(mood == Mood::Resting)),
+            Self::Glasses => Some(glasses(mood == Mood::Resting)),
+        }
+    }
+
+    /// `drawing`'s green in the theme's.
+    fn tint(self, drawing: &str) -> String {
+        match self {
+            Self::Plain => drawing.to_owned(),
+            Self::Visor => drawing.replace(GREEN, ICE),
+            Self::Glasses => drawing.replace(GREEN, PHOSPHOR),
         }
     }
 }

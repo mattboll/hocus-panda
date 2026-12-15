@@ -151,6 +151,17 @@ fn played(
     }
 }
 
+/// A frame of `actor` on its rig (#946) while it moves and the pandas are
+/// lively, in the theme's dress, and how opaque to draw it; none at rest
+/// (its still drawing is drawn).
+pub fn rigged(actor: &hocus_pandas::rig::Actor) -> Option<(svg::Handle, f32)> {
+    let frame = actor.frame(dress()).filter(|_| lively())?;
+    Some((
+        svg::Handle::from_memory(frame.svg.into_bytes()),
+        frame.alpha,
+    ))
+}
+
 type Key = (Mood, (Duration, u32), Dress, Option<usize>);
 
 /// The last frames made, so that several bars drawing the same panda at

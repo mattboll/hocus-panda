@@ -69,6 +69,8 @@ use super::{
     MINI_PANDA_IN, MINI_RADIUS, MINI_TEXT, MORE_TEXT, Mood, NAME, PANDA, PANDA_GAP, ROW_DOT,
     ROW_PAD, ROW_RADIUS, Row, SAYS, Words,
 };
+use hocus_pandas::rig::Actor;
+
 use crate::pandas::{self, Burst};
 use crate::theme::Ink;
 use crate::{
@@ -485,9 +487,9 @@ pub struct State {
     /// draw), and since when the secretary radiates for one that started.
     waiting: Option<HashSet<u64>>,
     radiating: Option<Instant>,
-    /// The pandas playing their mood (#649), by agent: its row's, or the
-    /// mini item's waiting one.
-    bursts: HashMap<u64, Burst>,
+    /// The pandas moving on their rig (#946), by agent: its row's, or the
+    /// mini item's waiting one; none at rest.
+    pandas: HashMap<u64, Rigged>,
     /// The mini item's waiting agent as last drawn, once it drew.
     mini_waiting: Option<u64>,
     primed_mini: bool,
@@ -818,10 +820,10 @@ impl State {
         self.waiting = Some(waiting);
     }
 
-    /// Agent `id`'s panda plays its mood from `now` (#649), unless it
-    /// plays already: the pointer coming over it replays it once.
+    /// Agent `id`'s panda plays its mood again from `now` (the pointer
+    /// coming over it, an agent that came), unless it moves already.
     fn play(&mut self, id: u64, look: Look, now: Instant) {
-        if self.bursts.get(&id).is_some_and(|b| b.plays(now)) {
+        if self.pandas.contains_key(&id) {
             return;
         }
         tracing::debug!(
@@ -829,14 +831,41 @@ impl State {
             mood = pandas::mood(look).name(),
             "a panda plays its mood"
         );
-        self.bursts.insert(id, Burst::of(pandas::mood(look), now));
+        let mut actor = Actor::still(pandas::mood(look));
+        actor.replay();
+        self.pandas.insert(id, Rigged { actor, at: now });
+    }
+
+    /// Agent `id`'s panda changes from `from`'s mood to `to`'s at `now`
+    /// (#946): the change's choreography, from where it is if it moves.
+    fn change(&mut self, id: u64, from: Look, to: Look, now: Instant) {
+        let (from, to) = (pandas::mood(from), pandas::mood(to));
+        if from == to {
+            let rigged = self.pandas.entry(id).or_insert_with(|| Rigged {
+                actor: Actor::still(to),
+                at: now,
+            });
+            rigged.actor.replay();
+            return;
+        }
+        tracing::debug!(id, from = from.name(), to = to.name(), "a panda changes");
+        let rigged = self.pandas.entry(id).or_insert_with(|| Rigged {
+            actor: Actor::still(from),
+            at: now,
+        });
+        rigged.actor.change(to);
     }
 
     /// The motions over by `now` end; whether one goes on.
     fn tick(&mut self, now: Instant) -> bool {
         self.moving.retain(|_, m| !m.done(now));
         self.leaving.retain(|(_, m)| !m.done(now));
-        self.bursts.retain(|_, b| b.plays(now));
+        let lively = pandas::lively();
+        self.pandas.retain(|_, r| {
+            let dt = now.saturating_duration_since(r.at);
+            r.at = now;
+            lively && r.actor.step(dt)
+        });
         if self
             .radiating
             .is_some_and(|since| !secretary_moves(since, now))
@@ -846,7 +875,7 @@ impl State {
         !self.moving.is_empty()
             || !self.leaving.is_empty()
             || self.radiating.is_some()
-            || !self.bursts.is_empty()
+            || !self.pandas.is_empty()
     }
 }
 
@@ -873,6 +902,8 @@ impl<Message> canvas::Program<Message> for Group {
                     let said = super::said();
                     let agents: HashSet<u64> = said.agents.iter().map(|a| a.id).collect();
                     if layout.rows != state.rows || agents != state.agents {
+                        let before: HashMap<u64, Look> =
+                            state.rows.iter().map(|r| (r.id, r.look)).collect();
                         state.follow(&layout, agents, *now, self.motion);
                         // A panda whose agent changed state, or came,
                         // plays its mood (#649), its hop starting it.
@@ -891,7 +922,10 @@ impl<Message> canvas::Program<Message> for Group {
                                 .map(|r| (r.id, r.look))
                                 .collect();
                             for (id, look) in hopping {
-                                state.play(id, look, *now);
+                                match before.get(&id) {
+                                    Some(&was) => state.change(id, was, look, *now),
+                                    None => state.play(id, look, *now),
+                                }
                             }
                         }
                     }
@@ -1238,14 +1272,7 @@ impl Group {
                 Point::new(square.x + MINI_PANDA_IN, square.y + MINI_PANDA_IN),
                 Size::new(MINI_PANDA, MINI_PANDA),
             );
-            draw_panda(
-                f,
-                place,
-                Look::Waiting,
-                state.bursts.get(&id).copied(),
-                now,
-                alpha,
-            );
+            draw_rigged(f, place, Look::Waiting, state.pandas.get(&id), 1.0, alpha);
         }
         if let Some(badge) = &mini.badge {
             let rect = at(badge.rect);
@@ -1588,8 +1615,13 @@ impl Group {
                     Point::new(left, middle - side / 2.0 + hop),
                     Size::new(side, side),
                 );
-                let burst = state.bursts.get(&row.id).copied();
-                draw_panda(f, place, row.look, burst, now, asleep * shown);
+                let rigged = state.pandas.get(&row.id);
+                // On its rig, the panda hops itself.
+                let place = match rigged {
+                    Some(_) => Rectangle::new(Point::new(place.x, place.y - hop), place.size()),
+                    None => place,
+                };
+                draw_rigged(f, place, row.look, rigged, asleep, shown);
             } else {
                 // Its dot in the panda's place, hopping as it would.
                 f.fill(
@@ -1808,6 +1840,42 @@ pub fn draw_panda(
     f.draw_svg(drawn, svg::Svg::new(drawing).opacity(alpha));
 }
 
+/// A panda on its rig (#946) and since when it was last stepped.
+#[derive(Debug, Clone)]
+struct Rigged {
+    actor: Actor,
+    at: Instant,
+}
+
+/// An agent's panda in the square `place`: a frame of its rig while it
+/// moves (its view box grown by the rig's margin round the same place,
+/// dimmed as it falls asleep), else its still drawing, `asleep` if it
+/// sleeps; `alpha` over it all.
+fn draw_rigged(
+    f: &mut Frame,
+    place: Rectangle,
+    look: Look,
+    rigged: Option<&Rigged>,
+    asleep: f32,
+    alpha: f32,
+) {
+    let Some((drawing, dim)) = rigged.and_then(|r| pandas::rigged(&r.actor)) else {
+        draw_panda(f, place, look, None, Instant::now(), asleep * alpha);
+        return;
+    };
+    let scale = place.width / PANDA_BOX.0;
+    let margin = hocus_pandas::rig::MARGIN * scale;
+    let tall = place.width * PANDA_BOX.1 / PANDA_BOX.0;
+    let drawn = Rectangle::new(
+        Point::new(
+            place.x - margin,
+            place.y + (place.height - tall) / 2.0 - margin,
+        ),
+        Size::new(place.width + 2.0 * margin, tall + 2.0 * margin),
+    );
+    f.draw_svg(drawn, svg::Svg::new(drawing).opacity(dim * alpha));
+}
+
 /// A tool's mark at `at`: its letter on its colour, `size` px, rounded.
 pub fn mark(
     f: &mut Frame,
@@ -1935,17 +2003,33 @@ mod tests {
     #[test]
     fn a_panda_plays_its_mood_once_then_lies_still() {
         let now = Instant::now();
+        let at = |ms| now + Duration::from_millis(ms);
         let mut state = State::default();
         state.play(1, Look::Waiting, now);
-        assert!(state.tick(now + Duration::from_millis(2000)));
-        // Played again while it plays: it is not cut, nor lengthened.
-        state.play(1, Look::Waiting, now + Duration::from_millis(2000));
-        assert_eq!(state.bursts.get(&1).map(|b| b.since), Some(now));
-        // Over by 2.9 s: nothing moves, nothing more is drawn.
-        assert!(!state.tick(now + Duration::from_millis(2900)));
-        assert!(state.bursts.is_empty());
+        assert!(state.tick(at(2000)));
+        // Played again while it moves: it is not cut.
+        state.play(1, Look::Waiting, at(2000));
+        assert!(state.pandas.get(&1).is_some_and(|r| r.actor.moves()));
+        // Still by 6 s: nothing moves, nothing more is drawn.
+        let mut t = 2000;
+        while state.tick(at(t)) && t < 8000 {
+            t += 16;
+        }
+        assert!(t < 6000, "{t} ms");
+        assert!(state.pandas.is_empty());
         // The pointer coming back replays it.
-        state.play(1, Look::Waiting, now + Duration::from_secs(5));
-        assert!(state.tick(now + Duration::from_secs(6)));
+        state.play(1, Look::Waiting, at(9000));
+        assert!(state.tick(at(9016)));
+    }
+
+    #[test]
+    fn a_panda_changes_on_its_rig_from_its_last_mood() {
+        let now = Instant::now();
+        let mut state = State::default();
+        state.change(1, Look::Working, Look::Waiting, now);
+        let actor = &state.pandas.get(&1).expect("rigged").actor;
+        assert_eq!(actor.mood(), hocus_pandas::Mood::Waiting);
+        assert!(actor.moves());
+        assert!(state.tick(now + Duration::from_millis(16)));
     }
 }

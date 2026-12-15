@@ -1,0 +1,200 @@
+use std::time::Duration;
+
+use super::*;
+
+const FRAME: Duration = Duration::from_micros(16_667);
+
+/// `svg` drawn at `scale`, its pixels.
+fn pixels(svg: &str, scale: f32) -> Vec<u8> {
+    let tree = resvg::usvg::Tree::from_str(svg, &resvg::usvg::Options::default()).expect("svg");
+    let size = tree.size();
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(
+        (size.width() * scale).ceil() as u32,
+        (size.height() * scale).ceil() as u32,
+    )
+    .expect("pixmap");
+    resvg::render(
+        &tree,
+        resvg::tiny_skia::Transform::from_scale(scale, scale),
+        &mut pixmap.as_mut(),
+    );
+    pixmap.take()
+}
+
+/// A still drawing in a frame's box: the drawing's grown by the margin.
+fn in_frame_box(still: &str) -> String {
+    let (w, h) = (126.0 + 2.0 * MARGIN, 120.5 + 2.0 * MARGIN);
+    still.replace(
+        "viewBox=\"-3 -3.5 126 120.5\" width=\"126\" height=\"120.5\"",
+        &format!(
+            "viewBox=\"{} {} {w} {h}\" width=\"{w}\" height=\"{h}\"",
+            -3.0 - MARGIN,
+            -3.5 - MARGIN
+        ),
+    )
+}
+
+/// How long `actor` moves, stepped at 60 frames a second (at most 10 s).
+fn moves_for(actor: &mut Actor) -> Duration {
+    let mut t = Duration::ZERO;
+    while actor.step(FRAME) && t < Duration::from_secs(10) {
+        t += FRAME;
+    }
+    t
+}
+
+#[test]
+fn each_mood_at_rest_is_its_still_drawing() {
+    for mood in Mood::ALL {
+        for dress in [Dress::Plain, Dress::Visor, Dress::Glasses] {
+            let rig = Actor::still(mood).draw(dress);
+            let still = in_frame_box(&dress.wear(mood.still(), mood));
+            for scale in [1.0, 42.0 / 126.0 * 2.0, 3.0] {
+                assert!(
+                    pixels(&rig.svg, scale) == pixels(&still, scale),
+                    "{} in {dress:?} at {scale}: the rig at rest is not its drawing",
+                    mood.name()
+                );
+            }
+            assert_eq!(rig.alpha, if mood == Mood::Resting { ASLEEP } else { 1.0 });
+        }
+        assert_eq!(
+            Actor::still(mood).frame(Dress::Plain),
+            None,
+            "nothing drawn at rest"
+        );
+    }
+}
+
+#[test]
+fn every_change_comes_back_to_its_still_drawing_then_draws_nothing() {
+    let agents = [
+        Mood::Working,
+        Mood::Waiting,
+        Mood::Stuck,
+        Mood::Done,
+        Mood::Resting,
+    ];
+    for from in agents {
+        for to in agents {
+            let mut actor = Actor::still(from);
+            actor.change(to);
+            assert!(actor.moves());
+            let mid = actor.clone();
+            let lasts = moves_for(&mut actor);
+            assert!(
+                lasts < Duration::from_secs(6),
+                "{} to {}: {lasts:?}",
+                from.name(),
+                to.name()
+            );
+            assert!(!actor.moves() && actor.mood() == to);
+            assert_eq!(actor.frame(Dress::Plain), None);
+            assert!(!actor.step(FRAME), "nothing more once still");
+            // Its last frame is the still drawing, to the pixel.
+            let mut before = mid;
+            let mut last = None;
+            while before.moves() {
+                last = before.frame(Dress::Plain);
+                before.step(FRAME);
+            }
+            let last = last.expect("frames");
+            let still = in_frame_box(to.still());
+            let (a, b) = (pixels(&last.svg, 1.0), pixels(&still, 1.0));
+            let off = a
+                .iter()
+                .zip(&b)
+                .filter(|(x, y)| x.abs_diff(**y) > 24)
+                .count();
+            assert!(
+                off < 40,
+                "{} to {}: {off} channels off",
+                from.name(),
+                to.name()
+            );
+        }
+    }
+}
+
+#[test]
+fn each_change_moves_as_long_as_measured_on_the_mockup() {
+    // Until the drawing is still again (the spec's "Measured").
+    let lasts = |from: Mood, to: Mood| {
+        let mut actor = Actor::still(from);
+        actor.change(to);
+        moves_for(&mut actor).as_secs_f32()
+    };
+    let near = |s: f32, want: f32| (s - want).abs() < 0.5;
+    let to_waiting = lasts(Mood::Working, Mood::Waiting);
+    let to_stuck = lasts(Mood::Working, Mood::Stuck);
+    let to_done = lasts(Mood::Working, Mood::Done);
+    let to_working = lasts(Mood::Waiting, Mood::Working);
+    let to_resting = lasts(Mood::Done, Mood::Resting);
+    assert!(near(to_waiting, 3.2), "to waiting {to_waiting}");
+    assert!(near(to_stuck, 3.2), "to stuck {to_stuck}");
+    assert!(near(to_done, 3.6), "to done {to_done}");
+    assert!(near(to_working, 3.7), "to working {to_working}");
+    assert!(near(to_resting, 5.2), "to resting {to_resting}");
+    let mut pointer = Actor::still(Mood::Working);
+    pointer.replay();
+    let pointer = moves_for(&mut pointer).as_secs_f32();
+    assert!(near(pointer, 3.0), "the pointer {pointer}");
+}
+
+#[test]
+fn a_change_moves_the_drawing_and_every_frame_is_a_drawing() {
+    for to in [Mood::Waiting, Mood::Stuck, Mood::Done, Mood::Resting] {
+        let mut actor = Actor::still(Mood::Working);
+        actor.change(to);
+        let mut t = Duration::ZERO;
+        let mut moved = false;
+        while let Some(frame) = actor.frame(Dress::Plain) {
+            let tree = resvg::usvg::Tree::from_str(&frame.svg, &resvg::usvg::Options::default());
+            assert!(tree.is_ok(), "{} at {t:?}", to.name());
+            if t == Duration::from_millis(400) {
+                let (a, b) = (
+                    pixels(&frame.svg, 1.0),
+                    pixels(&in_frame_box(to.still()), 1.0),
+                );
+                moved = a != b;
+            }
+            actor.step(Duration::from_millis(50));
+            t += Duration::from_millis(50);
+        }
+        assert!(moved, "{} is not its still drawing mid-change", to.name());
+    }
+}
+
+#[test]
+fn the_motion_is_the_same_at_60_or_30_frames_a_second() {
+    let mut sixty = Actor::still(Mood::Working);
+    let mut thirty = Actor::still(Mood::Working);
+    sixty.change(Mood::Done);
+    thirty.change(Mood::Done);
+    for _ in 0..60 {
+        sixty.step(Duration::from_secs(1) / 60);
+    }
+    for _ in 0..30 {
+        thirty.step(Duration::from_secs(1) / 30);
+    }
+    let near = |a: f32, b: f32| (a - b).abs() < 1e-2;
+    assert!(near(sixty.y, thirty.y) && near(sixty.body.squash.x, thirty.body.squash.x));
+    assert!((0..3).all(|i| near(sixty.hat[i].x, thirty.hat[i].x)));
+    assert!(near(sixty.arms[0].0.x, thirty.arms[0].0.x));
+}
+
+#[test]
+fn a_resting_panda_dims_as_it_falls_asleep() {
+    let mut actor = Actor::still(Mood::Working);
+    actor.change(Mood::Resting);
+    let alpha = |a: &Actor| a.frame(Dress::Plain).map(|f| f.alpha);
+    assert_eq!(alpha(&actor), Some(1.0));
+    for _ in 0..60 {
+        actor.step(FRAME);
+    }
+    assert!(alpha(&actor).is_some_and(|a| a > ASLEEP && a < 1.0));
+    for _ in 0..60 {
+        actor.step(FRAME);
+    }
+    assert!(alpha(&actor).is_some_and(|a| (a - ASLEEP).abs() < 1e-3));
+}
