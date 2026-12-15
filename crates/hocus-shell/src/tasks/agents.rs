@@ -366,7 +366,11 @@ fn answer_of(token: u64, agent: &str, ask: TasksAsk) -> Option<TasksAnswer> {
             let task = &s.tasks[i];
             // Ticked as the user ticks, its box violet.
             others(|o| o.violet.insert(task.id.clone()));
-            super::toggle(&Key::Task(task.id.clone()));
+            // Not "ticked" unless it was: its line closing, or not shown.
+            if !super::toggle(&Key::Task(task.id.clone())) {
+                others(|o| o.violet.remove(&task.id));
+                return refused(format!("task {id:?} cannot be ticked now"));
+            }
             done(
                 json!({ "ticked": id }),
                 task,

@@ -2010,14 +2010,20 @@ impl Bed {
 
     /// The titles of the local list's tasks to do, in its order.
     fn todo(&self) -> Vec<String> {
-        self.local()
-            .ok()
-            .and_then(|l| l["todo"].as_array().cloned())
-            .unwrap_or_default()
-            .iter()
-            .map(|t| t["title"].as_str().unwrap_or_default().to_owned())
-            .collect()
+        todo_in(&self._dir.path().join("state/hocuspanda/tasks.json"))
     }
+}
+
+/// The titles of the tasks to do of the local list's `file`, in its order.
+fn todo_in(file: &Path) -> Vec<String> {
+    std::fs::read_to_string(file)
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .and_then(|l| l["todo"].as_array().cloned())
+        .unwrap_or_default()
+        .iter()
+        .map(|t| t["title"].as_str().unwrap_or_default().to_owned())
+        .collect()
 }
 
 /// Spec #1003 §11 T2: an agent without `tasks` gets `no-tasks` on every
@@ -2222,7 +2228,13 @@ fn an_agents_change_waits_while_a_tasks_menu_or_its_rename_is_open() -> anyhow::
     bed.hp.key(KEY_ESC, false);
     let ticked = claude.answer(&mut bed.hp, id)?["result"].clone();
     assert_eq!(ticked["isError"], false, "{ticked}");
-    assert_eq!(bed.todo(), ["Relire la spec"]);
+    // Answered once ticked as the user ticks; the list's file follows on
+    // the day's thread, not before the answer (#1027).
+    let file = bed._dir.path().join("state/hocuspanda/tasks.json");
+    let written = bed
+        .hp
+        .dispatch_until(WAIT, |_| todo_in(&file) == ["Relire la spec"])?;
+    anyhow::ensure!(written, "not ticked: {:?}", bed.todo());
     Ok(())
 }
 

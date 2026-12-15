@@ -1134,18 +1134,18 @@ fn say(ui: &mut Ui, lines: &Lines) {
 
 /// The box of the line `key` clicked (or `Space` on it): ticked, or
 /// unticked within its 1.5 s; the source told at once.
-pub fn toggle(key: &Key) {
+pub fn toggle(key: &Key) -> bool {
     let Key::Task(id) = key else {
-        return;
+        return false;
     };
     let now = Instant::now();
     let day = crate::day::snapshot();
     let all = ui(|ui| lines_of(ui, &day, now));
     let Some((index, line)) = all.lines.iter().enumerate().find(|(_, l)| l.key == *key) else {
-        return;
+        return false;
     };
     if line.going.is_some() {
-        return;
+        return false;
     }
     let listed = tasks_of(&day).and_then(|s| s.tasks.iter().find(|t| t.id == *id).cloned());
     let change = ui(|ui| {
@@ -1194,6 +1194,7 @@ pub fn toggle(key: &Key) {
             }
         }
     });
+    let toggled = change.is_some();
     if let Some(change) = change {
         let sent = crate::day::change(change);
         ui(|ui| match (ui.marks.get_mut(id), sent) {
@@ -1214,6 +1215,7 @@ pub fn toggle(key: &Key) {
     }
     // Drawn now; the effects' stream waits for the 1.5 s.
     wake();
+    toggled
 }
 
 /// The line `key` moved `way` by the keys, at `at`: its place now among
