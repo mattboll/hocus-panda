@@ -5378,9 +5378,18 @@ What the approved s8b mockup shows for 8.5 B (issue #490; the overview,
   it replaces the dozing resting panda. The group's "Aucun agent en
   cours." has no panda in the bar, so the spec's 110 px breathing one is
   not built.
-- **Not yet built** (next lots): the secretary on the rig (her cut is
-  read and tested already: her ear's colour over 300 ms, her look toward
-  the changed row), the peek by the agent's own panda (in turn). The briefing, the peek, the lock and the compositor's
+- **The secretary on the rig** (her three drawings cut as the agents'
+  pandas, `Actor::secretary`): as her mood changes her ear's colour (and
+  her clipboard's dot) turns over 300 ms behind a blink; waiting, her ear
+  twitches and her head dips. She looks toward a row that changed (from
+  her head's middle, 90 px a full look, 80 ms after, 0.9 s). As the
+  halo's wave passes her, her three rings (the waiting panda's two, in
+  her amber, 0.8 s each over 2.4 s) go out of her ear and she hops twice,
+  0.62 s apart (3.6 px at her 56 px head, then a little lower); in the
+  mini form her badge hops with her. She wears no theme's dress, as
+  before. Not built: her look in the mini form.
+- **Not yet built** (next lots): the peek by the agent's own panda (in
+  turn). The briefing, the peek, the lock and the compositor's
   pandas still play #649's bursts.
 
 ### Weather (#814, 2026-11-19)

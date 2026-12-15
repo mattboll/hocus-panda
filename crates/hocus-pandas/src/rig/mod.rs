@@ -19,7 +19,7 @@ mod cut;
 
 use std::{f32::consts::TAU, sync::OnceLock, time::Duration};
 
-use crate::{Dress, Mood, Part, SETTLE};
+use crate::{Anim, Dress, Ease, Mood, Part, SETTLE, Secretary};
 use cut::{Cut, Layer};
 
 /// Around a frame, the room the rig moves in (drawing units, each side):
@@ -57,6 +57,51 @@ pub const ASLEEP: f32 = 0.55;
 fn cuts() -> &'static [Cut; 6] {
     static CUTS: OnceLock<[Cut; 6]> = OnceLock::new();
     CUTS.get_or_init(|| Mood::ALL.map(|m| cut::cut(m.still())))
+}
+
+/// The secretary's drawings cut: calm, waiting, stuck.
+fn secretary_cuts() -> &'static [Cut; 3] {
+    static CUTS: OnceLock<[Cut; 3]> = OnceLock::new();
+    CUTS.get_or_init(|| {
+        [Secretary::Calm, Secretary::Waiting, Secretary::Stuck].map(|s| cut::cut(s.still()))
+    })
+}
+
+/// The secretary's three rings (4.6): the waiting panda's two rings, in
+/// her ear's amber, sent out while she radiates.
+fn secretary_rings() -> &'static str {
+    static RINGS: OnceLock<String> = OnceLock::new();
+    RINGS.get_or_init(|| {
+        cut_of(Mood::Waiting)
+            .with_head
+            .iter()
+            .filter(|raw| raw.contains("id=\"ring1\""))
+            .map(|raw| raw.replace("stroke=\"#7BC47F\"", "stroke=\"#F5B44A\""))
+            .collect()
+    })
+}
+
+/// Her rings going out, 0.8 s each, over 2.4 s.
+const SECRETARY_RINGS: [Part; 2] = [
+    crate::part("ring1", Anim::Ring, 0.8, Ease::Out, 0.0, (85.0, 33.0)),
+    crate::part("ring2", Anim::Ring, 0.8, Ease::Out, 0.4, (85.0, 33.0)),
+];
+
+/// Her mood as the rig keeps it: the agents' moods stand for hers
+/// (calm as done: awake, not dimmed).
+fn secretary_mood(s: Secretary) -> Mood {
+    match s {
+        Secretary::Calm => Mood::Done,
+        Secretary::Waiting => Mood::Waiting,
+        Secretary::Stuck => Mood::Stuck,
+    }
+}
+
+/// Who the rig draws: an agent's panda, or the secretary (4.6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Who {
+    Agent,
+    Secretary,
 }
 
 fn cut_of(mood: Mood) -> &'static Cut {
@@ -500,6 +545,7 @@ pub struct Actor {
     landed: Option<u32>,
     gravity: f32,
     exit: Exit,
+    who: Who,
 }
 
 /// What [`Actor::base`] gives: the arms' targets, their layers, the hat's
@@ -552,9 +598,79 @@ impl Actor {
             landed: None,
             gravity: 1.0,
             exit: Exit::Here,
+            who: Who::Agent,
         };
         actor.rest();
         actor
+    }
+
+    /// The secretary at rest in `mood`: her still drawing.
+    pub fn secretary(mood: Secretary) -> Self {
+        let mut actor = Self::still(secretary_mood(mood));
+        actor.who = Who::Secretary;
+        actor.rest();
+        actor
+    }
+
+    /// The secretary's mood becomes `to`: her ear's colour turns over
+    /// 300 ms as she blinks; waiting, her ear twitches and her head
+    /// dips. No hop: her rings and hops come with the halo's wave
+    /// ([`Actor::radiate`]).
+    pub fn becomes(&mut self, to: Secretary) {
+        let to = secretary_mood(to);
+        if self.mood == to {
+            return;
+        }
+        self.change = Some(Change {
+            from: self.mood,
+            t0: self.t,
+            timing: &BASE,
+        });
+        self.mood = to;
+        if to == Mood::Waiting {
+            self.hold(Key::Neck, -1.2, 0.0, 0.5, 0.15);
+            self.kick_ears(-260.0);
+        }
+        self.burst = None;
+        self.moving = true;
+    }
+
+    /// The secretary radiates (someone waits, as the halo's wave passes
+    /// her): her three rings go out of her ear and she hops twice, 0.62 s
+    /// apart, `apex` units then a little less.
+    pub fn radiate(&mut self, apex: f32) {
+        self.burst = Some(Burst {
+            mood: Mood::Waiting,
+            t0: self.t,
+            window: 2.4,
+            lasts: 2.4 + SETTLE.as_secs_f32(),
+        });
+        self.jump(apex, 0.08);
+        self.after(0.62, Act::Jump(apex * 0.77, 0.07));
+        self.moving = true;
+    }
+
+    fn cut(&self, mood: Mood) -> &'static Cut {
+        match self.who {
+            Who::Agent => cut_of(mood),
+            Who::Secretary => {
+                let [calm, waiting, stuck] = secretary_cuts();
+                match mood {
+                    Mood::Waiting => waiting,
+                    Mood::Stuck => stuck,
+                    _ => calm,
+                }
+            }
+        }
+    }
+
+    /// The parts its burst in `mood` moves: the props', or her rings.
+    fn parts(&self, mood: Mood) -> Vec<&'static Part> {
+        match self.who {
+            Who::Agent => props(mood).collect(),
+            Who::Secretary if mood == Mood::Waiting => SECRETARY_RINGS.iter().collect(),
+            Who::Secretary => Vec::new(),
+        }
     }
 
     pub fn mood(&self) -> Mood {
@@ -693,6 +809,11 @@ impl Actor {
         self.moving = true;
     }
 
+    /// How high it is off its place now (drawing units, up negative).
+    pub fn rise(&self) -> f32 {
+        if self.moving { self.y } else { 0.0 }
+    }
+
     /// Whether it left (fell out of its place): nothing of it is drawn.
     pub fn gone(&self) -> bool {
         self.exit == Exit::Gone
@@ -772,8 +893,12 @@ impl Actor {
     fn start_burst(&mut self, delay: f32) {
         let mood = self.mood;
         let window = window(mood);
-        let lasts =
-            props(mood).map(|p| ends(p, window)).fold(window, f32::max) + SETTLE.as_secs_f32();
+        let lasts = self
+            .parts(mood)
+            .into_iter()
+            .map(|p| ends(p, window))
+            .fold(window, f32::max)
+            + SETTLE.as_secs_f32();
         self.burst = Some(Burst {
             mood,
             t0: self.t + delay,
@@ -813,7 +938,7 @@ impl Actor {
     }
 
     fn base(&self) -> Base {
-        let to = cut_of(self.mood);
+        let to = self.cut(self.mood);
         let arms_to = [polar(0, to.arms[0]), polar(1, to.arms[1])];
         let Some(change) = self.change else {
             return Base {
@@ -828,7 +953,7 @@ impl Actor {
         };
         let t = self.t - change.t0;
         let timing = change.timing;
-        let from = cut_of(change.from);
+        let from = self.cut(change.from);
         let k = timing.arms.at(t);
         let mix = |a: Arm, b: Arm| Arm {
             a: lerp(a.a, b.a, k),
@@ -878,7 +1003,7 @@ impl Actor {
 
     /// Where `mood`'s hat is with the body as it is now.
     fn hat_at(&self, mood: Mood, head: Head) -> Option<[f32; 3]> {
-        let c = cut_of(mood);
+        let c = self.cut(mood);
         let [mut x, mut y, mut r] = c.hat?;
         match attach(mood) {
             Attach::Head => {
@@ -1119,7 +1244,7 @@ impl Actor {
 
     /// At rest: every part where the still drawing has it.
     fn rest(&mut self) {
-        let c = cut_of(self.mood);
+        let c = self.cut(self.mood);
         (self.change, self.burst) = (None, None);
         self.holds.clear();
         self.later.clear();
@@ -1155,7 +1280,7 @@ impl Actor {
         let mut w = Writer::default();
         let b = &self.body;
         let base = self.base();
-        let base_cut = cut_of(Mood::Waiting);
+        let base_cut = self.cut(Mood::Waiting);
         let [vx, vy, vw, vh] = base_cut.view;
         w.push(&format!(
             "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"{} {} {} {}\" width=\"{}\" height=\"{}\">",
@@ -1179,7 +1304,7 @@ impl Actor {
         // Props behind: leaving (dropping off the lap, fading at the end),
         // coming (rising, overshooting).
         for mood in Mood::ALL {
-            let c = cut_of(mood);
+            let c = self.cut(mood);
             if c.torso_back.is_empty() {
                 continue;
             }
@@ -1209,7 +1334,14 @@ impl Actor {
             if o <= 0.01 {
                 continue;
             }
-            let inner = self.burst_on(mood, &c.torso_back.concat());
+            let mut inner = self.burst_on(mood, &c.torso_back.concat());
+            // The secretary's clipboard's dot turns with her ear.
+            if let (Some(dot), Some(a), Some(b)) =
+                (&c.dot, &self.cut(base.from).dot, &self.cut(base.to).dot)
+            {
+                let mixed = mix_hex(a, b, self.share(|t| t.ear));
+                inner = inner.replace(&format!("fill=\"{dot}\""), &format!("fill=\"{mixed}\""));
+            }
             w.faded(&format!("translate(0 {})", n(dy)), o, &inner);
         }
         // The arms: from the shoulders, on arcs; typing taps; the wave.
@@ -1265,6 +1397,10 @@ impl Actor {
             NECK.1
         );
         w.open(&head_t);
+        // The secretary's pencil, behind her ear.
+        for raw in &base_cut.head_back {
+            w.push(raw);
+        }
         let (lx, ly) = (b.head_x.x, b.head_y.x);
         let ears = format!("translate({} {})", n(-lx * 1.4), n(-ly * 0.8));
         w.group(
@@ -1273,7 +1409,7 @@ impl Actor {
         );
         // The magic ear: its colour and its droop turn with the change.
         let ke = self.share(|t| t.ear);
-        let (ea, eb) = (&cut_of(base.from).ear, &cut_of(base.to).ear);
+        let (ea, eb) = (&self.cut(base.from).ear, &self.cut(base.to).ear);
         let (stroke, width) = if ke < 0.5 {
             (&ea.stroke, &ea.width)
         } else {
@@ -1312,7 +1448,7 @@ impl Actor {
             } else {
                 0.0
             };
-            let c = cut_of(mood);
+            let c = self.cut(mood);
             if eyes {
                 let blink = if base.blink > 0.001 {
                     format!(
@@ -1340,8 +1476,8 @@ impl Actor {
         w.close();
         // The bow, when the mood wears it.
         let bow = lerp(
-            f32::from(u8::from(cut_of(base.from).bow.is_some())),
-            f32::from(u8::from(cut_of(base.to).bow.is_some())),
+            f32::from(u8::from(self.cut(base.from).bow.is_some())),
+            f32::from(u8::from(self.cut(base.to).bow.is_some())),
             self.share(|t| t.bow),
         );
         if bow > 0.01
@@ -1355,7 +1491,7 @@ impl Actor {
         }
         arms_in(&mut w, Layer::Mid);
         // The hat.
-        if cut_of(self.mood).hat.is_some() {
+        if self.cut(self.mood).hat.is_some() {
             w.open(&format!(
                 "translate({} {}) rotate({})",
                 n(self.hat[0].x),
@@ -1398,10 +1534,17 @@ impl Actor {
             &moods[..]
         };
         for &mood in moods {
-            fx(&mut w, mood, &cut_of(mood).with_head, &head_t);
+            fx(&mut w, mood, &self.cut(mood).with_head, &head_t);
+        }
+        if self.who == Who::Secretary
+            && self
+                .burst
+                .is_some_and(|b| b.mood == Mood::Waiting && self.t >= b.t0)
+        {
+            w.group(&head_t, &self.burst_on(Mood::Waiting, secretary_rings()));
         }
         for &mood in moods {
-            let rest = cut_of(mood).arms[1];
+            let rest = self.cut(mood).arms[1];
             let ((cx, cy), rot) = right;
             let at = format!(
                 "translate({} {}) rotate({} {} {})",
@@ -1411,15 +1554,15 @@ impl Actor {
                 n(cx),
                 n(cy)
             );
-            fx(&mut w, mood, &cut_of(mood).with_arm, &at);
+            fx(&mut w, mood, &self.cut(mood).with_arm, &at);
         }
         w.close();
         w.close();
         for &mood in moods {
-            fx(&mut w, mood, &cut_of(mood).world, "");
+            fx(&mut w, mood, &self.cut(mood).world, "");
         }
         // The theme's dress, over the face, moving with the head.
-        if let Some(layer) = dress.layer(self.mood) {
+        if let Some(layer) = dress.layer(self.mood).filter(|_| self.who == Who::Agent) {
             w.group(&head_t, &layer);
         }
         w.push("</svg>");
@@ -1444,7 +1587,7 @@ impl Actor {
             return raw.to_owned();
         };
         let mut raw = raw.to_owned();
-        for part in props(mood) {
+        for part in self.parts(mood) {
             let group = format!("<g id=\"{}\">", part.id);
             if !raw.contains(&group) {
                 continue;

@@ -19,9 +19,12 @@
 //! The secretary heads it (4.6): her head, her ear in the moment's colour,
 //! "AGENTS" and the total over her line; her row tinted amber or orange
 //! when someone waits or is stuck. A click on her opens her briefing,
-//! where "Sources" is. When an agent starts waiting, her ear radiates
-//! twice and she hops twice (1.2 s), once; then she holds still. None of it
-//! with reduced motion or on the CPU.
+//! where "Sources" is. She is on the rig as the agents' pandas (#946):
+//! her ear turns to the moment's colour over 300 ms as she blinks, she
+//! looks toward a row that changed, and when an agent starts waiting her
+//! three rings go out of her ear and she hops twice as the halo's wave
+//! passes her; then she holds still. None of it with reduced motion or
+//! on the CPU.
 //!
 //! "Un autre outil ?" opens the Sources popover, a row's
 //! "Brancher" the consent popover, "Ne rien brancher" declines the tools
@@ -154,28 +157,15 @@ const BADGE_RING: f32 = 2.0;
 const BADGE_RING_COLOUR: Ink = Ink::Dark(Color::from_rgba8(14, 17, 28, 0.95));
 const BADGE_INK: Ink = Ink::Fixed(rgb(0x1C1406));
 const AT_WORK: Ink = Ink::Dark(rgb(0x7C8698));
-/// Her ear's amber, its rings' colour.
-const EAR_WAITING: Ink = Ink::Fixed(rgb(0xF5B44A));
-/// When someone starts waiting, the mockup's keyframes (#503, #649):
-/// three rings out of her ear (`hpRing`, 830 ms `ease-out` each: from
-/// 90 % to nothing, from 0.9 to 1.25 times their size), about 2.5 s,
-/// and two hops at their start (`hpBob`, 600 ms `ease-in-out`, twice:
-/// 3 px up at its middle).
-const RING: Duration = Duration::from_millis(830);
-const RINGS_OUT: u32 = 3;
-const BOB: Duration = Duration::from_millis(600);
-const TWICE: u32 = 2;
-const BOB_UP: f32 = 3.0;
-const EASE_IN_OUT: (f32, f32, f32, f32) = (0.42, 0.0, 0.58, 1.0);
-/// Her drawing's view box, its ear's middle, and its rings: arcs of
-/// radius 15 and 20 round the ear, from 199.9° turning 200° (the
-/// drawing's `A15 15 0 1 1` paths), 2.2 units wide, the outer at 60 %.
+/// Her drawing's view box (#946: she is on the rig too).
 const VIEW: f32 = 120.0;
-const EAR: (f32, f32) = (85.0, 33.0);
-const RINGS: [(f32, f32); 2] = [(15.0, 1.0), (20.0, 0.6)];
-const RING_FROM: f32 = 199.88;
-const RING_TURN: f32 = 200.0;
-const RING_WIDTH: f32 = 2.2;
+/// As someone starts waiting, her first hop (the mockup's: 3.6 px at
+/// her 56 px head), the second a little lower 0.62 s later; her rings
+/// go out meanwhile.
+const HER_HOP: f32 = 4.0 * 0.9 * VIEW / HEAD;
+/// The changed row she looks toward: from her head's middle, 90 px
+/// for a full look; a little later than the others, a little longer.
+const HER_LOOK: (f32, f32) = (0.08, 0.9);
 
 // --- Where the surface goes ------------------------------------------------------
 
@@ -505,9 +495,12 @@ pub struct State {
     leaving: Vec<(Row, Moving)>,
     now: Option<Instant>,
     /// The agents waiting as last drawn (none known before the first
-    /// draw), and since when the secretary radiates for one that started.
+    /// draw).
     waiting: Option<HashSet<u64>>,
-    radiating: Option<Instant>,
+    /// The secretary on her rig while she moves (#946), and her mood as
+    /// last drawn.
+    secretary: Option<Rigged>,
+    her_mood: Option<Mood>,
     /// The pandas moving on their rig (#946), by agent: its row's, or the
     /// mini item's waiting one; none at rest.
     pandas: HashMap<u64, Rigged>,
@@ -558,32 +551,6 @@ impl Wave {
         let k = bezier(WAVE_CURVE, t.min(1.0));
         -0.2 * self.bar + 1.4 * self.bar * k - self.top
     }
-}
-
-/// The secretary's motion at `t` since someone started waiting: her hop
-/// (px, up negative) and her rings' share of their way (0 to 1), while
-/// they run.
-fn secretary_motion(t: Duration) -> (f32, Option<f32>) {
-    let hop = if t < BOB * TWICE {
-        let share = (t.as_secs_f32() / BOB.as_secs_f32()).fract();
-        // Up over its first half, down over its second, each eased.
-        let up = if share < 0.5 {
-            bezier(EASE_IN_OUT, share * 2.0)
-        } else {
-            1.0 - bezier(EASE_IN_OUT, (share - 0.5) * 2.0)
-        };
-        -BOB_UP * up
-    } else {
-        0.0
-    };
-    let rings = (t < RING * RINGS_OUT)
-        .then(|| bezier(EASE_OUT, (t.as_secs_f32() / RING.as_secs_f32()).fract()));
-    (hop, rings)
-}
-
-/// How long the secretary moves.
-fn secretary_moves(since: Instant, now: Instant) -> bool {
-    now.saturating_duration_since(since) < (BOB * TWICE).max(RING * RINGS_OUT)
 }
 
 /// A row's motion: from where it was, its tint and opacity then, since
@@ -736,32 +703,35 @@ pub fn secretary(mood: Mood) -> &'static svg::Handle {
     &drawings[mood as usize]
 }
 
-/// Her ear's two rings over her head drawn at `head`, `share` of their
-/// way out: growing round the ear and fading.
-fn ear_rings(f: &mut Frame, head: Rectangle, share: f32, alpha: f32) {
-    let unit = head.width / VIEW;
-    let scale = 0.9 + 0.35 * share;
-    let shown = 0.9 * (1.0 - share) * alpha;
-    let centre = Point::new(head.x + EAR.0 * unit, head.y + EAR.1 * unit);
-    for (radius, opacity) in RINGS {
-        let ring = Path::new(|p| {
-            p.arc(canvas::path::Arc {
-                center: centre,
-                radius: radius * scale * unit,
-                start_angle: iced::Radians(RING_FROM.to_radians()),
-                end_angle: iced::Radians((RING_FROM + RING_TURN).to_radians()),
-            });
-        });
-        f.stroke(
-            &ring,
-            canvas::Stroke {
-                style: canvas::Style::Solid(faded(EAR_WAITING.get(), shown * opacity)),
-                width: RING_WIDTH * scale * unit,
-                line_cap: canvas::LineCap::Round,
-                ..canvas::Stroke::default()
-            },
-        );
+/// Her mood as the rig knows it.
+fn her(mood: Mood) -> hocus_pandas::Secretary {
+    match mood {
+        Mood::Calm => hocus_pandas::Secretary::Calm,
+        Mood::Waiting => hocus_pandas::Secretary::Waiting,
+        Mood::Stuck => hocus_pandas::Secretary::Stuck,
     }
+}
+
+/// The secretary's head in `head`, in `mood`: a frame of her rig while
+/// she moves (her ear turning, her look, her rings and hops), else her
+/// still drawing.
+fn draw_her(f: &mut Frame, head: Rectangle, mood: Mood, rigged: Option<&Rigged>, alpha: f32) {
+    // She wears no theme's dress: always her own drawing.
+    let frame = rigged
+        .filter(|_| pandas::lively())
+        .and_then(|r| r.actor.frame(crate::pandas::Dress::Plain));
+    let Some(frame) = frame else {
+        f.draw_svg(head, svg::Svg::new(secretary(mood).clone()).opacity(alpha));
+        return;
+    };
+    let unit = head.width / VIEW;
+    let margin = hocus_pandas::rig::MARGIN * unit;
+    let drawn = Rectangle::new(
+        Point::new(head.x - margin, head.y - margin + frame.lift * unit),
+        Size::new(head.width + 2.0 * margin, head.height + 2.0 * margin),
+    );
+    let drawing = svg::Handle::from_memory(frame.svg.into_bytes());
+    f.draw_svg(drawn, svg::Svg::new(drawing).opacity(frame.alpha * alpha));
 }
 
 /// Where a row hidden under the "+ N" line is: the place of the row
@@ -945,10 +915,9 @@ impl State {
             return;
         };
         let middle = wave.middle(now);
-        if wave.rings && middle >= HEADER / 2.0 {
+        let mut radiates = wave.rings && middle >= HEADER / 2.0;
+        if radiates {
             wave.rings = false;
-            tracing::debug!("the secretary radiates");
-            self.radiating = Some(now);
         }
         for row in &self.rows {
             // In the background it stays calm (#831).
@@ -976,11 +945,37 @@ impl State {
             }
         }
         if now.saturating_duration_since(wave.since) >= WAVE {
-            if wave.rings {
-                self.radiating = Some(now);
-            }
+            radiates |= wave.rings;
             self.wave = None;
         }
+        if radiates {
+            self.radiate(now);
+        }
+    }
+
+    /// The secretary radiates from `now`: her rings, her two hops.
+    fn radiate(&mut self, now: Instant) {
+        tracing::debug!("the secretary radiates");
+        self.her(now).actor.radiate(HER_HOP);
+    }
+
+    /// The secretary on her rig, at rest in her mood if she was.
+    fn her(&mut self, now: Instant) -> &mut Rigged {
+        let mood = her(self.her_mood.unwrap_or(Mood::Calm));
+        self.secretary.get_or_insert_with(|| Rigged {
+            actor: Actor::secretary(mood),
+            at: now,
+        })
+    }
+
+    /// Her mood is `mood` at `now`: her ear turns, as she blinks (not as
+    /// the group first draws, nor without `lively` pandas).
+    fn her_mood(&mut self, mood: Mood, now: Instant, lively: bool) {
+        if self.her_mood.is_some_and(|was| was != mood) && lively {
+            tracing::debug!(?mood, "the secretary's ear turns");
+            self.her(now).actor.becomes(her(mood));
+        }
+        self.her_mood = Some(mood);
     }
 
     /// Agent `id`'s panda plays its mood again from `now` (the pointer
@@ -1031,6 +1026,13 @@ impl State {
             return;
         };
         let middle = changed.rect.center_y();
+        let dy = middle - (HEAD_TOP + HEAD / 2.0);
+        self.her(now).actor.look(
+            -0.2,
+            (dy / LOOK_REACH).clamp(-1.0, 1.0),
+            HER_LOOK.0 + delay - 0.05,
+            HER_LOOK.1,
+        );
         for row in layout.rows.iter().filter(|r| r.id != id) {
             // In the background it stays calm (#831).
             if row.look == Look::Background {
@@ -1116,6 +1118,13 @@ impl State {
             r.at = now;
             lively && r.actor.step(dt)
         });
+        if let Some(r) = self.secretary.as_mut() {
+            let dt = now.saturating_duration_since(r.at);
+            r.at = now;
+            if !(lively && r.actor.step(dt)) {
+                self.secretary = None;
+            }
+        }
         if lively {
             self.slide(now);
         }
@@ -1133,19 +1142,13 @@ impl State {
         {
             stale();
         }
-        if self
-            .radiating
-            .is_some_and(|since| !secretary_moves(since, now))
-        {
-            self.radiating = None;
-        }
         !self.moving.is_empty()
             || self.wave.is_some()
             || self.popped.is_some()
             || self.square.is_some()
             || !self.left.is_empty()
             || !self.leaving.is_empty()
-            || self.radiating.is_some()
+            || self.secretary.is_some()
             || !self.pandas.is_empty()
     }
 }
@@ -1274,6 +1277,7 @@ impl<Message> canvas::Program<Message> for Group {
                         state.wave(of, *now, self.wave_room(), false);
                     }
                     state.reminders = Some(reminders);
+                    state.her_mood(layout.mood, *now, self.lively());
                 }
                 if state
                     .hover
@@ -1573,19 +1577,20 @@ impl Group {
             (false, false) => {}
         }
         let now = state.now.unwrap_or_else(Instant::now);
-        let (hop, rings) = state.radiating.map_or((0.0, None), |since| {
-            secretary_motion(now.saturating_duration_since(since))
-        });
         let at = |r: Rectangle| Rectangle::new(Point::new(o.x + r.x, o.y + r.y), r.size());
-        let head = at(mini.head);
-        let head = Rectangle::new(Point::new(head.x, head.y + hop), head.size());
-        f.draw_svg(
-            head,
-            svg::Svg::new(secretary(layout.mood).clone()).opacity(alpha),
+        // Her badge hops with her.
+        let her_hop = state
+            .secretary
+            .as_ref()
+            .filter(|_| pandas::lively())
+            .map_or(0.0, |r| r.actor.rise() * mini.head.width / VIEW);
+        draw_her(
+            f,
+            at(mini.head),
+            layout.mood,
+            state.secretary.as_ref(),
+            alpha,
         );
-        if let Some(share) = rings {
-            ear_rings(f, head, share, alpha);
-        }
         // Who waits the longest (#649), on the amber tint, lit under the
         // pointer.
         if let Some((id, square)) = mini.waiting {
@@ -1625,7 +1630,7 @@ impl Group {
             let rect = Rectangle::new(
                 Point::new(
                     rect.center_x() - size.width / 2.0,
-                    rect.center_y() - size.height / 2.0 + hop,
+                    rect.center_y() - size.height / 2.0 + her_hop,
                 ),
                 size,
             );
@@ -1805,18 +1810,8 @@ impl Group {
             ),
             (false, false) => {}
         }
-        let now = state.now.unwrap_or_else(Instant::now);
-        let (hop, rings) = state.radiating.map_or((0.0, None), |since| {
-            secretary_motion(now.saturating_duration_since(since))
-        });
-        let head = Rectangle::new(Point::new(o.x, o.y + HEAD_TOP + hop), Size::new(HEAD, HEAD));
-        f.draw_svg(
-            head,
-            svg::Svg::new(secretary(layout.mood).clone()).opacity(alpha),
-        );
-        if let Some(share) = rings {
-            ear_rings(f, head, share, alpha);
-        }
+        let head = Rectangle::new(Point::new(o.x, o.y + HEAD_TOP), Size::new(HEAD, HEAD));
+        draw_her(f, head, layout.mood, state.secretary.as_ref(), alpha);
         let x = o.x + HEAD + HEAD_GAP;
         for (ch, at) in kit::spaced(self.words.header(), |ch| {
             kit::measure(ch, LABEL, MANROPE_BOLD)
@@ -2326,28 +2321,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_secretary_rings_three_times_and_hops_twice() {
-        let at = Duration::from_millis;
-        let start = Instant::now();
-        // About 2.5 s in all, once.
-        assert!(secretary_moves(start, start + at(2489)));
-        assert!(!secretary_moves(start, start + at(2490)));
-        assert_eq!(secretary_motion(at(2490)), (0.0, None));
-        // Two hops, 3 px up at their middles, down between them and after.
-        for top in [300, 900] {
-            assert!((secretary_motion(at(top)).0 + BOB_UP).abs() < 0.01);
-        }
-        assert!(secretary_motion(at(600)).0.abs() < 0.01);
-        assert!(secretary_motion(at(1500)).0.abs() < 0.01);
-        // Three rings, each from its start.
-        for start in [0, 830, 1660] {
-            assert!(secretary_motion(at(start)).1.is_some_and(|r| r < 0.01));
-            assert!(
-                secretary_motion(at(start + 829))
-                    .1
-                    .is_some_and(|r| r > 0.99)
-            );
-        }
+    fn her_ear_turns_as_her_mood_changes_not_as_she_first_draws() {
+        let now = Instant::now();
+        let mut state = State::default();
+        // As the group first draws, nothing moves.
+        state.her_mood(Mood::Calm, now, true);
+        assert!(state.secretary.is_none());
+        // Someone waits: her ear turns amber on her rig, then she rests.
+        state.her_mood(Mood::Waiting, now, true);
+        assert!(state.secretary.as_ref().is_some_and(|r| r.actor.moves()));
+        assert!(still_by(&mut state, now, 16) < 3000);
+        assert!(state.secretary.is_none());
+        // Without motion, her still drawing changes at once.
+        state.her_mood(Mood::Stuck, now, false);
+        assert!(state.secretary.is_none());
     }
 
     #[test]
@@ -2425,6 +2412,8 @@ mod tests {
             .filter(|id| state.pandas.get(id).is_some_and(|r| r.actor.moves()))
             .collect();
         assert_eq!(moving, [1, 3]);
+        // She looks too.
+        assert!(state.secretary.as_ref().is_some_and(|r| r.actor.moves()));
         assert!(still_by(&mut state, now, 16) < 4000);
         assert!(state.pandas.is_empty());
     }
@@ -2518,7 +2507,10 @@ mod tests {
         let mut top: HashMap<u64, f32> = HashMap::new();
         let (mut t, mut radiated) = (0, false);
         while state.tick(now + Duration::from_millis(t)) && t < 6000 {
-            radiated |= state.radiating.is_some();
+            radiated |= state
+                .secretary
+                .as_ref()
+                .is_some_and(|r| r.actor.rise() < -1.0);
             for (id, r) in &state.pandas {
                 if let Some(f) = r.actor.frame(crate::pandas::Dress::Plain) {
                     let low = top.entry(*id).or_insert(0.0);
@@ -2538,7 +2530,7 @@ mod tests {
         assert_eq!(lift(4), 0.0);
         // She radiated as it passed her, and it is over.
         assert!(radiated);
-        assert!(state.radiating.is_none() && state.wave.is_none());
+        assert!(state.secretary.is_none() && state.wave.is_none());
         assert!(state.pandas.is_empty());
     }
 
