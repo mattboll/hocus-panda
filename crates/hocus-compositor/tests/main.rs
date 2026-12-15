@@ -173,6 +173,7 @@ mod sharing;
 mod slow_clients;
 mod snow;
 mod soak;
+mod task_agents;
 mod tasks;
 mod theme_shots;
 mod themed_bar;

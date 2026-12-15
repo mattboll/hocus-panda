@@ -450,6 +450,54 @@ impl State {
         }
     }
 
+    /// Types `text` into window `id` with the user's own keyboard, its
+    /// focus brought there first (#1016, "Donner à ▸": the user goes on
+    /// typing in it). A line break is typed as a space, never `Enter`; a
+    /// character no key of the layout types is left out. How many
+    /// characters were typed.
+    pub(crate) fn type_for_user(&mut self, id: WindowId, text: &str) -> usize {
+        let (Some(keyboard), Some(surface)) = (
+            self.seat.get_keyboard(),
+            self.windows
+                .get(&id)
+                .and_then(|m| m.window.wl_surface().map(|s| s.into_owned())),
+        ) else {
+            return 0;
+        };
+        let focus = KeyboardFocus::Wayland(surface);
+        if keyboard.current_focus().as_ref() != Some(&focus) {
+            keyboard.set_focus(self, Some(focus), SERIAL_COUNTER.next_serial());
+        }
+        let chords: Vec<Vec<u32>> = text
+            .chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .filter_map(|c| {
+                let stroke = self.mcp_stroke(char_keysym(c))?;
+                let mut chord = stroke.modifiers().to_vec();
+                chord.push(stroke.code);
+                Some(chord)
+            })
+            .collect();
+        let time = self.mcp_time();
+        for chord in &chords {
+            let presses = chord
+                .iter()
+                .map(|c| (*c, KeyState::Pressed))
+                .chain(chord.iter().rev().map(|c| (*c, KeyState::Released)));
+            for (code, state) in presses {
+                keyboard.input::<(), _>(
+                    self,
+                    Keycode::new(code + XKB_OFFSET),
+                    state,
+                    SERIAL_COUNTER.next_serial(),
+                    time,
+                    |_, _, _| FilterResult::Forward,
+                );
+            }
+        }
+        chords.len()
+    }
+
     /// The chords that type `text` on the layout in effect; or the
     /// character no key types. Every key is looked up before any is
     /// pressed: nothing half-typed.

@@ -969,6 +969,11 @@ impl State {
             ToCompositor::Dnd(on) => self.dnd_said(on),
             ToCompositor::Notes { token, answer } => self.mcp_notes_answered(token, answer),
             ToCompositor::AgentTasks { token, answer } => self.mcp_tasks_answered(token, answer),
+            ToCompositor::GiveTask {
+                agent,
+                task,
+                prompt,
+            } => self.give_task(agent, &task, &prompt),
             ToCompositor::McpReply { card, reply } => self.mcp_reply(card, reply),
             ToCompositor::McpHandBack(agent) => self.mcp_hand_back(&agent),
             ToCompositor::McpErase(agent) => self.mcp_erase(&agent),

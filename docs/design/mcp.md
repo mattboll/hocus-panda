@@ -370,6 +370,17 @@ deleting is the user's.
   snapshot has its card (8 s at most). `hocus mcp` puts its own pids
   (itself, then its parents) in `add_task`'s `from`: the compositor finds
   the window it runs in, and that desktop's project.
+- **The link** (#1016): `claim_task` links the task to the caller's
+  session, kept by the compositor in `$XDG_STATE_HOME/hocuspanda/
+  task-agents.json`; a session holds one task. The user makes it too:
+  a task's menu's "Donner à ▸" lists the running agents whose window the
+  compositor knows (each with its panda and its mood); the one chosen
+  gets its window and the keyboard, the task's prompt typed there on the
+  user's own keyboard (title — description — card's address — `task id:
+  …`, on one line: a line break is typed as a space, never `Enter`; a
+  character no key of the layout types is left out), and the task linked
+  to its session, taken from another agent's if one held it
+  (`give-task`).
 - **What shows**: before a change, for `show-before-ms`, the bar's tasks'
   group ringed in violet 2 px outside, and the task's line when it names
   one; the tag at the top of the focused screen. Its row says "range tes

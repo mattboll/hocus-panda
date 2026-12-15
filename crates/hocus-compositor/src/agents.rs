@@ -1095,6 +1095,11 @@ impl Compositor {
         let agent = from
             .iter()
             .find_map(|pid| self.agents.list.iter().find(|a| a.pids.contains(pid)))?;
+        Self::session_named(agent)
+    }
+
+    /// An agent's session and how the user knows it.
+    fn session_named(agent: &Agent) -> Option<(crate::task_agents::Session, String)> {
         let session = Self::session_of(agent)?;
         let tool = crate::resume::tool_title(&session.source).to_owned();
         let name = agent
@@ -1111,8 +1116,42 @@ impl Compositor {
         Some((session, name))
     }
 
+    /// "Donner à ▸" (#1016, spec #1003 §4.1): task `task` given to agent
+    /// `id` by the user. Its window comes with the keyboard and `prompt` is
+    /// typed there, without `Enter`: the user adds a word and sends. The
+    /// task is linked to the agent's session, the user's choice taking it
+    /// from another agent's. Only an agent whose window is known.
+    pub fn give_task(&mut self, id: u64, task: &str, prompt: &str) {
+        let Some(listed) = self.agents_listed().into_iter().find(|a| a.shown.id == id) else {
+            tracing::debug!(id, "a task given to an agent that is gone");
+            return;
+        };
+        let window = WindowId(listed.shown.window);
+        if listed.shown.window == 0 || !self.windows.contains_key(&window) {
+            tracing::info!(id, "a task given to an agent without a window: not typed");
+            return;
+        }
+        let named = [id, listed.from]
+            .iter()
+            .find_map(|i| self.agents.list.iter().find(|a| a.id == *i))
+            .and_then(Self::session_named);
+        if let Some((session, name)) = named {
+            let links = &mut self.projects.task_agents;
+            if links.task_of(&session) != Some(task) {
+                links.release(task);
+                if links.claim(task, &session, &name).is_ok() {
+                    self.task_agents_changed();
+                }
+            }
+        }
+        self.go_to_agent(id, None);
+        let typed = self.type_for_user(window, prompt);
+        // What is typed is the user's: its length alone.
+        tracing::info!(id, window = window.0, typed, "a task given to an agent");
+    }
+
     /// The task each agent known works on (#1016), by its id.
-    fn agents_on_tasks(&self) -> Vec<(u64, String)> {
+    pub(crate) fn agents_on_tasks(&self) -> Vec<(u64, String)> {
         let links = &self.projects.task_agents;
         self.agents
             .list
