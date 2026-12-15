@@ -104,7 +104,25 @@ pub enum Change {
     /// A task ticked this session unticked: back where it was (else to
     /// the top of the tasks' column).
     Untick { task: TaskId },
+    /// A task moved in the tasks' column (#1003): right after `after`, or
+    /// to the top. Two queued for one task are the last; a tick drops it;
+    /// refused, it is dropped, not tried again (said in
+    /// [`Snapshot::dropped`]).
+    Move { task: TaskId, after: Option<TaskId> },
 }
+
+impl Change {
+    /// The task it changes, if it names one.
+    pub fn task(&self) -> Option<&TaskId> {
+        match self {
+            Self::Add { .. } => None,
+            Self::Tick { task } | Self::Untick { task } | Self::Move { task, .. } => Some(task),
+        }
+    }
+}
+
+/// How many changes refused and dropped a snapshot keeps.
+pub const DROPPED_KEPT: usize = 8;
 
 /// A change's number, as [`crate::Workers::change`] gives it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -141,6 +159,10 @@ pub struct Snapshot {
     pub tasks: Vec<Task>,
     /// Changes queued, in their order.
     pub pending: Vec<Pending>,
+    /// The last changes the source refused that are not tried again (a
+    /// move, #1003), each with why: the latest [`DROPPED_KEPT`], for the
+    /// bar to put the line back and say it.
+    pub dropped: Vec<Pending>,
     /// How its server signs in, once it said (read once a worker runs).
     pub login: Option<Login>,
 }
@@ -157,6 +179,7 @@ impl Snapshot {
             board: None,
             tasks: Vec::new(),
             pending: Vec::new(),
+            dropped: Vec::new(),
             login: None,
         }
     }

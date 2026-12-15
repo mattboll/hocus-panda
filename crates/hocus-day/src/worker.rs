@@ -30,8 +30,8 @@ use crate::{
     Clock,
     config::Over,
     model::{
-        Calendar, CalendarId, Event, EventId, Place, Task, TaskBoard, TaskId, sort_events,
-        sort_tasks,
+        Calendar, CalendarId, Event, EventId, Place, Spot, Task, TaskBoard, TaskId, move_task,
+        sort_events, sort_tasks,
     },
     snapshot::{Account, Change, ChangeId, Holds, MonthState, Pending, Snapshot, State, Update},
     source::{CalendarSource, ColumnNames, Columns, KanbanSource, Range, SourceError, SyncToken},
@@ -341,9 +341,13 @@ impl Worker {
     // --- Changes ------------------------------------------------------------------
 
     /// `change` queued; a tick and its untick, both not sent, undo each
-    /// other.
+    /// other; a move not sent is dropped by a later move of its task (the
+    /// last is the one the user meant) or its tick (#1003).
     fn queue(&mut self, id: ChangeId, change: Change) {
         let pending = &mut self.snapshot.pending;
+        if let Change::Move { task, .. } | Change::Tick { task } = &change {
+            pending.retain(|p| !matches!(&p.change, Change::Move { task: t, .. } if t == task));
+        }
         let undone = match &change {
             Change::Tick { task } => pending
                 .iter()
@@ -351,7 +355,7 @@ impl Worker {
             Change::Untick { task } => pending
                 .iter()
                 .position(|p| matches!(&p.change, Change::Tick { task: t } if t == task)),
-            Change::Add { .. } => None,
+            Change::Add { .. } | Change::Move { .. } => None,
         };
         match undone {
             Some(i) => {
@@ -387,6 +391,19 @@ impl Worker {
                     tracing::info!(account = self.id(), change = ?p.change, "a change dropped: its task is no more");
                     done = true;
                 }
+                Err(error)
+                    if matches!(p.change, Change::Move { .. })
+                        && !matches!(error, SourceError::Offline(_) | SourceError::SignIn(_)) =>
+                {
+                    // Put back and dropped (spec §10 9): the user moves it
+                    // again if they still mean it.
+                    tracing::info!(account = self.id(), change = ?p.change, %error, "a move refused: dropped");
+                    p.refused = Some(error);
+                    let dropped = &mut self.snapshot.dropped;
+                    dropped.push(p);
+                    let over = dropped.len().saturating_sub(crate::snapshot::DROPPED_KEPT);
+                    dropped.drain(..over);
+                }
                 Err(error) => {
                     tracing::info!(account = self.id(), change = ?p.change, %error, "a change refused: kept");
                     if matches!(error, SourceError::Offline(_) | SourceError::SignIn(_)) {
@@ -411,12 +428,18 @@ impl Worker {
         match change {
             Change::Add { title } => source.create(&columns.add.id, title).map(|_| ()),
             Change::Tick { task } => {
-                if let Some(t) = self.snapshot.tasks.iter().find(|t| t.id == *task) {
+                let tasks = &self.snapshot.tasks;
+                if let Some(i) = tasks.iter().position(|t| t.id == *task) {
+                    // Back after the card above it, for an untick.
+                    let at = match i.checked_sub(1).and_then(|above| tasks.get(above)) {
+                        Some(above) => Spot::After(above.id.clone()),
+                        None => Spot::Top,
+                    };
                     self.places.insert(
                         task.clone(),
                         Place {
                             column: columns.tasks.id.clone(),
-                            position: Some(t.position),
+                            at,
                         },
                     );
                 }
@@ -424,17 +447,37 @@ impl Worker {
                     task,
                     &Place {
                         column: columns.done.id.clone(),
-                        position: None,
+                        at: Spot::Top,
                     },
                 )
             }
             Change::Untick { task } => {
                 let place = self.places.get(task).cloned().unwrap_or(Place {
                     column: columns.tasks.id.clone(),
-                    position: None,
+                    at: Spot::Top,
                 });
                 source.move_card(task, &place)?;
                 self.places.remove(task);
+                Ok(())
+            }
+            Change::Move { task, after } => {
+                // Resolved against the column as last read: a task, or the
+                // card it goes after, no longer in it drops the move.
+                let tasks = &self.snapshot.tasks;
+                let listed = |id: &TaskId| tasks.iter().any(|t| t.id == *id);
+                if !listed(task) || after.as_ref().is_some_and(|a| !listed(a)) {
+                    return Err(SourceError::Gone);
+                }
+                let at = after.clone().map_or(Spot::Top, Spot::After);
+                source.move_card(
+                    task,
+                    &Place {
+                        column: columns.tasks.id.clone(),
+                        at,
+                    },
+                )?;
+                // Shown so until the next read, which may not answer.
+                move_task(&mut self.snapshot.tasks, task, after.as_ref());
                 Ok(())
             }
         }

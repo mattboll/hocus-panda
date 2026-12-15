@@ -62,7 +62,7 @@ use crate::{
     Clock,
     model::{
         AccountId, Answer, BoardId, Calendar, CalendarId, Colour, Column, ColumnId, Event, EventId,
-        FreeBusy, Place, Status, Task, TaskBoard, TaskId, When, sort_tasks,
+        FreeBusy, Place, Spot, Status, Task, TaskBoard, TaskId, When, after_position, sort_tasks,
     },
     source::{CalendarSource, KanbanSource, Listing, Range, Result, SourceError},
 };
@@ -612,7 +612,12 @@ pub(crate) fn move_in(
     }
     let mut task = task.ok_or(SourceError::Gone)?;
     let cards = columns.entry(place.column.clone()).or_default();
-    task.position = place.position.unwrap_or_else(|| top(cards));
+    sort_tasks(cards);
+    task.position = match &place.at {
+        Spot::Top => None,
+        Spot::After(after) => after_position(cards, card, after, STEP),
+    }
+    .unwrap_or_else(|| top(cards));
     cards.push(task);
     Ok(())
 }

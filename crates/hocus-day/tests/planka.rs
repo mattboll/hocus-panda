@@ -52,6 +52,8 @@ struct Board {
     offline: bool,
     /// `/api/bootstrap`'s `oidc`: none, or whether it is enforced.
     oidc: Option<bool>,
+    /// The token's user only views the board: its writes get `403`.
+    viewer: bool,
     lists: Vec<List>,
     cards: Vec<Card>,
     /// What it was asked to change: `POST …` and `PATCH …` with their
@@ -170,6 +172,7 @@ impl Fake {
             http_only: None,
             offline: false,
             oidc: None,
+            viewer: false,
             lists: vec![
                 List {
                     id: "10",
@@ -374,6 +377,12 @@ fn answer(
             board
                 .asked
                 .push((format!("PATCH /api/cards/{id}"), body.clone()));
+            if board.viewer {
+                return (
+                    403,
+                    json!({"code": "E_FORBIDDEN", "problems": ["Not enough rights"]}),
+                );
+            }
             let Some(list) = body["listId"].as_str().map(str::to_owned) else {
                 return (422, json!({"code": "E_UNPROCESSABLE_ENTITY"}));
             };
@@ -807,5 +816,143 @@ fn the_tasks_account_is_the_one_the_workers_start() -> anyhow::Result<()> {
         .ok_or_else(|| anyhow::anyhow!("an account"))?;
     assert_eq!(account.id.as_str(), "planka-tasks-planka.example.org-1234");
     assert_eq!(entry.kind, config::TaskKind::Planka);
+    Ok(())
+}
+
+// --- Reordering (#1003, T1) ---------------------------------------------------------------
+
+fn patches(fake: &Fake) -> Vec<(String, Value)> {
+    fake.asked()
+        .into_iter()
+        .filter(|(what, _)| what.starts_with("PATCH"))
+        .collect()
+}
+
+fn moved(task: &str, after: Option<&str>) -> Change {
+    Change::Move {
+        task: TaskId::new(task),
+        after: after.map(TaskId::new),
+    }
+}
+
+/// Spec §11 T1: one `PATCH`, its position between `top()` and the former
+/// first's.
+#[test]
+fn a_move_to_the_top_sends_one_patch_above_the_first() -> anyhow::Result<()> {
+    let fake = sprint()?;
+    let mut run = start(&planka(&fake, ""), Some(TOKEN))?;
+    run.until(fresh)?;
+    run.change(moved("c3", None));
+    let tasks = run.until(|s| s.pending.is_empty() && titles(s)[0] == "Écrire le bilan")?;
+    assert_eq!(
+        titles(&tasks),
+        ["Écrire le bilan", "Relire la spec", "Appeler Sam"]
+    );
+    assert_eq!(fake.ids("11"), ["c3", "c1", "c2"]);
+    let asked = patches(&fake);
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert_eq!(asked[0].0, "PATCH /api/cards/c3");
+    assert_eq!(asked[0].1["listId"], "11");
+    let position = asked[0].1["position"].as_f64().unwrap_or(-1.0);
+    assert!(position > 0.0 && position < 65536.0, "{position}");
+    Ok(())
+}
+
+/// Spec §2.6 (a filtered view, the bottom): a move after a card is
+/// halfway to the one that follows it, whatever lies between in the view;
+/// after the last, the last's + 65536; no other card is touched.
+#[test]
+fn a_move_after_a_card_goes_halfway_to_the_next_and_past_the_last() -> anyhow::Result<()> {
+    let fake = sprint()?;
+    let mut run = start(&planka(&fake, ""), Some(TOKEN))?;
+    run.until(fresh)?;
+    // As a view showing c1 and c3 only would: c3 right after c1.
+    run.change(moved("c3", Some("c1")));
+    run.until(|s| s.pending.is_empty() && titles(s)[1] == "Écrire le bilan")?;
+    assert_eq!(fake.ids("11"), ["c1", "c3", "c2"]);
+    run.change(moved("c1", Some("c2")));
+    run.until(|s| s.pending.is_empty() && titles(s)[2] == "Relire la spec")?;
+    assert_eq!(fake.ids("11"), ["c3", "c2", "c1"]);
+    let asked = patches(&fake);
+    assert_eq!(asked.len(), 2, "{asked:?}");
+    assert_eq!(asked[0].1, json!({"listId": "11", "position": 98304.0}));
+    assert_eq!(asked[1].1, json!({"listId": "11", "position": 196608.0}));
+    Ok(())
+}
+
+/// Spec §11 T1: a card moved by another client between the drag and the
+/// send; the task still lands after the card it was dropped after. And
+/// two moves of one task queued offline send one `PATCH`, the last.
+#[test]
+fn moves_queued_offline_send_the_last_after_the_card_wherever_it_went() -> anyhow::Result<()> {
+    let fake = sprint()?;
+    let mut run = start(&planka(&fake, ""), Some(TOKEN))?;
+    run.until(fresh)?;
+    fake.with(|b| b.offline = true);
+    run.change(moved("c1", Some("c3")));
+    run.change(moved("c1", Some("c2")));
+    let kept = run.until(|s| {
+        s.pending.len() == 1
+            && s.pending
+                .iter()
+                .all(|p| matches!(p.refused, Some(SourceError::Offline(_))))
+    })?;
+    assert_eq!(kept.pending[0].change, moved("c1", Some("c2")));
+    // Meanwhile another client puts c2 at the top.
+    fake.with(|b| {
+        if let Some(c) = b.cards.iter_mut().find(|c| c.id == "c2") {
+            c.position = 1024.0;
+        }
+    });
+    fake.with(|b| b.offline = false);
+    run.workers.refresh();
+    let tasks =
+        run.until(|s| fresh(s) && s.pending.is_empty() && titles(s)[1] == "Relire la spec")?;
+    assert_eq!(
+        titles(&tasks),
+        ["Appeler Sam", "Relire la spec", "Écrire le bilan"]
+    );
+    assert_eq!(fake.ids("11"), ["c2", "c1", "c3"]);
+    let asked = patches(&fake);
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert_eq!(asked[0].0, "PATCH /api/cards/c1");
+    Ok(())
+}
+
+/// Spec §2.3, §10 9: a `403` on a move drops it (said in `dropped`),
+/// nothing more is sent; a move queued then its task ticked is dropped.
+#[test]
+fn a_refused_move_is_dropped_and_a_tick_drops_a_queued_move() -> anyhow::Result<()> {
+    let fake = sprint()?;
+    let mut run = start(&planka(&fake, ""), Some(TOKEN))?;
+    run.until(fresh)?;
+    fake.with(|b| b.viewer = true);
+    run.change(moved("c2", None));
+    let refused = run.until(|s| s.pending.is_empty() && !s.dropped.is_empty())?;
+    assert_eq!(refused.dropped[0].change, moved("c2", None));
+    assert!(matches!(
+        refused.dropped[0].refused,
+        Some(SourceError::Refused(_))
+    ));
+    assert_eq!(fake.ids("11"), ["c1", "c2", "c3"]);
+    run.workers.refresh();
+    run.until(|s| fresh(s) && s.pending.is_empty())?;
+    assert_eq!(patches(&fake).len(), 1, "not tried again");
+    // Offline, a move then the task's tick: the tick alone is sent.
+    fake.with(|b| {
+        b.viewer = false;
+        b.offline = true;
+    });
+    run.change(moved("c3", None));
+    run.change(Change::Tick {
+        task: TaskId::new("c3"),
+    });
+    run.until(|s| s.pending.len() == 1)?;
+    fake.with(|b| b.offline = false);
+    run.workers.refresh();
+    run.until(|s| fresh(s) && s.pending.is_empty() && s.tasks.len() == 2)?;
+    let asked = patches(&fake);
+    assert_eq!(asked.len(), 2, "{asked:?}");
+    assert_eq!(asked[1].1["listId"], "12");
     Ok(())
 }

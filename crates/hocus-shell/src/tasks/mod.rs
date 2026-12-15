@@ -416,7 +416,7 @@ fn settle(ui: &mut Ui, day: &Day, now: Instant, motion: bool) {
         tasks.pending.iter().any(|p| match &p.change {
             Change::Tick { task } => tick && task == id,
             Change::Untick { task } => !tick && task == id,
-            Change::Add { .. } => false,
+            Change::Add { .. } | Change::Move { .. } => false,
         })
     };
     // Refusals, each said once.
@@ -447,6 +447,8 @@ fn settle(ui: &mut Ui, day: &Day, now: Instant, motion: bool) {
             }
             Change::Tick { task } => (task, false),
             Change::Untick { task } => (task, true),
+            // Offline: kept, the order shown stays the user's (#1003).
+            Change::Move { .. } => continue,
         };
         let known = listed(task).cloned().or_else(|| match ui.marks.get(task) {
             Some(
