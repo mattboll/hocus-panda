@@ -1470,3 +1470,126 @@ fn a_move_in_the_local_list_is_its_files_order() -> anyhow::Result<()> {
     assert_eq!(bed.hp.tasks_commits(), commits, "the list drew at rest");
     Ok(())
 }
+
+/// Where the popover's list is on its surface, as a "shows it" line says.
+fn list_at(line: &str) -> Option<(f64, f64)> {
+    let at = line.split("list_at=").nth(1)?.split_whitespace().next()?;
+    let (x, y) = at.split_once(',')?;
+    Some((x.parse().ok()?, y.parse().ok()?))
+}
+
+/// The popover's lines' tops in its list, from their titles' rows: 30 px,
+/// 18 more a row past the first.
+fn popover_tops(line: &str) -> Vec<f64> {
+    let mut top = 0.0;
+    titles(line)
+        .iter()
+        .map(|(rows, _)| {
+            let at = top;
+            top += f64::from(30 + 18 * (rows - 1));
+            at
+        })
+        .collect()
+}
+
+impl Bed {
+    /// The pointer from `from` to `to` in steps of 6 px, a frame apart,
+    /// the left button held from the start; let go at the end if `drop`.
+    fn drag(&mut self, from: (f64, f64), to: (f64, f64), drop: bool) -> anyhow::Result<()> {
+        common::point(&mut self.hp, from)?;
+        wait(&mut self.hp, Duration::from_millis(60))?;
+        self.hp.button(BTN_LEFT, true);
+        let steps = ((to.1 - from.1).abs().max((to.0 - from.0).abs()) / 6.0)
+            .ceil()
+            .max(1.0);
+        for i in 1..=steps as u32 {
+            let t = f64::from(i) / steps;
+            self.hp
+                .pointer_move(from.0 + (to.0 - from.0) * t, from.1 + (to.1 - from.1) * t);
+            wait(&mut self.hp, Duration::from_millis(16))?;
+        }
+        if drop {
+            self.hp.button(BTN_LEFT, false);
+        }
+        Ok(())
+    }
+
+    /// Nothing more drawn by the group nor the popover for 2 s.
+    fn draws_nothing(&mut self) -> anyhow::Result<()> {
+        common::at_rest(&mut self.hp)?;
+        wait(&mut self.hp, Duration::from_millis(500))?;
+        let drawn = (self.hp.tasks_commits(), self.hp.popover_commits());
+        wait(&mut self.hp, Duration::from_secs(2))?;
+        anyhow::ensure!(
+            (self.hp.tasks_commits(), self.hp.popover_commits()) == drawn,
+            "it drew at rest"
+        );
+        Ok(())
+    }
+}
+
+/// Spec §11 T1: the 5th task dragged above the 1st in the popover: the
+/// others make room while it moves; dropped, it is first, written once,
+/// said; the bar's group shows it first and its former third goes into
+/// "+ N". `Esc` while one is held puts it back, nothing written. At rest
+/// after, nothing draws.
+#[test]
+fn dragging_the_5th_above_the_1st_in_the_popover_makes_it_first() -> anyhow::Result<()> {
+    let Some(mut bed) = Bed::start("drag-popover", "1920x1080", WITH_TASKS, SEVEN)? else {
+        return Ok(());
+    };
+    bed.group_after(0, &["more=+ 4 autres"])?;
+    let from = bed.mark();
+    bed.click_item("TasksMore")?;
+    let popover = bed.popover()?;
+    let shows = bed.logged_after(from, &["the tasks' popover shows it", "list_at="])?;
+    let (x, y) = list_at(&shows).ok_or_else(|| anyhow::anyhow!("no list: {shows}"))?;
+    let tops = popover_tops(&shows);
+    let left = f64::from(popover.x) + x + 80.0;
+    let line = |i: usize| f64::from(popover.y) + y + tops[i] + 15.0;
+    // `Esc` while held: back in its place, nothing written.
+    let held = bed.mark();
+    bed.drag((left, line(4)), (left, line(2)), false)?;
+    bed.logged_after(held, &["a task is lifted by the hand"])?;
+    bed.logged_after(held, &["a task held makes room", "slot=2"])?;
+    bed.press(KEY_ESC);
+    bed.logged_after(held, &["a task held goes back"])?;
+    bed.logged_after(held, &["a task held is let go", "moved=false"])?;
+    bed.hp.button(BTN_LEFT, false);
+    assert!(bed.moves_since(held).is_empty(), "written");
+    assert_eq!(
+        common::drawn_popovers(&bed.hp).len(),
+        1,
+        "the popover closed"
+    );
+    // Up above the first, the others making room one by one.
+    let from = bed.mark();
+    bed.drag((left, line(4)), (left, line(0) - 12.0), false)?;
+    for slot in ["slot=3", "slot=2", "slot=1", "slot=0"] {
+        bed.logged_after(from, &["a task held makes room", slot])?;
+    }
+    let dropped = bed.mark();
+    bed.hp.button(BTN_LEFT, false);
+    bed.logged_after(
+        dropped,
+        &[
+            "a task dropped by the hand",
+            "« Réserver la salle » déplacée en 1re position sur 7",
+        ],
+    )?;
+    bed.group_after(
+        dropped,
+        &[
+            "rows=[Cocher « Réserver la salle »; Cocher « Relire la spec »; Cocher « Écrire le \
+             ticket »]",
+            "more=+ 4 autres",
+        ],
+    )?;
+    bed.logged_after(
+        dropped,
+        &["the day holds", "tasks=7=[t5 «Réserver la salle»; t1 «"],
+    )?;
+    let moves = bed.moves_since(from);
+    assert_eq!(moves.len(), 1, "{moves:?}");
+    bed.draws_nothing()
+}

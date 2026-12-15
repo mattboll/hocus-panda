@@ -42,7 +42,7 @@ use hocus_link::{EDGE, Form, TASKS_NAMESPACE};
 use iced::{
     Color, Point, Rectangle, Renderer, Size, Vector, keyboard, mouse,
     widget::{
-        canvas::{self, Frame, Geometry, Path, Stroke},
+        canvas::{self, Frame, Geometry, Path, Stroke, gradient},
         text::Alignment,
     },
     window,
@@ -101,6 +101,14 @@ const TITLE: f32 = 13.0;
 const UNSAVED: f32 = 12.0;
 pub const UNSAVED_INK: Ink = Ink::Dark(rgb(0xF7A77A));
 /// "+ N autres": 20 px, 12.5 px, a button 6 px past its text each side.
+/// A refused move's label (#1003): amber, over a fade of the glass.
+pub const UNMOVED_INK: Ink = Ink::Dark(rgb(0xF5C46E));
+const UNMOVED_PAD: f32 = 3.0;
+const UNMOVED_FADE: f32 = 24.0;
+const UNMOVED_GLASS: f32 = 0.92;
+/// A line taken by the hand: its glass and its rim.
+const LIFTED_FILL: Ink = Ink::Dark(Color::from_rgba8(255, 255, 255, 0.10));
+const LIFTED_RIM: Ink = Ink::Dark(Color::from_rgba8(255, 255, 255, 0.18));
 const MORE: f32 = 20.0;
 const MORE_TEXT: f32 = 12.5;
 const MORE_OUT: f32 = 6.0;
@@ -816,6 +824,107 @@ pub fn unsaved(f: &mut Frame, words: Words, at: Point, alpha: f32) {
     ));
 }
 
+/// A refused move's amber "Pas enregistré" (#1003, spec §2.3) at its
+/// line's top right (`right`: the line's right and top), `size` px, over
+/// a fade of the glass: the title stays under it.
+pub fn unmoved(f: &mut Frame, words: Words, right: Point, size: f32, alpha: f32) {
+    let said = words.unsaved();
+    let width = kit::measure(said, size, MANROPE) + 2.0 * UNMOVED_PAD;
+    let height = size + 2.0 * UNMOVED_PAD;
+    let left = right.x - width - UNMOVED_FADE;
+    let glass = crate::theme::Ink::Token(|t| t.popover_bottom).get();
+    let fade = gradient::Linear::new(
+        Point::new(left, right.y),
+        Point::new(left + UNMOVED_FADE, right.y),
+    )
+    .add_stop(0.0, Color { a: 0.0, ..glass })
+    .add_stop(1.0, faded(glass, alpha * UNMOVED_GLASS));
+    f.fill_rectangle(
+        Point::new(left, right.y),
+        Size::new(UNMOVED_FADE, height),
+        fade,
+    );
+    f.fill_rectangle(
+        Point::new(left + UNMOVED_FADE, right.y),
+        Size::new(width, height),
+        faded(glass, alpha * UNMOVED_GLASS),
+    );
+    f.fill_text(kit::text(
+        said.to_owned(),
+        Point::new(right.x - UNMOVED_PAD, right.y + height / 2.0),
+        size,
+        faded(UNMOVED_INK.get(), alpha),
+        Alignment::Right,
+    ));
+}
+
+/// How a line taken by the hand shows (#1003, spec §2.1, §2.5).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Lifted {
+    /// Its scale, about the pointer.
+    pub scale: f32,
+    /// Its shadow: down by, blurred over, how dark.
+    pub shadow: (f32, f32, f32),
+    pub radius: f32,
+}
+
+/// The popover's: 1.025, a shadow 0 10 28 px black 45 %.
+pub const POPOVER_LIFT: Lifted = Lifted {
+    scale: 1.025,
+    shadow: (10.0, 28.0, 0.45),
+    radius: 8.0,
+};
+/// The bar's: 1.03, a shadow 0 6 16 px 40 %.
+pub const BAR_LIFT: Lifted = Lifted {
+    scale: 1.03,
+    shadow: (6.0, 16.0, 0.40),
+    radius: 6.0,
+};
+
+/// A line taken by the hand at `rect`: `lift` of the way up (0 to 1, the
+/// lift spring's), scaled about `about`, its glass lighter (`0.10`), an
+/// 18 % rim, a shadow under it; `inside` draws its box and title.
+pub fn lifted(
+    f: &mut Frame,
+    rect: Rectangle,
+    look: Lifted,
+    lift: f32,
+    about: Point,
+    inside: impl FnOnce(&mut Frame),
+) {
+    let scale = 1.0 + (look.scale - 1.0) * lift;
+    f.with_save(|f| {
+        f.translate(Vector::new(about.x, about.y));
+        f.scale(scale);
+        f.translate(Vector::new(-about.x, -about.y));
+        // The shadow: rings spreading out, lighter as they go (no blur on
+        // the CPU).
+        let (down, blur, dark) = look.shadow;
+        const RINGS: usize = 6;
+        for i in 0..RINGS {
+            let spread = blur / 2.0 * (i + 1) as f32 / RINGS as f32;
+            let ring = Rectangle::new(
+                Point::new(rect.x - spread, rect.y + down * lift - spread),
+                Size::new(rect.width + 2.0 * spread, rect.height + 2.0 * spread),
+            );
+            // Stacked, the rings make it `dark` under the line.
+            let a = dark * lift / RINGS as f32;
+            f.fill(
+                &kit::rounded(ring, look.radius + spread),
+                Color::from_rgba(0.0, 0.0, 0.0, a),
+            );
+        }
+        f.fill(&kit::rounded(rect, look.radius), LIFTED_FILL.get());
+        f.stroke(
+            &kit::rounded(rect, look.radius),
+            Stroke::default()
+                .with_color(LIFTED_RIM.get())
+                .with_width(1.0),
+        );
+        inside(f);
+    });
+}
+
 /// The field at `rect`, open at `at`: what was typed (set in `style`,
 /// `pad` px in, wrapped as tall as `rect`), its selection and its caret
 /// while it holds the keyboard, else the placeholder.
@@ -1033,7 +1142,7 @@ impl Group {
         let Some(key) = slot.and_then(|slot| boxes().nth(usize::from(slot))) else {
             return false;
         };
-        if super::move_by_key(&key, way).is_none() {
+        if super::move_by_key(&key, way, &At::Group(self.bar.clone())).is_none() {
             return false;
         }
         let shown = state.laid.rows.iter().filter(|r| r.acts()).count();

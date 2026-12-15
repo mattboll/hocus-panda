@@ -85,6 +85,9 @@ pub enum Look {
     },
     /// Added here, its card not made yet: its box does nothing.
     Adding,
+    /// Its move refused (#1003): back in its place, its title kept,
+    /// "Pas enregistré" over it.
+    Unmoved,
 }
 
 impl Look {
@@ -157,12 +160,14 @@ enum Mark {
         index: usize,
         generation: u64,
     },
-    /// The source refused its change at `at`: "Pas enregistré" for 3 s.
+    /// The source refused its change at `at`: "Pas enregistré" for 3 s;
+    /// a move (`moved`) over its title, else in its place.
     Unsaved {
         task: Task,
         index: usize,
         at: Instant,
         ticked: bool,
+        moved: bool,
     },
 }
 
@@ -174,6 +179,29 @@ struct Moved {
     task: TaskId,
     after: Option<TaskId>,
     sending: Sending,
+    /// Where it was made: a refusal slides it back there.
+    at: At,
+}
+
+/// A move made by the user's hand or keys, or put back: only these slide
+/// lines under the eyes (spec §1); what changes otherwise lands at once.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Slide {
+    /// Counts the slides: a view slides each once.
+    pub n: u64,
+    pub task: TaskId,
+    /// Where it was made: the others show it at once (spec §2.3).
+    pub at: At,
+    pub by: By,
+}
+
+/// What moved a task.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum By {
+    Keys,
+    Hand,
+    /// Refused, it goes back.
+    Back,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -269,6 +297,12 @@ struct Ui {
     pastes: u64,
     /// What was said last, for the log.
     said: Option<(Lines, Option<Field>)>,
+    /// The last move to slide, if any.
+    slide: Option<Slide>,
+    slides: u64,
+    /// While a line is dragged: the lines as it was taken, what the views
+    /// show until the drop (a sync waits for it, spec §2.2).
+    held: Option<Lines>,
 }
 
 static UI: Mutex<Option<Ui>> = Mutex::new(None);
@@ -333,6 +367,37 @@ pub fn start() {
     });
 }
 
+/// The last move made by the user's hand or keys, or put back.
+pub fn slide() -> Option<Slide> {
+    ui(|ui| ui.slide.clone())
+}
+
+fn slid(ui: &mut Ui, task: &TaskId, at: &At, by: By) {
+    ui.slides += 1;
+    ui.slide = Some(Slide {
+        n: ui.slides,
+        task: task.clone(),
+        at: at.clone(),
+        by,
+    });
+}
+
+/// A line is taken by the hand (`true`) or let go: while it is, the views
+/// show the lines as they were, what the day says meanwhile waiting.
+pub fn hold(on: bool) {
+    let day = crate::day::snapshot();
+    let now = Instant::now();
+    let changed = ui(|ui| {
+        let was = ui.held.is_some();
+        ui.held = on.then(|| lines_of(ui, &day, now));
+        was && !on
+    });
+    tracing::debug!(on, "the tasks are held by a drag");
+    if changed {
+        wake();
+    }
+}
+
 /// The group comes or goes (`[panel] tasks`, 6.4): its surfaces lay out
 /// again.
 pub fn shown_changed() {
@@ -352,6 +417,9 @@ pub fn lines() -> Lines {
     let now = Instant::now();
     let motion = motion();
     ui(|ui| {
+        if let Some(held) = &ui.held {
+            return held.clone();
+        }
         settle(ui, &day, now, motion);
         let lines = lines_of(ui, &day, now);
         say(ui, &lines);
@@ -364,7 +432,7 @@ pub fn lines() -> Lines {
 pub fn peek() -> Lines {
     let day = crate::day::snapshot();
     let now = Instant::now();
-    ui(|ui| lines_of(ui, &day, now))
+    ui(|ui| ui.held.clone().unwrap_or_else(|| lines_of(ui, &day, now)))
 }
 
 /// The field, if open at `at`, closes without a word to the popovers'
@@ -437,6 +505,7 @@ fn lines_of(ui: &Ui, day: &Day, now: Instant) -> Lines {
                 going: Some(close(*since)),
                 ..line(Look::Ticked)
             }),
+            Some(Mark::Unsaved { moved: true, .. }) => lines.push(line(Look::Unmoved)),
             Some(Mark::Unsaved { ticked, .. }) => {
                 lines.push(line(Look::Unsaved { ticked: *ticked }));
             }
@@ -566,6 +635,7 @@ fn settle(ui: &mut Ui, day: &Day, now: Instant, motion: bool) {
                 index,
                 at: now,
                 ticked,
+                moved: false,
             },
         );
     }
@@ -648,14 +718,14 @@ fn settle_moves(ui: &mut Ui, tasks: &Snapshot, now: Instant) {
             return true;
         };
         if tasks.dropped.iter().any(|p| p.id == id) {
-            refused.push((m.task.clone(), id));
+            refused.push((m.task.clone(), id, m.at.clone()));
             return false;
         }
         !(queued.contains(&id) && !in_pending(id))
     });
     queued.retain(|id| in_pending(*id));
     let words = Words::new(Lang::of_messages());
-    for (task, id) in refused {
+    for (task, id, at) in refused {
         if !ui.seen.insert(id) {
             continue;
         }
@@ -663,11 +733,10 @@ fn settle_moves(ui: &mut Ui, tasks: &Snapshot, now: Instant) {
         let Some((index, known)) = column.iter().enumerate().find(|(_, t)| t.id == task) else {
             continue;
         };
-        tracing::info!(
-            task = task.0,
-            said = words.not_moved(&known.title, index + 1),
-            "a move of a task was not saved"
-        );
+        let said = words.not_moved(&known.title, index + 1);
+        tracing::info!(task = task.0, said, "a move of a task was not saved");
+        crate::a11y::say(said);
+        slid(ui, &task, &at, By::Back);
         ui.marks.insert(
             task.clone(),
             Mark::Unsaved {
@@ -675,6 +744,7 @@ fn settle_moves(ui: &mut Ui, tasks: &Snapshot, now: Instant) {
                 index,
                 at: now,
                 ticked: false,
+                moved: true,
             },
         );
     }
@@ -697,6 +767,7 @@ fn say(ui: &mut Ui, lines: &Lines) {
                 Look::Ticked => "[x]",
                 Look::Unsaved { ticked: false } => "[!]",
                 Look::Unsaved { ticked: true } => "[x!]",
+                Look::Unmoved => "[ !]",
                 Look::Adding => "[+]",
             };
             let title = match l.look {
@@ -790,10 +861,10 @@ pub fn toggle(key: &Key) {
     wake();
 }
 
-/// The line `key` moved `way` by the keys: its place now among the tasks
-/// that move (the open ones, in their order), if it is one. Said in the
-/// log; written once the keys rest [`PAUSE`].
-pub fn move_by_key(key: &Key, way: Way) -> Option<usize> {
+/// The line `key` moved `way` by the keys, at `at`: its place now among
+/// the tasks that move (the open ones, in their order), if it is one.
+/// Said; written once the keys rest [`PAUSE`].
+pub fn move_by_key(key: &Key, way: Way, at: &At) -> Option<usize> {
     let Key::Task(id) = key else {
         return None;
     };
@@ -817,6 +888,7 @@ pub fn move_by_key(key: &Key, way: Way) -> Option<usize> {
                 words.already_last()
             };
             tracing::info!(task = id.0, said, "a task is not moved");
+            crate::a11y::say(said.to_owned());
             return Some((from, false));
         }
         let mut ids: Vec<&TaskId> = order.iter().map(|(t, _)| t).collect();
@@ -826,28 +898,74 @@ pub fn move_by_key(key: &Key, way: Way) -> Option<usize> {
             .checked_sub(1)
             .and_then(|i| ids.get(i))
             .map(|t| (*t).clone());
-        // One move a task while the keys go on, the last.
-        ui.moves
-            .retain(|m| !(m.task == *id && matches!(m.sending, Sending::Waiting { .. })));
-        ui.moves.push(Moved {
-            task: id.clone(),
-            after,
-            sending: Sending::Waiting { since: now },
-        });
         let title = order.get(from).map(|(_, t)| t.as_str()).unwrap_or_default();
-        tracing::info!(
-            task = id.0,
-            said = words.moved(title, to + 1, order.len()),
-            "a task moved by the keys"
-        );
+        let said = words.moved(title, to + 1, order.len());
+        tracing::info!(task = id.0, said, "a task moved by the keys");
+        crate::a11y::say(said);
+        place(ui, id, after, at, By::Keys, now);
         Some((to, true))
     });
     let (to, moved) = moved?;
     if moved {
         wake();
-        popover::send(vec![Effect::Wake(TASKS_NAMESPACE)]);
     }
     Some(to)
+}
+
+/// The line `key` dropped by the hand at `at`, right after `after` (a task
+/// shown above it) or at the top: written at once, said. Dropped where it
+/// was, or the task gone meanwhile: nothing (spec §2.3).
+pub fn drop(key: &Key, after: Option<&Key>, at: &At) -> bool {
+    let Key::Task(id) = key else {
+        return false;
+    };
+    let after = match after {
+        Some(Key::Task(after)) => Some(after.clone()),
+        Some(Key::Adding(_)) | None => None,
+    };
+    let now = Instant::now();
+    let day = crate::day::snapshot();
+    let words = Words::new(Lang::of_messages());
+    let moved = ui(|ui| {
+        let order = movable(&lines_of(ui, &day, now));
+        let from = order.iter().position(|(t, _)| t == id)?;
+        let mut ids: Vec<TaskId> = order.iter().map(|(t, _)| t.clone()).collect();
+        let taken = ids.remove(from);
+        let to = match &after {
+            Some(after) => ids.iter().position(|t| t == after)? + 1,
+            None => 0,
+        };
+        if to == from {
+            return None;
+        }
+        ids.insert(to, taken);
+        let said = words.moved(&order[from].1, to + 1, order.len());
+        tracing::info!(task = id.0, said, "a task dropped by the hand");
+        crate::a11y::say(said);
+        place(ui, id, after.clone(), at, By::Hand, now);
+        Some(())
+    });
+    if moved.is_none() {
+        tracing::debug!(task = id.0, "a task dropped where it was, or gone");
+        return false;
+    }
+    send_moves(now, Some(id));
+    wake();
+    true
+}
+
+/// Task `id` put right after `after` (or at the top) over what the source
+/// says, one move a task while it waits to be written, the last.
+fn place(ui: &mut Ui, id: &TaskId, after: Option<TaskId>, at: &At, by: By, now: Instant) {
+    ui.moves
+        .retain(|m| !(m.task == *id && matches!(m.sending, Sending::Waiting { .. })));
+    ui.moves.push(Moved {
+        task: id.clone(),
+        after,
+        sending: Sending::Waiting { since: now },
+        at: at.clone(),
+    });
+    slid(ui, id, at, by);
 }
 
 /// The tasks that move, in their order, with their titles: open, staying.
@@ -863,13 +981,17 @@ fn movable(lines: &Lines) -> Vec<(TaskId, String)> {
         .collect()
 }
 
-/// The moves whose keys rested [`PAUSE`] by `now`, told to the source; a
-/// move no account takes is put back.
-fn send_moves(now: Instant) {
+/// The moves whose keys rested [`PAUSE`] by `now` (and task `dropped`'s,
+/// dropped by the hand, at once), told to the source; a move no account
+/// takes is put back.
+fn send_moves(now: Instant, dropped: Option<&TaskId>) {
     let due: Vec<(TaskId, Option<TaskId>)> = ui(|ui| {
         ui.moves
             .iter()
-            .filter(|m| matches!(m.sending, Sending::Waiting { since } if since + PAUSE <= now))
+            .filter(|m| match m.sending {
+                Sending::Waiting { since } => since + PAUSE <= now || Some(&m.task) == dropped,
+                Sending::Sent(_) => false,
+            })
             .map(|m| (m.task.clone(), m.after.clone()))
             .collect()
     });
@@ -1219,7 +1341,7 @@ pub fn deadline() -> Option<Instant> {
 
 /// What is due at `now`: the views draw again.
 pub fn tick(now: Instant) -> Vec<Effect> {
-    send_moves(now);
+    send_moves(now, None);
     let mut effects = Vec::new();
     let due = ui(|ui| {
         let marks = ui.marks.values().any(|m| match m {

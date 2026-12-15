@@ -53,6 +53,8 @@ enum Heard {
     Dump,
     /// What a surface the loop owns shows now.
     Shown(Shown),
+    /// What a surface says on its own, at once (a task moved).
+    Say(String),
 }
 
 /// What a surface the loop owns tells screen readers as it changes (#773):
@@ -79,6 +81,18 @@ pub fn shown(shown: Shown) {
         .as_ref()
     {
         let _ = tell.send(Heard::Shown(shown));
+    }
+}
+
+/// `text` said to screen readers now, politely, as the bar's
+/// announcements are (#1003: a task moved, and where).
+pub fn say(text: String) {
+    if let Some(tell) = HEARD
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()
+    {
+        let _ = tell.send(Heard::Say(text));
     }
 }
 
@@ -176,6 +190,11 @@ fn run(mut bridge: Option<Bridge>, heard: &mpsc::Receiver<Heard>) {
             Some(Heard::Shown(Shown::Auth(seen))) => said.auth = seen,
             Some(Heard::Shown(Shown::Actions(seen))) => said.actions = seen,
             Some(Heard::Shown(Shown::Emoji(seen))) => said.emoji = seen,
+            Some(Heard::Say(text)) => {
+                said.announced += 1;
+                tracing::info!(said = %text, "said to screen readers");
+                said.announce = Some((said.announced, text, Instant::now()));
+            }
             Some(Heard::Dump) => {
                 for window in said.describe(Instant::now()) {
                     for line in window.dump().lines() {
