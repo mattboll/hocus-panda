@@ -4134,17 +4134,19 @@ spec (issue #428).
 - **A task's menu** (#1015, spec §3.1, in the popover): a right click on
   a line, or `Menu` / `Shift+F10` on its box, opens it under the line's
   first row, over the list (208 px, 5 px in, 30 px rows, 13 px words,
-  their keys in Martian Mono, a rule before "Supprimer" in the windows'
-  close orange; the popover grows if it reaches past its foot):
-  "Renommer" (`F2`), "Échéance ›", "Monter en haut", "Supprimer"
-  (`Suppr`), each only when the source can (`Snapshot::caps`); none, no
-  menu. "Échéance ›" opens beside it: "Aujourd'hui", "Demain", the next
+  their keys in Martian Mono, a rule before "Ouvrir dans Planka" and
+  "Supprimer", the latter in the windows' close orange; the popover grows
+  if it reaches past its foot): "Renommer" (`F2`), "Échéance ›", "Monter
+  en haut", "Ouvrir dans Planka" (a Planka board's, even read only: the
+  card's page, `SERVER/cards/ID`, by `xdg-open`), "Supprimer" (`Suppr`),
+  each only when the source can (`Snapshot::caps`); none, no menu. A
+  right click on a line of the bar's group opens the popover from that
+  line with its menu open, which acts there. "Échéance ›" opens beside it: "Aujourd'hui", "Demain", the next
   working day when it is not tomorrow ("Lundi" on a Friday or a
   Saturday), "Retirer" when the task has one; each the end of that day.
   The arrows go through it (`→` into "Échéance", `←` out), `Enter` acts,
   `Esc` or a click elsewhere closes it. Not built yet: its 120 ms
-  opening, "Choisir…" (Day.5's grid), "Projet ›", "Ouvrir dans Planka",
-  the menu from the bar's group.
+  opening, "Choisir…" (Day.5's grid), "Projet ›".
 - **Rename in place** (spec §3.2): `F2` on a box, "Renommer", or a double
   click on a title: the title becomes the field's editor where it was,
   same font and wrap, the whole title selected; `Enter` or a click

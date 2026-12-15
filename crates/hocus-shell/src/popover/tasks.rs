@@ -1480,7 +1480,7 @@ fn open_menu(key: Key, by_keys: bool) {
 
 /// Line `key`'s menu, under its first row, if the source can do anything.
 fn menu_for(key: Key, by_keys: bool) -> Option<Menu> {
-    let entries = menu::entries(tasks::caps());
+    let entries = menu::entries(tasks::caps(), tasks::card_address(&key).is_some());
     if entries.is_empty() || !matches!(key, Key::Task(_)) {
         return None;
     }
@@ -1528,6 +1528,7 @@ fn entry_chosen(entry: Entry) {
         Entry::Rename => tasks::rename(&menu.key),
         Entry::Top => tasks::to_top(&menu.key, &At::Popover),
         Entry::Delete => tasks::delete(&menu.key),
+        Entry::Planka => tasks::open_card(&menu.key),
         Entry::Due => {}
     }
 }

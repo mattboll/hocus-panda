@@ -1523,6 +1523,44 @@ pub fn caps() -> Caps {
     tasks_of(&crate::day::snapshot()).map_or(Caps::NONE, |s| s.caps)
 }
 
+/// Line `key`'s card in Planka's own page, on a Planka board: the
+/// server's address (the account's name), `/cards/ID`.
+pub fn card_address(key: &Key) -> Option<String> {
+    let Key::Task(id) = key else {
+        return None;
+    };
+    let day = crate::day::snapshot();
+    let tasks = tasks_of(&day)?;
+    (tasks.account.kind == Kind::Planka).then(|| card_page(&tasks.account.name, id))
+}
+
+/// Card `id`'s page on the Planka server at `server`.
+fn card_page(server: &str, id: &TaskId) -> String {
+    format!("{}/cards/{}", server.trim_end_matches('/'), id.0)
+}
+
+/// Line `key`'s card opened in the browser (spec §3.1): `xdg-open`, started
+/// by the compositor's launch.
+pub fn open_card(key: &Key) {
+    let Some(address) = card_address(key) else {
+        return;
+    };
+    tracing::debug!(address, "a task opened in Planka");
+    let Some(opener) = crate::launcher::program("xdg-open") else {
+        tracing::warn!("no xdg-open in PATH: the card does not open");
+        return;
+    };
+    let launch = hocus_link::Launch {
+        id: "xdg-open".to_owned(),
+        terminal: false,
+        dir: String::new(),
+        argv: vec![opener, address],
+    };
+    if launch.fits() {
+        crate::popover::tell(hocus_link::ToCompositor::Launch(launch));
+    }
+}
+
 /// Task `id` as the views show it: the source's, the user's edits over
 /// it.
 pub fn task(id: &TaskId) -> Option<Task> {
@@ -1989,6 +2027,19 @@ impl Words {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cards_page_is_under_its_servers_address() {
+        let id = TaskId::new("1650");
+        assert_eq!(
+            card_page("https://planka.example/", &id),
+            "https://planka.example/cards/1650"
+        );
+        assert_eq!(
+            card_page("https://example.org/planka", &id),
+            "https://example.org/planka/cards/1650"
+        );
+    }
 
     #[test]
     fn due_dates_said_tersely_late_ones_in_amber() {
