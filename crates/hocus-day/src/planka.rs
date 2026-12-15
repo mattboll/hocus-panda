@@ -7,7 +7,9 @@
 //!   is its `dueDate`.
 //! - **Create**: `POST /api/lists/{listId}/cards` with the board's
 //!   `defaultCardType`, at the top: a position below the first card's.
-//! - **Move**: `PATCH /api/cards/{id}` with `listId` and `position`.
+//! - **Move**: `PATCH /api/cards/{id}` with `listId` and `position`: the
+//!   top's (half the first's), or halfway between the card it goes after
+//!   and the next as last read, the last's + 65536 at the bottom (#1003).
 //! - **Sign-in**: a token pasted from the server (Planka's `accessToken`
 //!   cookie, the server may sign in through SSO only, #425's amendment),
 //!   sent as a bearer token. Planka 2's web sessions pair it with an
@@ -31,7 +33,10 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::{
-    model::{AccountId, BoardId, Column, ColumnId, Place, Task, TaskBoard, TaskId, sort_tasks},
+    model::{
+        AccountId, BoardId, Column, ColumnId, Place, Spot, Task, TaskBoard, TaskId, after_position,
+        sort_tasks,
+    },
     secrets::{Secrets, Token},
     snapshot::Login,
     source::{KanbanSource, Result, SourceError},
@@ -506,9 +511,14 @@ impl KanbanSource for Planka {
     }
 
     fn move_card(&mut self, card: &TaskId, place: &Place) -> Result<()> {
-        let position = place
-            .position
-            .unwrap_or_else(|| self.top(&place.column, Some(card)));
+        let after = match &place.at {
+            Spot::Top => None,
+            Spot::After(after) => self
+                .columns
+                .get(&place.column)
+                .and_then(|cards| after_position(cards, card, after, GAP)),
+        };
+        let position = after.unwrap_or_else(|| self.top(&place.column, Some(card)));
         let path = format!("/api/cards/{card}");
         let body = json!({"listId": place.column.as_str(), "position": position});
         let answer: Answer<Card> = self.signed(|client, credentials| {

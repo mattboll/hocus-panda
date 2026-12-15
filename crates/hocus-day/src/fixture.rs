@@ -37,6 +37,8 @@
 //! board = "Sprint"
 //! columns = ["TODO", "DONE"]   # the default
 //! refuse = false               # true: every change refused, as offline
+//! viewer = false               # true: every change refused for want of
+//!                              # rights, as a board's viewer (a 403)
 //!
 //! [[tasks.cards]]
 //! title = "Relire la spec"
@@ -62,7 +64,7 @@ use crate::{
     Clock,
     model::{
         AccountId, Answer, BoardId, Calendar, CalendarId, Colour, Column, ColumnId, Event, EventId,
-        FreeBusy, Place, Status, Task, TaskBoard, TaskId, When, sort_tasks,
+        FreeBusy, Place, Spot, Status, Task, TaskBoard, TaskId, When, after_position, sort_tasks,
     },
     source::{CalendarSource, KanbanSource, Listing, Range, Result, SourceError},
 };
@@ -235,6 +237,8 @@ struct FileTasks {
     #[serde(default)]
     refuse: bool,
     #[serde(default)]
+    viewer: bool,
+    #[serde(default)]
     cards: Vec<FileCard>,
 }
 
@@ -256,12 +260,23 @@ struct FileCard {
 }
 
 /// The day a fixture's text says, read against `now`.
+/// A board's cards, by column.
+pub type Cards = HashMap<ColumnId, Vec<Task>>;
+
+/// Why a fixture's board refuses changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    Offline,
+    Rights,
+}
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Read {
     pub calendars: Vec<Calendar>,
     pub events: Vec<Event>,
-    /// The board, its cards by column, and whether changes are refused.
-    pub board: Option<(TaskBoard, HashMap<ColumnId, Vec<Task>>, bool)>,
+    /// The board, its cards by column, and why changes are refused, if
+    /// they are.
+    pub board: Option<(TaskBoard, Cards, Option<Refusal>)>,
     /// How long a listing outside the window takes.
     pub slow: Option<std::time::Duration>,
 }
@@ -387,7 +402,12 @@ pub fn read(text: &str, account: &AccountId, now: &Zoned) -> std::result::Result
                     position: STEP * (list.len() + 1) as f64,
                 });
             }
-            Some((board, cards, tasks.refuse))
+            let refusal = if tasks.viewer {
+                Some(Refusal::Rights)
+            } else {
+                tasks.refuse.then_some(Refusal::Offline)
+            };
+            Some((board, cards, refusal))
         }
     };
     Ok(Read {
@@ -533,8 +553,11 @@ impl FixtureTasks {
 
     fn refuses(&self) -> Result<()> {
         match &self.file.read.board {
-            Some((_, _, true)) => Err(SourceError::Offline(
+            Some((_, _, Some(Refusal::Offline))) => Err(SourceError::Offline(
                 "the fixture refuses changes".to_owned(),
+            )),
+            Some((_, _, Some(Refusal::Rights))) => Err(SourceError::Refused(
+                "the fixture's board: not enough rights".to_owned(),
             )),
             _ => Ok(()),
         }
@@ -612,7 +635,12 @@ pub(crate) fn move_in(
     }
     let mut task = task.ok_or(SourceError::Gone)?;
     let cards = columns.entry(place.column.clone()).or_default();
-    task.position = place.position.unwrap_or_else(|| top(cards));
+    sort_tasks(cards);
+    task.position = match &place.at {
+        Spot::Top => None,
+        Spot::After(after) => after_position(cards, card, after, STEP),
+    }
+    .unwrap_or_else(|| top(cards));
     cards.push(task);
     Ok(())
 }
@@ -764,7 +792,7 @@ mod tests {
         assert_eq!(read.events[1].answer, Answer::Declined);
         let (board, cards, refuse) = read.board.expect("a board");
         assert_eq!(board.columns.len(), 2);
-        assert!(!refuse);
+        assert!(refuse.is_none());
         let todo = &cards[&ColumnId::new("todo")];
         assert_eq!(todo.len(), 2);
         assert_eq!(

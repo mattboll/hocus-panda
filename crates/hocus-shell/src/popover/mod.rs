@@ -460,6 +460,14 @@ impl Controller {
         self.ring.holds(bar, item)
     }
 
+    /// The ring onto `item` of bar `bar`'s surface of `namespace`, if it
+    /// declares it: a task's box whose line moved (#1003).
+    pub fn ring_onto(&mut self, bar: &str, namespace: &'static str, item: Item) {
+        if let Some(rect) = self.ring.find(bar, namespace, item) {
+            self.ring.put(bar, item, rect);
+        }
+    }
+
     /// When [`Self::tick`] has something to do.
     pub fn deadline(&self) -> Option<Instant> {
         let phase = match &self.phase {

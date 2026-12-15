@@ -371,12 +371,59 @@ pub fn sort_tasks(tasks: &mut [Task]) {
     });
 }
 
-/// Where a card goes: a column, and a position in it, or its top.
+/// Where a card goes: a column, and where in it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Place {
     pub column: ColumnId,
-    /// `None`: above every card of the column.
-    pub position: Option<f64>,
+    pub at: Spot,
+}
+
+/// Where in a column: always said relative to a card, never as a number
+/// the view computed (#1003, spec §2.6), so that a column changed
+/// meanwhile (another client, a phone, an agent) still gets the move the
+/// user meant. Each source turns it into its own numbers when it sends.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Spot {
+    /// Above every card of the column.
+    Top,
+    /// Right after that card; at the top if it is no longer there.
+    After(TaskId),
+}
+
+/// The position right after `after` among `cards` (in their order,
+/// `card` left out): halfway to the next, or `gap` past it when it is the
+/// last. `None` when `after` is not among them.
+pub fn after_position(cards: &[Task], card: &TaskId, after: &TaskId, gap: f64) -> Option<f64> {
+    let mut rest = cards.iter().filter(|t| t.id != *card);
+    let before = rest.find(|t| t.id == *after)?.position;
+    Some(match rest.next() {
+        Some(next) => before + (next.position - before) / 2.0,
+        None => before + gap,
+    })
+}
+
+/// `task` moved right after `after` in `tasks` (to the top for `None`):
+/// whether it moved. Nothing moves when either is not there, or when it is
+/// there already.
+pub fn move_task(tasks: &mut Vec<Task>, task: &TaskId, after: Option<&TaskId>) -> bool {
+    let Some(from) = tasks.iter().position(|t| t.id == *task) else {
+        return false;
+    };
+    let to = match after {
+        None => 0,
+        Some(after) if after == task => return false,
+        Some(after) => match tasks.iter().position(|t| t.id == *after) {
+            Some(i) if i < from => i + 1,
+            Some(i) => i,
+            None => return false,
+        },
+    };
+    if to == from {
+        return false;
+    }
+    let moved = tasks.remove(from);
+    tasks.insert(to, moved);
+    true
 }
 
 /// Today's bounds in `now`'s zone: its first instant and the next day's.
@@ -392,6 +439,28 @@ pub fn today(now: &Zoned) -> (Timestamp, Timestamp) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_task_moves_right_after_another_or_to_the_top() {
+        let task = |id: &str| Task {
+            id: TaskId::new(id),
+            title: id.to_owned(),
+            due: None,
+            position: 0.0,
+        };
+        let ids = |tasks: &[Task]| tasks.iter().map(|t| t.id.0.clone()).collect::<Vec<_>>();
+        let mut tasks: Vec<Task> = ["a", "b", "c", "d"].into_iter().map(task).collect();
+        let id = TaskId::new;
+        assert!(move_task(&mut tasks, &id("d"), Some(&id("a"))));
+        assert_eq!(ids(&tasks), ["a", "d", "b", "c"]);
+        assert!(move_task(&mut tasks, &id("a"), Some(&id("c"))));
+        assert_eq!(ids(&tasks), ["d", "b", "c", "a"]);
+        assert!(move_task(&mut tasks, &id("c"), None));
+        assert_eq!(ids(&tasks), ["c", "d", "b", "a"]);
+        assert!(!move_task(&mut tasks, &id("d"), Some(&id("c"))));
+        assert!(!move_task(&mut tasks, &id("x"), None));
+        assert!(!move_task(&mut tasks, &id("b"), Some(&id("x"))));
+    }
 
     #[test]
     fn a_meeting_address_from_the_place_else_a_video_service_in_the_description() {

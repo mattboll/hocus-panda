@@ -4,9 +4,12 @@
 //! the shell's loop) after each change, whole or not at all.
 //!
 //! ```json
-//! {"todo": [{"id": "…", "title": "…", "due": null, "position": 65536.0}],
+//! {"todo": [{"id": "…", "title": "…", "due": null, "position": 0.0}],
 //!  "done": [...]}
 //! ```
+//!
+//! Each column's order is its array's (#1003): `position` is written as
+//! the card's index, every card renumbered after each change.
 //!
 //! A file that does not read is left as it is: the list then refuses
 //! changes rather than write over it.
@@ -87,18 +90,26 @@ impl LocalList {
     }
 
     /// Writes the list to its file.
-    fn write(&self) -> Result<()> {
+    /// Each column in its order, its positions its indexes.
+    fn renumber(&mut self) {
+        for cards in self.columns.values_mut() {
+            sort_tasks(cards);
+            for (i, task) in cards.iter_mut().enumerate() {
+                task.position = i as f64;
+            }
+        }
+    }
+
+    fn write(&mut self) -> Result<()> {
+        self.renumber();
         let Some(file) = &self.file else {
             return Ok(());
         };
         let column = |name: &str| {
-            let mut tasks = self
-                .columns
+            self.columns
                 .get(&ColumnId::new(name))
                 .cloned()
-                .unwrap_or_default();
-            sort_tasks(&mut tasks);
-            tasks
+                .unwrap_or_default()
         };
         let stored = Stored {
             todo: column(TODO),
@@ -170,6 +181,7 @@ fn new_id() -> TaskId {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::Spot;
 
     fn titles(list: &mut LocalList, column: &str) -> Vec<String> {
         list.cards(&ColumnId::new(column))
@@ -195,13 +207,13 @@ mod tests {
         let deux = list.cards(&todo)?[1].clone();
         let was = Place {
             column: todo.clone(),
-            position: Some(deux.position),
+            at: Spot::After(list.cards(&todo)?[0].id.clone()),
         };
         list.move_card(
             &deux.id,
             &Place {
                 column: done.clone(),
-                position: None,
+                at: Spot::Top,
             },
         )?;
         assert_eq!(titles(&mut list, TODO), ["Trois", "Un"]);
@@ -225,6 +237,47 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let mode = std::fs::metadata(&file)?.permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
+        Ok(())
+    }
+
+    /// #1003: the file's array is the order, `position` its index.
+    #[test]
+    fn a_move_is_the_files_array_order() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("tasks.json");
+        let mut list = LocalList::open(Some(file.clone()));
+        let todo = ColumnId::new(TODO);
+        for title in ["Quatre", "Trois", "Deux", "Un"] {
+            list.create(&todo, title)?;
+        }
+        let ids: Vec<TaskId> = list.cards(&todo)?.into_iter().map(|t| t.id).collect();
+        let place = |at| Place {
+            column: todo.clone(),
+            at,
+        };
+        // "Quatre" after "Un", then "Un" after "Deux".
+        list.move_card(&ids[3], &place(Spot::After(ids[0].clone())))?;
+        list.move_card(&ids[0], &place(Spot::After(ids[1].clone())))?;
+        assert_eq!(titles(&mut list, TODO), ["Quatre", "Deux", "Un", "Trois"]);
+        let stored: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file)?)?;
+        let written: Vec<(&str, f64)> = stored["todo"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|t| {
+                (
+                    t["title"].as_str().unwrap_or(""),
+                    t["position"].as_f64().unwrap_or(-1.0),
+                )
+            })
+            .collect();
+        assert_eq!(
+            written,
+            [("Quatre", 0.0), ("Deux", 1.0), ("Un", 2.0), ("Trois", 3.0)]
+        );
+        list.move_card(&ids[2], &place(Spot::Top))?;
+        let mut again = LocalList::open(Some(file));
+        assert_eq!(titles(&mut again, TODO), ["Trois", "Quatre", "Deux", "Un"]);
         Ok(())
     }
 

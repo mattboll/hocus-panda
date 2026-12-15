@@ -2951,6 +2951,10 @@ tick = "Tick \"{title}\""
 untick = "Untick \"{title}\""
 to_do_1_task = "To do: 1 task"
 to_do_tasks = "To do: {x_n} tasks"
+moved = "\"{title}\" moved to position {rank} of {count}"
+already_first = "Already first"
+already_last = "Already last"
+not_moved = "Not saved: \"{title}\" goes back to position {rank}"
 
 [shell.weather]
 weather = "Weather"
