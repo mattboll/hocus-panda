@@ -73,6 +73,15 @@ pub enum TasksAsk {
         /// `Some("")`: none.
         project: Option<String>,
     },
+    /// Taken by the agent's session (#1016): the compositor holds the
+    /// link once the shell says the task is there to do.
+    Claim {
+        id: String,
+    },
+    /// Let go by the agent's session.
+    Release {
+        id: String,
+    },
 }
 
 /// A task as it was before an agent changed it, for « Annuler ».

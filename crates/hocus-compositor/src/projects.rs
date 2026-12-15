@@ -183,6 +183,8 @@ pub(crate) enum Job {
     Contents { id: String, text: Option<String> },
     /// An agent's hook named this folder (§2.3): `folders` says so now.
     Folder(PathBuf),
+    /// The tasks' agents' file, as it now says (#1016).
+    TaskAgents(String),
 }
 
 /// The file of the folders the agents' hooks named (§2.3): a line each,
@@ -263,6 +265,8 @@ pub enum Done {
 #[derive(Debug, Default)]
 pub struct Projects {
     pub list: Vec<Project>,
+    /// Which agent's session works on which task (#1016).
+    pub task_agents: crate::task_agents::Links,
     pub(crate) worker: Option<mpsc::Sender<Job>>,
     asked: Vec<Asked>,
     pub(crate) serial: u64,
@@ -298,6 +302,7 @@ impl std::fmt::Debug for Job {
                 serial, windows, ..
             } => write!(f, "Read({serial}, {} windows)", windows.len()),
             Self::Folder(_) => f.write_str("Folder"),
+            Self::TaskAgents(_) => f.write_str("TaskAgents"),
             Self::Contents { text, .. } => {
                 write!(
                     f,
@@ -476,6 +481,17 @@ fn work(
                     return;
                 }
             }
+            Job::TaskAgents(text) => {
+                let Some(dir) = dir else {
+                    continue;
+                };
+                match write_private(dir, crate::task_agents::FILE, &text) {
+                    Ok(()) => tracing::debug!("the tasks' agents written"),
+                    Err(err) => {
+                        tracing::warn!(dir = %dir.display(), %err, "could not write the tasks' agents");
+                    }
+                }
+            }
             Job::Write(text) => {
                 let Some(dir) = dir else {
                     continue;
@@ -558,6 +574,7 @@ pub fn start(handle: &smithay::reexports::calloop::LoopHandle<'static, App>, sta
     let dir = state.config.state_dir.clone();
     if let Some(dir) = &dir {
         state.projects.list = read_kept(dir).projects;
+        state.projects.task_agents = crate::task_agents::Links::read(dir);
         for project in state.projects.list.iter_mut().filter(|p| p.open.is_none()) {
             project.contents = read_contents(dir, &project.id);
         }

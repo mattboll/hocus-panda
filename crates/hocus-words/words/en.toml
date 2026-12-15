@@ -3251,8 +3251,11 @@ tasks_ticked = { one = "ticked {n} task", other = "ticked {n} tasks" }
 tasks_unticked = { one = "unticked {n} task", other = "unticked {n} tasks" }
 tasks_moved = { one = "moved {n} task", other = "moved {n} tasks" }
 tasks_edited = { one = "changed {n} task", other = "changed {n} tasks" }
+tasks_claimed = { one = "took {n} task", other = "took {n} tasks" }
+tasks_released = { one = "let go of {n} task", other = "let go of {n} tasks" }
 task_added = "added “{title}”"
 task_ticked = "ticked “{title}”"
+task_claimed = "took “{title}”"
 tasks_to = "{what} to {project}"
 tasks_from = "{what} · {project}"
 read_tasks = "read the tasks"

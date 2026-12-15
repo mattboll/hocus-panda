@@ -1773,7 +1773,9 @@ fn handle(message: Msg) {
             ui(|ui| ui.focus = Some(target));
         }
         Msg::Act(Target::Add | Target::Field) => tasks::open_field(At::Popover),
-        Msg::Act(Target::Box(key)) => tasks::toggle(&key),
+        Msg::Act(Target::Box(key)) => {
+            tasks::toggle(&key);
+        }
         Msg::Hold(hold) => self::hold(hold),
         Msg::Cancel => cancel(),
         Msg::Move(key, way) => {

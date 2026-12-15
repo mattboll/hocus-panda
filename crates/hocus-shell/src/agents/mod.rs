@@ -86,12 +86,34 @@ pub struct Said {
     /// The agents acting on the desktop through `hocus mcp`
     /// (docs/design/mcp.md), as rows of their own ([`crate::mcp`]).
     pub mcp: Vec<AgentShown>,
+    /// The task each agent works on, by its id (#1016).
+    pub on_tasks: Vec<(u64, String)>,
 }
 
 impl Said {
     /// Every agent with a row: the tools' and herdr's, then the MCP ones.
+    /// An agent on a task the day lists is named by the task, instead of
+    /// its folder (spec #1003 §4.2).
     pub fn all(&self) -> Vec<AgentShown> {
-        self.agents.iter().chain(&self.mcp).cloned().collect()
+        let day = (!self.on_tasks.is_empty()).then(crate::day::snapshot);
+        let title = |id: u64| {
+            let (_, task) = self.on_tasks.iter().find(|(a, _)| *a == id)?;
+            let tasks = day.as_ref()?.tasks()?;
+            tasks
+                .tasks
+                .iter()
+                .chain(&tasks.done)
+                .find(|t| t.id.0 == *task)
+                .map(|t| t.title.clone())
+        };
+        self.agents
+            .iter()
+            .chain(&self.mcp)
+            .map(|a| match title(a.id) {
+                Some(name) => AgentShown { name, ..a.clone() },
+                None => a.clone(),
+            })
+            .collect()
     }
 
     /// `tool`'s state, absent when not said.
@@ -571,6 +593,12 @@ pub fn set_tools(tools: Vec<AgentTool>) {
 pub fn set_agents(agents: Vec<AgentShown>) {
     left(&agents);
     change(|said| said.agents = agents);
+}
+
+/// The compositor says which task each agent works on (#1016).
+pub fn set_on_tasks(on_tasks: Vec<(u64, String)>) {
+    tracing::debug!(agents = on_tasks.len(), "the agents' tasks");
+    change(|said| said.on_tasks = on_tasks);
 }
 
 /// The halo's reminders of a waiting agent (§6, 5 min by default), as
@@ -1545,6 +1573,7 @@ mod tests {
                 tools,
                 agents,
                 mcp: Vec::new(),
+                on_tasks: Vec::new(),
             }
             .shows(0)
         };

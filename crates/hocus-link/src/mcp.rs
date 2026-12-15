@@ -264,6 +264,11 @@ pub struct McpSummary {
     pub tasks_moved: u32,
     #[serde(default)]
     pub tasks_edited: u32,
+    /// Taken and let go by the agent's session (#1016).
+    #[serde(default)]
+    pub tasks_claimed: u32,
+    #[serde(default)]
+    pub tasks_released: u32,
     #[serde(default, serialize_with = "tidy::maybe_name")]
     pub tasks_project: Option<String>,
     #[serde(default)]

@@ -519,6 +519,19 @@ pub struct OfTask {
     pub intent: Option<String>,
 }
 
+/// A task an agent takes (#1016): linked to its session.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClaimTask {
+    pub id: String,
+    #[serde(default)]
+    pub intent: Option<String>,
+    /// The pids `hocus mcp` runs under, itself first: put in by it, not
+    /// the agent, to find the agent's session it runs under.
+    #[serde(default)]
+    pub from: Vec<u32>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MoveTask {
@@ -624,6 +637,8 @@ pub enum Call {
     UntickTask(OfTask),
     MoveTask(MoveTask),
     EditTask(EditTask),
+    ClaimTask(ClaimTask),
+    ReleaseTask(ClaimTask),
 }
 
 impl Call {
@@ -663,6 +678,8 @@ impl Call {
                 | Self::UntickTask(_)
                 | Self::MoveTask(_)
                 | Self::EditTask(_)
+                | Self::ClaimTask(_)
+                | Self::ReleaseTask(_)
         )
     }
 
@@ -678,6 +695,8 @@ impl Call {
                 | Self::UntickTask(_)
                 | Self::MoveTask(_)
                 | Self::EditTask(_)
+                | Self::ClaimTask(_)
+                | Self::ReleaseTask(_)
         )
     }
 
@@ -685,6 +704,7 @@ impl Call {
     pub fn task(&self) -> Option<&str> {
         match self {
             Self::TickTask(c) | Self::UntickTask(c) => Some(&c.id),
+            Self::ClaimTask(c) | Self::ReleaseTask(c) => Some(&c.id),
             Self::MoveTask(c) => Some(&c.id),
             Self::EditTask(c) => Some(&c.id),
             _ => None,
@@ -741,7 +761,9 @@ impl Call {
             | Self::TickTask(_)
             | Self::UntickTask(_)
             | Self::MoveTask(_)
-            | Self::EditTask(_) => vec![Right::Tasks],
+            | Self::EditTask(_)
+            | Self::ClaimTask(_)
+            | Self::ReleaseTask(_) => vec![Right::Tasks],
             _ => Vec::new(),
         }
     }
@@ -786,6 +808,7 @@ impl Call {
             Self::TickTask(c) | Self::UntickTask(c) => c.intent.as_deref(),
             Self::MoveTask(c) => c.intent.as_deref(),
             Self::EditTask(c) => c.intent.as_deref(),
+            Self::ClaimTask(c) | Self::ReleaseTask(c) => c.intent.as_deref(),
             _ => None,
         }
     }
@@ -826,6 +849,8 @@ impl Call {
             Self::UntickTask(_) => "untick_task",
             Self::MoveTask(_) => "move_task",
             Self::EditTask(_) => "edit_task",
+            Self::ClaimTask(_) => "claim_task",
+            Self::ReleaseTask(_) => "release_task",
         }
     }
 }

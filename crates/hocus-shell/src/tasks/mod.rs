@@ -25,7 +25,7 @@ pub mod draw;
 
 use hocus_words::shell::tasks as txt;
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{HashMap, HashSet},
     sync::{
         Mutex, PoisonError,
         atomic::{AtomicU64, Ordering},
@@ -170,25 +170,33 @@ impl Lines {
 #[derive(Debug, Clone)]
 enum Mark {
     /// Ticked here at `at`, its line then at `index`: it stays 1.5 s.
+    /// `sent`: its tick, once sent.
     Ticked {
         task: Task,
         index: usize,
         at: Instant,
+        sent: Option<ChangeId>,
     },
     /// Its 1.5 s over, its line closing since then (with motion).
     Closing {
         task: Task,
         index: usize,
         since: Instant,
+        sent: Option<ChangeId>,
     },
     /// Its line gone: hidden while the source still lists it, until a
-    /// later day says it is open with nothing pending (it came back).
-    Gone { generation: u64 },
-    /// Unticked here: shown at `index` until the source lists it again.
+    /// later day says it is open with nothing pending and the change that
+    /// hid it (`sent`, a tick or a deletion) [`over`]: it came back.
+    Gone {
+        generation: u64,
+        sent: Option<ChangeId>,
+    },
+    /// Unticked here: shown at `index` until the source lists it again,
+    /// or its untick (`sent`, once sent) is [`over`].
     Back {
         task: Task,
         index: usize,
-        generation: u64,
+        sent: Option<ChangeId>,
     },
     /// Deleted here at `at`, its line then at `index`: "Supprimée ·
     /// Annuler" for [`HOLD`], then sent and gone.
@@ -401,40 +409,25 @@ struct Ui {
 static UI: Mutex<Option<Ui>> = Mutex::new(None);
 /// The day's changes seen, counted on the day's thread.
 static GENERATION: AtomicU64 = AtomicU64::new(0);
-/// What the day's thread saw of the changes, snapshot after snapshot.
-static ANSWERED: Mutex<Option<Answered>> = Mutex::new(None);
-
-/// The changes pending in the last snapshot, and those that left it since
-/// (done, or dropped): judged on the day's thread, in the snapshots'
-/// order. A view's thread judging it against the day it read could take a
-/// change just sent, seen pending then done meanwhile, for one never sent,
-/// and keep its move over the source's order for good (#1025).
-#[derive(Default)]
-struct Answered {
-    pending: HashSet<ChangeId>,
-    /// The latest last; a move takes its own out as it is forgotten.
-    left: VecDeque<ChangeId>,
+/// Whether the change `id` is over (carried out, dropped or undone):
+/// its worker took it and holds it pending no more. A snapshot from
+/// before the worker took it does not list it either, so pending alone
+/// cannot say (#1025, #1027).
+fn over(tasks: &Snapshot, id: ChangeId) -> bool {
+    tasks.taken >= Some(id) && !tasks.pending.iter().any(|p| p.id == id)
 }
 
-/// The changes [`Answered::left`] keeps: those no move takes (ticks,
-/// edits) go after these many.
-const LEFT_KEPT: usize = 256;
-
-/// The changes that left the pending ones, read before the day's
-/// snapshot: the day read after is then at least the one they left in.
-fn left() -> HashSet<ChangeId> {
-    ANSWERED
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .as_ref()
-        .map(|a| a.left.iter().copied().collect())
-        .unwrap_or_default()
-}
 /// The tasks as last seen by the day's waker: a change of the day that
 /// leaves them as they are wakes nothing.
 static SEEN: Mutex<Option<Seen>> = Mutex::new(None);
 
-type Seen = (Kind, Vec<Task>, Vec<hocus_day::Pending>, Vec<ChangeId>);
+type Seen = (
+    Kind,
+    Vec<Task>,
+    Vec<hocus_day::Pending>,
+    Vec<ChangeId>,
+    Option<ChangeId>,
+);
 
 fn ui<T>(with: impl FnOnce(&mut Ui) -> T) -> T {
     let mut ui = UI.lock().unwrap_or_else(PoisonError::into_inner);
@@ -453,23 +446,13 @@ pub fn start() {
     crate::day::on_change(|| {
         GENERATION.fetch_add(1, Ordering::Relaxed);
         let day = crate::day::snapshot();
-        if let Some(tasks) = day.tasks() {
-            let pending: HashSet<ChangeId> = tasks.pending.iter().map(|p| p.id).collect();
-            let mut answered = ANSWERED.lock().unwrap_or_else(PoisonError::into_inner);
-            let answered = answered.get_or_insert_with(Answered::default);
-            let left: Vec<ChangeId> = answered.pending.difference(&pending).copied().collect();
-            answered.left.extend(left);
-            let over = answered.left.len().saturating_sub(LEFT_KEPT);
-            answered.left.drain(..over);
-            answered.pending = pending;
-        }
-        let left = left();
         let now: Option<Seen> = day.tasks().map(|s| {
             (
                 s.account.kind,
                 s.tasks.clone(),
                 s.pending.clone(),
                 s.dropped.iter().map(|p| p.id).collect(),
+                s.taken,
             )
         });
         let changed = {
@@ -483,7 +466,7 @@ pub fn start() {
             // refused) may set a deadline, which the effects' loop reads
             // as it takes the wake.
             let motion = motion();
-            ui(|ui| settle(ui, &day, &left, Instant::now(), motion));
+            ui(|ui| settle(ui, &day, Instant::now(), motion));
             wake();
         }
         true
@@ -546,7 +529,6 @@ fn wake() {
 
 /// The lines now, from the day's snapshot and what the user did.
 pub fn lines() -> Lines {
-    let left = left();
     let day = crate::day::snapshot();
     let now = Instant::now();
     let motion = motion();
@@ -554,7 +536,7 @@ pub fn lines() -> Lines {
         if let Some(held) = &ui.held {
             return held.clone();
         }
-        settle(ui, &day, &left, now, motion);
+        settle(ui, &day, now, motion);
         let lines = lines_of(ui, &day, now);
         say(ui, &lines);
         lines
@@ -799,9 +781,9 @@ fn lines_of(ui: &Ui, day: &Day, now: Instant) -> Lines {
         .filter_map(|(id, mark)| {
             let (task, index, look, going) = match mark {
                 Mark::Ticked { task, index, .. } => (task, *index, Look::Ticked, None),
-                Mark::Closing { task, index, since } => {
-                    (task, *index, Look::Ticked, Some(close(*since)))
-                }
+                Mark::Closing {
+                    task, index, since, ..
+                } => (task, *index, Look::Ticked, Some(close(*since))),
                 Mark::Back { task, index, .. } => (task, *index, Look::Open, None),
                 Mark::Deleted { task, index, .. } => (task, *index, Look::Deleted, None),
                 Mark::Unsaved {
@@ -879,13 +861,13 @@ fn edited(task: &mut Task, tasks: &Snapshot) {
 
 /// What the day and the time say of the marks: refusals, the 1.5 s over,
 /// lines closed, tasks back.
-fn settle(ui: &mut Ui, day: &Day, left: &HashSet<ChangeId>, now: Instant, motion: bool) {
+fn settle(ui: &mut Ui, day: &Day, now: Instant, motion: bool) {
     let generation = GENERATION.load(Ordering::Relaxed);
     let Some(tasks) = tasks_of(day) else {
         ui.marks.clear();
         return;
     };
-    settle_moves(ui, tasks, left, now);
+    settle_moves(ui, tasks, now);
     let listed = |id: &TaskId| tasks.tasks.iter().find(|t| t.id == *id);
     let pending = |id: &TaskId, tick: bool| {
         tasks.pending.iter().any(|p| match &p.change {
@@ -973,7 +955,12 @@ fn settle(ui: &mut Ui, day: &Day, left: &HashSet<ChangeId>, now: Instant, motion
         };
         // Some(None): done with, the source's word alone.
         let next: Option<Option<Mark>> = match mark {
-            Mark::Ticked { task, index, at } if now.saturating_duration_since(at) >= STAYS => {
+            Mark::Ticked {
+                task,
+                index,
+                at,
+                sent,
+            } if now.saturating_duration_since(at) >= STAYS => {
                 tracing::debug!(
                     task = id.0,
                     after_ms = now.saturating_duration_since(at).as_millis() as u64,
@@ -984,22 +971,28 @@ fn settle(ui: &mut Ui, day: &Day, left: &HashSet<ChangeId>, now: Instant, motion
                         task,
                         index,
                         since: now,
+                        sent,
                     }))
                 } else {
-                    Some(Some(Mark::Gone { generation }))
+                    Some(Some(Mark::Gone { generation, sent }))
                 }
             }
-            Mark::Closing { since, .. } if now.saturating_duration_since(since) >= CLOSE => {
-                Some(Some(Mark::Gone { generation }))
+            Mark::Closing { since, sent, .. } if now.saturating_duration_since(since) >= CLOSE => {
+                Some(Some(Mark::Gone { generation, sent }))
             }
-            Mark::Gone { generation: then } => {
-                let back = listed(&id).is_some() && generation > then && !pending(&id, true);
+            Mark::Gone {
+                generation: then,
+                sent,
+            } => {
+                let back = listed(&id).is_some()
+                    && generation > then
+                    && sent.is_none_or(|sent| over(tasks, sent))
+                    && !pending(&id, true);
                 (listed(&id).is_none() || back).then_some(None)
             }
-            Mark::Back {
-                generation: then, ..
-            } => (listed(&id).is_some() || (generation > then && !pending(&id, false)))
-                .then_some(None),
+            Mark::Back { sent, .. } => (listed(&id).is_some()
+                || sent.is_some_and(|sent| over(tasks, sent) && !pending(&id, false)))
+            .then_some(None),
             Mark::Unsaved { at, ticked, .. } if now.saturating_duration_since(at) >= UNSAVED => {
                 tracing::debug!(
                     task = id.0,
@@ -1025,14 +1018,14 @@ fn settle(ui: &mut Ui, day: &Day, left: &HashSet<ChangeId>, now: Instant, motion
 
 /// The user's moves the source answered: done ones forgotten (the
 /// source's order has them), refused ones put back and said, those of a
-/// task no longer listed dropped. `left` are the changes the day's thread
-/// saw leave the pending ones, read before `tasks`. A task's move done
-/// takes its earlier ones with it: the source's order has the last (one
-/// merged into it by the worker is never seen pending).
-fn settle_moves(ui: &mut Ui, tasks: &Snapshot, left: &HashSet<ChangeId>, now: Instant) {
+/// task no longer listed dropped. A move is done once [`over`] and not
+/// dropped. A task's move done takes its earlier ones with it: the
+/// source's order has the last (one merged into it by the worker is over
+/// too).
+fn settle_moves(ui: &mut Ui, tasks: &Snapshot, now: Instant) {
     let dropped = |id: ChangeId| tasks.dropped.iter().any(|p| p.id == id);
     let done = |m: &Moved| match m.sending {
-        Sending::Sent(id) => left.contains(&id) && !dropped(id),
+        Sending::Sent(id) => over(tasks, id) && !dropped(id),
         Sending::Waiting { .. } => false,
     };
     let last_done: HashMap<TaskId, usize> = ui
@@ -1042,7 +1035,6 @@ fn settle_moves(ui: &mut Ui, tasks: &Snapshot, left: &HashSet<ChangeId>, now: In
         .filter(|(_, m)| done(m))
         .map(|(i, m)| (m.task.clone(), i))
         .collect();
-    let mut forgotten = Vec::new();
     let mut refused = Vec::new();
     let mut index = 0;
     ui.moves.retain(|m| {
@@ -1055,7 +1047,6 @@ fn settle_moves(ui: &mut Ui, tasks: &Snapshot, left: &HashSet<ChangeId>, now: In
             return true;
         };
         if last_done.get(&m.task).is_some_and(|&last| last >= i) {
-            forgotten.push(id);
             return false;
         }
         if dropped(id) {
@@ -1064,14 +1055,6 @@ fn settle_moves(ui: &mut Ui, tasks: &Snapshot, left: &HashSet<ChangeId>, now: In
         }
         true
     });
-    if !forgotten.is_empty()
-        && let Some(answered) = ANSWERED
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_mut()
-    {
-        answered.left.retain(|id| !forgotten.contains(id));
-    }
     let words = Words::new(Lang::of_messages());
     for (task, id, at) in refused {
         if !ui.seen.insert(id) {
@@ -1151,19 +1134,18 @@ fn say(ui: &mut Ui, lines: &Lines) {
 
 /// The box of the line `key` clicked (or `Space` on it): ticked, or
 /// unticked within its 1.5 s; the source told at once.
-pub fn toggle(key: &Key) {
+pub fn toggle(key: &Key) -> bool {
     let Key::Task(id) = key else {
-        return;
+        return false;
     };
     let now = Instant::now();
-    let generation = GENERATION.load(Ordering::Relaxed);
     let day = crate::day::snapshot();
     let all = ui(|ui| lines_of(ui, &day, now));
     let Some((index, line)) = all.lines.iter().enumerate().find(|(_, l)| l.key == *key) else {
-        return;
+        return false;
     };
     if line.going.is_some() {
-        return;
+        return false;
     }
     let listed = tasks_of(&day).and_then(|s| s.tasks.iter().find(|t| t.id == *id).cloned());
     let change = ui(|ui| {
@@ -1191,7 +1173,7 @@ pub fn toggle(key: &Key) {
                     Mark::Back {
                         task,
                         index,
-                        generation,
+                        sent: None,
                     },
                 );
                 Some(Change::Untick { task: id.clone() })
@@ -1205,17 +1187,35 @@ pub fn toggle(key: &Key) {
                         task,
                         index,
                         at: now,
+                        sent: None,
                     },
                 );
                 Some(Change::Tick { task: id.clone() })
             }
         }
     });
+    let toggled = change.is_some();
     if let Some(change) = change {
-        crate::day::change(change);
+        let sent = crate::day::change(change);
+        ui(|ui| match (ui.marks.get_mut(id), sent) {
+            (
+                Some(
+                    Mark::Back { sent: s, .. }
+                    | Mark::Ticked { sent: s, .. }
+                    | Mark::Closing { sent: s, .. },
+                ),
+                Some(_),
+            ) => *s = sent,
+            // No account took the untick: the line is what the source says.
+            (Some(Mark::Back { .. }), None) => {
+                ui.marks.remove(id);
+            }
+            _ => {}
+        });
     }
     // Drawn now; the effects' stream waits for the 1.5 s.
     wake();
+    toggled
 }
 
 /// The line `key` moved `way` by the keys, at `at`: its place now among
@@ -2030,13 +2030,24 @@ fn send_deletes(now: Instant) -> bool {
             .map(|(id, _)| id.clone())
             .collect();
         for id in &due {
-            ui.marks.insert(id.clone(), Mark::Gone { generation });
+            ui.marks.insert(
+                id.clone(),
+                Mark::Gone {
+                    generation,
+                    sent: None,
+                },
+            );
         }
         due
     });
     for id in &sent {
         tracing::info!(task = id.0, "a task deleted is sent");
-        crate::day::change(Change::Delete { task: id.clone() });
+        let change = crate::day::change(Change::Delete { task: id.clone() });
+        ui(|ui| {
+            if let Some(Mark::Gone { sent, .. }) = ui.marks.get_mut(id) {
+                *sent = change;
+            }
+        });
     }
     !sent.is_empty()
 }
@@ -2175,10 +2186,9 @@ pub fn tick(now: Instant) -> Vec<Effect> {
         });
     if due {
         // Settled now, so that the deadline moves on.
-        let left = left();
         let day = crate::day::snapshot();
         let motion = motion();
-        ui(|ui| settle(ui, &day, &left, now, motion));
+        ui(|ui| settle(ui, &day, now, motion));
         effects.push(Effect::Wake(TASKS_NAMESPACE));
         let open = popover::with(|c| {
             matches!(c.open_item(), Some(Item::Tasks | Item::TasksMore)).then(|| c.refit())

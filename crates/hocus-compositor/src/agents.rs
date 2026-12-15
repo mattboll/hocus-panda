@@ -416,6 +416,8 @@ pub struct Agents {
     dirty: bool,
     told_tools: Option<Vec<AgentTool>>,
     pub told: Option<Vec<AgentShown>>,
+    /// The agents' tasks as last told (#1016).
+    told_tasks: Option<Vec<(u64, String)>>,
     /// The Settings' Agents page's line as last told (6.16), and how many
     /// agents run.
     told_settings: Option<String>,
@@ -1067,6 +1069,70 @@ impl Compositor {
                 })
             })
             .collect()
+    }
+
+    /// An agent's session, as a task's link names it (#1016): its tool's
+    /// session id first, else what its first source calls it.
+    fn session_of(agent: &Agent) -> Option<crate::task_agents::Session> {
+        let (source, key) = agent
+            .keys
+            .iter()
+            .find(|(s, _)| matches!(s, Source::ClaudeCode | Source::Codex))
+            .or_else(|| agent.keys.first())?;
+        Some(crate::task_agents::Session {
+            source: source.name().to_owned(),
+            key: key.clone(),
+        })
+    }
+
+    /// The agent `hocus mcp` runs under, from its pids (itself, then its
+    /// parents; the nearest agent first): its session, and how the user
+    /// knows it ("Claude Code · hocus-site").
+    pub(crate) fn agent_session_of(
+        &self,
+        from: &[u32],
+    ) -> Option<(crate::task_agents::Session, String)> {
+        let agent = from
+            .iter()
+            .find_map(|pid| self.agents.list.iter().find(|a| a.pids.contains(pid)))?;
+        let session = Self::session_of(agent)?;
+        let tool = crate::resume::tool_title(&session.source).to_owned();
+        let name = agent
+            .title
+            .as_ref()
+            .map(|t| t.0.clone())
+            .filter(|t| !t.is_empty())
+            .unwrap_or_else(|| agent.name.clone());
+        let name = if name.is_empty() {
+            tool
+        } else {
+            format!("{tool} · {name}")
+        };
+        Some((session, name))
+    }
+
+    /// The task each agent known works on (#1016), by its id.
+    fn agents_on_tasks(&self) -> Vec<(u64, String)> {
+        let links = &self.projects.task_agents;
+        self.agents
+            .list
+            .iter()
+            .filter_map(|a| {
+                let session = Self::session_of(a)?;
+                links.task_of(&session).map(|t| (a.id, t.to_owned()))
+            })
+            .collect()
+    }
+
+    /// The links changed: written, and the shell told.
+    pub(crate) fn task_agents_changed(&mut self) {
+        if let Some(worker) = &self.projects.worker {
+            let text = self.projects.task_agents.text();
+            if worker.send(crate::projects::Job::TaskAgents(text)).is_err() {
+                tracing::warn!("the projects' thread is gone: the tasks' agents not written");
+            }
+        }
+        self.agents.dirty = true;
     }
 
     /// The conversations of the agents in herdr's panes, by their
@@ -1986,6 +2052,12 @@ impl Compositor {
             // The lock's count of who waits (7.1).
             self.lock_agents_changed();
         }
+        let tasks = self.agents_on_tasks();
+        if self.agents.told_tasks.as_ref() != Some(&tasks) {
+            tracing::debug!(agents = tasks.len(), "the agents' tasks");
+            self.agents.told_tasks = Some(tasks.clone());
+            self.tell_shell(ToShell::AgentsOnTasks(tasks));
+        }
         // The panda peeking out (4.5), after the agents' line: its agent is
         // there.
         self.peek_follows();
@@ -2037,6 +2109,7 @@ impl Compositor {
     pub fn tell_agents(&mut self) {
         self.agents.told_tools = None;
         self.agents.told = None;
+        self.agents.told_tasks = None;
         self.agents.dirty = true;
     }
 

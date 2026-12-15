@@ -504,6 +504,12 @@ impl Words {
         if s.tasks_edited > 0 {
             parts.push(txt::tasks_edited(lang, s.tasks_edited));
         }
+        if s.tasks_claimed > 0 {
+            parts.push(txt::tasks_claimed(lang, s.tasks_claimed));
+        }
+        if s.tasks_released > 0 {
+            parts.push(txt::tasks_released(lang, s.tasks_released));
+        }
         match s.settings.as_slice() {
             [] => {}
             sets @ ([_] | [_, _]) => parts.extend(sets.iter().map(|set| self.setting(set))),
@@ -552,20 +558,23 @@ impl Words {
         if let Some(app) = &s.notes_app {
             what = txt::notes_of(self.lang, txt::NotesOf { app, what: &what });
         }
-        // One task added or ticked, and nothing else: its title.
+        // One task added, ticked or taken, and nothing else: its title.
         if let Some(title) = &s.task_title {
             let alone = |s: &McpSummary| *s == McpSummary::default();
             let rest = McpSummary {
                 tasks_added: 0,
                 tasks_ticked: 0,
+                tasks_claimed: 0,
                 tasks_project: None,
                 task: None,
                 task_title: None,
                 ..s.clone()
             };
-            if alone(&rest) && s.tasks_added + s.tasks_ticked == 1 {
+            if alone(&rest) && s.tasks_added + s.tasks_ticked + s.tasks_claimed == 1 {
                 what = if s.tasks_added == 1 {
                     txt::task_added(self.lang, title)
+                } else if s.tasks_claimed == 1 {
+                    txt::task_claimed(self.lang, title)
                 } else {
                     txt::task_ticked(self.lang, title)
                 };
