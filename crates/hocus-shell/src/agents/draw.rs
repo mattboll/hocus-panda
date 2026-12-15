@@ -497,6 +497,8 @@ pub struct State {
     /// The mini item's waiting agent as last drawn, once it drew.
     mini_waiting: Option<u64>,
     primed_mini: bool,
+    /// The rows kept for agents that left, their pandas leaving (#946).
+    left: HashSet<u64>,
 }
 
 /// The secretary's motion at `t` since someone started waiting: her hop
@@ -783,13 +785,23 @@ impl State {
         // Those going under the "+ N" line (still running) fade out there.
         self.leaving
             .retain(|(row, _)| !layout.rows.iter().any(|r| r.id == row.id));
+        let mut folded = HashSet::new();
         for was in &before {
-            if layout.rows.iter().any(|r| r.id == was.id) || !self.agents.contains(&was.id) {
+            if layout.rows.iter().any(|r| r.id == was.id) {
+                continue;
+            }
+            // A row kept for an agent that left folds where it is.
+            let folds = self.left.remove(&was.id);
+            if !folds && !self.agents.contains(&was.id) {
                 continue;
             }
             let (y, tint, alpha) = drawn(was, self.moving.get(&was.id));
             let mut gone = was.clone();
-            gone.rect.y = hidden_y(layout);
+            if folds {
+                folded.insert(was.id);
+            } else {
+                gone.rect.y = hidden_y(layout);
+            }
             self.leaving.push((
                 gone,
                 Moving {
@@ -803,7 +815,10 @@ impl State {
             ));
         }
         self.leaving
-            .retain(|(row, _)| self.agents.contains(&row.id));
+            .retain(|(row, _)| self.agents.contains(&row.id) || folded.contains(&row.id));
+        // One that came back is no longer leaving.
+        self.left
+            .retain(|id| !self.agents.contains(id) && layout.rows.iter().any(|r| r.id == *id));
         self.moving = moving;
         if !changed.is_empty() || !self.leaving.is_empty() {
             tracing::debug!(rows = ?changed, leaving = self.leaving.len(), "the agents' rows move");
@@ -851,6 +866,17 @@ impl State {
         actor.arrive(ARRIVAL * PANDA_BOX.0 / size);
         tracing::debug!(id, "a panda arrives");
         self.pandas.insert(id, Rigged { actor, at: now });
+    }
+
+    /// Agent `id` left at `now`: its row stays, its panda waves, bows,
+    /// hops and falls out of it (#946).
+    fn leave(&mut self, id: u64, look: Look, now: Instant) {
+        self.left.insert(id);
+        let rigged = self.pandas.entry(id).or_insert_with(|| Rigged {
+            actor: Actor::still(pandas::mood(look)),
+            at: now,
+        });
+        rigged.actor.leave();
     }
 
     /// Every other panda of the group looks toward agent `id`'s row at
@@ -949,6 +975,12 @@ impl State {
         if lively {
             self.slide(now);
         }
+        // A row kept for an agent that left folds once its time is up.
+        if !self.left.is_empty()
+            && (super::left_due(now) || self.left.iter().any(|&id| !super::leaving(id)))
+        {
+            stale();
+        }
         if self
             .radiating
             .is_some_and(|since| !secretary_moves(since, now))
@@ -956,6 +988,7 @@ impl State {
             self.radiating = None;
         }
         !self.moving.is_empty()
+            || !self.left.is_empty()
             || !self.leaving.is_empty()
             || self.radiating.is_some()
             || !self.pandas.is_empty()
@@ -1018,6 +1051,21 @@ impl<Message> canvas::Program<Message> for Group {
                                     }
                                 }
                             }
+                        }
+                        // A row whose agent left stays as its panda leaves.
+                        let gone: Vec<(u64, Look)> = layout
+                            .rows
+                            .iter()
+                            .filter(|r| {
+                                !state.agents.contains(&r.id)
+                                    && !crate::mcp::is_row(r.id)
+                                    && !state.left.contains(&r.id)
+                                    && super::leaving(r.id)
+                            })
+                            .map(|r| (r.id, r.look))
+                            .collect();
+                        for (id, look) in gone {
+                            state.leave(id, look, *now);
                         }
                     }
                     // The mini item's waiting panda plays as it arrives.
@@ -1291,7 +1339,8 @@ impl Group {
             items.push((Item::AnotherTool, at(card.another)));
             items.push((Item::Decline, at(card.decline)));
         }
-        for row in &layout.rows {
+        // A row kept for an agent that left (#946) is no item.
+        for row in layout.rows.iter().filter(|r| !super::leaving(r.id)) {
             // An MCP agent's row opens its journal (docs/design/mcp.md).
             let item = if crate::mcp::is_row(row.id) {
                 Item::Journal
@@ -1712,7 +1761,12 @@ impl Group {
                     Some(_) => Rectangle::new(Point::new(place.x, place.y - hop), place.size()),
                     None => place,
                 };
-                draw_rigged(f, place, row.look, rigged, asleep, shown);
+                // An agent that left: once its panda fell out, none.
+                let fell =
+                    !state.agents.contains(&row.id) && !rigged.is_some_and(|r| r.actor.moves());
+                if !fell {
+                    draw_rigged(f, place, row.look, rigged, asleep, shown);
+                }
             } else {
                 // Its dot in the panda's place, hopping as it would.
                 f.fill(
@@ -2208,6 +2262,37 @@ mod tests {
         state.tick(now + Duration::from_millis(16));
         assert!(state.pandas.get(&1).is_some_and(|r| r.actor.moves()));
         assert!(still_by(&mut state, now, 32) < 4000);
+    }
+
+    #[test]
+    fn a_row_whose_agent_left_stays_as_its_panda_leaves_then_folds_in_place() {
+        let now = Instant::now();
+        let both = laid(&[(1, Look::Working, 0.0), (2, Look::Working, 46.0)]);
+        let mut state = State::default();
+        state.follow(&both, HashSet::from([1, 2]), now, true);
+        // Agent 2 left: its row is still laid out, its panda leaves.
+        state.follow(&both, HashSet::from([1]), now, true);
+        state.leave(2, Look::Working, now);
+        let actor = &state.pandas.get(&2).expect("rigged").actor;
+        assert_eq!(actor.mood(), hocus_pandas::Mood::Wink);
+        assert!(state.tick(now + Duration::from_millis(16)));
+        // Its row folds where it was, fading; the one below it slides.
+        let later = now + super::super::LEAVE;
+        state.follow(
+            &laid(&[(1, Look::Working, 0.0)]),
+            HashSet::from([1]),
+            later,
+            true,
+        );
+        assert!(state.left.is_empty());
+        let folding: Vec<(u64, f32)> = state
+            .leaving
+            .iter()
+            .map(|(row, m)| (row.id, m.from_y))
+            .collect();
+        assert_eq!(folding, [(2, 46.0)]);
+        assert!(still_by(&mut state, later, 16) < 3000);
+        assert!(state.leaving.is_empty());
     }
 
     #[test]

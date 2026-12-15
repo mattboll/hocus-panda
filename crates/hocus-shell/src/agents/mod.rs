@@ -488,7 +488,15 @@ pub fn lay_out() -> Layout {
     let said = said();
     // Hidden (`[panel] agents`, 6.4): nothing, as with no tool followed.
     let shows = if crate::column::groups().agents {
-        said.shows(now_us())
+        // The rows of those that left stay a moment, not counted.
+        let kept = kept();
+        let mut with = said.clone();
+        with.agents.extend(kept.iter().cloned());
+        let mut shows = with.shows(now_us());
+        if let Shows::Lines(lines) = &mut shows {
+            lines.total = lines.total.saturating_sub(kept.len());
+        }
+        shows
     } else {
         Shows::Hidden
     };
@@ -561,7 +569,65 @@ pub fn set_tools(tools: Vec<AgentTool>) {
 
 /// The compositor says the agents.
 pub fn set_agents(agents: Vec<AgentShown>) {
+    left(&agents);
     change(|said| said.agents = agents);
+}
+
+/// How long the row of an agent that left stays, its panda leaving
+/// (#946: it waves, bows, hops and falls out); then it folds.
+pub const LEAVE: std::time::Duration = std::time::Duration::from_millis(2300);
+
+/// The agents that left with a row shown, as last said, and since when:
+/// their rows kept [`LEAVE`] while their pandas play it; none when the
+/// pandas do not move or are not shown.
+static LEFT: Mutex<Vec<(AgentShown, std::time::Instant)>> = Mutex::new(Vec::new());
+
+/// The agents are now `agents`: those gone that had a row keep it a moment.
+fn left(agents: &[AgentShown]) {
+    let gone = |id: u64| !agents.iter().any(|a| a.id == id);
+    let mut left = LEFT.lock().unwrap_or_else(PoisonError::into_inner);
+    left.retain(|(a, _)| gone(a.id));
+    if !(crate::pandas::lively() && pandas()) {
+        left.clear();
+        return;
+    }
+    let shown: Vec<u64> =
+        draw::layout().map_or_else(Vec::new, |l| l.rows.iter().map(|r| r.id).collect());
+    let now = std::time::Instant::now();
+    for agent in said().agents {
+        if gone(agent.id)
+            && shown.contains(&agent.id)
+            && !left.iter().any(|(a, _)| a.id == agent.id)
+        {
+            tracing::debug!(id = agent.id, "an agent's row stays as its panda leaves");
+            left.push((agent, now));
+        }
+    }
+}
+
+/// Whether agent `id` left, its row kept while its panda leaves.
+pub fn leaving(id: u64) -> bool {
+    LEFT.lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .any(|(a, _)| a.id == id)
+}
+
+/// Whether a row kept for an agent that left is due to fold by `now`:
+/// the group is to be laid out again.
+pub fn left_due(now: std::time::Instant) -> bool {
+    LEFT.lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .any(|(_, since)| now.saturating_duration_since(*since) >= LEAVE)
+}
+
+/// The agents whose rows are kept now, those due folded.
+fn kept() -> Vec<AgentShown> {
+    let mut left = LEFT.lock().unwrap_or_else(PoisonError::into_inner);
+    let now = std::time::Instant::now();
+    left.retain(|(_, since)| now.saturating_duration_since(*since) < LEAVE);
+    left.iter().map(|(a, _)| a.clone()).collect()
 }
 
 /// The MCP agents' rows ([`crate::mcp`]): drawn again when their words
