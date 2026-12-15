@@ -22,6 +22,7 @@ const KEY_VOLUMEDOWN: u32 = 114;
 const KEY_VOLUMEUP: u32 = 115;
 const KEY_BRIGHTNESSDOWN: u32 = 224;
 const KEY_BRIGHTNESSUP: u32 = 225;
+const KEY_MICMUTE: u32 = 248;
 
 /// The levels' surfaces on a 1920×1080 screen: inside the bar's rim, 41 px
 /// above its bottom, 194 × 175 in the full form, 54 × 176 in the mini.
@@ -300,6 +301,55 @@ fn the_keys_change_the_sound_and_the_brightness() -> anyhow::Result<()> {
         calls.first().map(|c| (c.0.as_str(), c.1.as_str())),
         Some(("backlight", "intel_backlight"))
     );
+    Ok(())
+}
+
+/// The microphone's mute key (#1011) toggles the default microphone's
+/// mute, the output's left as it is, and works locked too.
+#[test]
+fn the_mic_mute_key_toggles_the_microphone_even_locked() -> anyhow::Result<()> {
+    const MIC: &str = "hocus-test-mic";
+    let Some(shell) = ready() else {
+        return Ok(());
+    };
+    let fakes = Fakes::start_with_sources(
+        &fakes::TWO_SINKS,
+        &[fakes::FakeSink::new(MIC, "Microphone")],
+    )?;
+    let mut hp = start(&fakes, &shell, "en_US.UTF-8")?;
+    let muted = |hp: &mut Headless, want: bool| -> anyhow::Result<()> {
+        let mut seen = None;
+        let start = std::time::Instant::now();
+        while start.elapsed() < Duration::from_secs(10) {
+            let now = fakes.volume(MIC)?.1;
+            if now == want {
+                return Ok(());
+            }
+            seen = Some(now);
+            wait(hp, Duration::from_millis(50))?;
+        }
+        anyhow::bail!("microphone muted {seen:?}, not {want}")
+    };
+    let press = |hp: &mut Headless| {
+        hp.key(KEY_MICMUTE, true);
+        hp.key(KEY_MICMUTE, false);
+    };
+    // The setter learns the microphone with the graph its gauge shows;
+    // a press then toggles from what it set, not waiting for PipeWire to
+    // say it.
+    until(&mut hp, (GAUGE_X, SOUND_Y), blue)?;
+    let output = fakes.volume("hocus-test-sink")?;
+    press(&mut hp);
+    muted(&mut hp, true)?;
+    press(&mut hp);
+    muted(&mut hp, false)?;
+    assert_eq!(fakes.volume("hocus-test-sink")?, output);
+    // Locked, as the other level keys.
+    hp.lock();
+    let shown = hp.dispatch_until(WAIT, |hp| !hp.lock_drawn_on().is_empty())?;
+    anyhow::ensure!(shown, "the lock never showed");
+    press(&mut hp);
+    muted(&mut hp, true)?;
     Ok(())
 }
 

@@ -70,9 +70,10 @@ there.
   normal windows. The windows the desktop places (new, maximised,
   snapped) still keep off it: its space stays reserved. A window the user
   moves or resizes onto it covers it, and takes the pointer there. The
-  bar's popovers, the halo, the peeking panda, the bubbles and the
-  launcher stay above the windows. A fullscreen window covers the bar and
-  all of them, as before. Pushing the pointer against the screen's right
+  bar's popovers, the peeking panda, the bubbles and the launcher stay
+  above the windows; the halo goes with the bar, under a window covering
+  it, its 1 px border included (#1010). A fullscreen window covers the bar
+  and all of them, as before. Pushing the pointer against the screen's right
   edge, over the bar, brings it in front after **300 ms** at rest there,
   until the pointer leaves the bar (§3).
 - Corner radius 14 px. Windows: radius 8 px and a 1 px light rim
@@ -242,6 +243,10 @@ group where it is.
   `rgba(255,255,255,0.55)`, 3 px past the track), the fill past it amber
   (`#F5B44A`); the value goes up to 150. Turned off, an output above
   100 % comes back to it. Their only feedback is the gauge: no popup, no sound.
+  The microphone's mute key (#1011) toggles the default microphone's mute
+  as the sound popover's button does: nothing shows, the popover reads it,
+  and the laptop's mic-mute light follows where the kernel ties it to the
+  capture switch.
   No sound and no window for a low battery either. The gauges are read
   only here; their popovers are §9's (the sound's since 3.4a, the
   brightness's and the battery's since 3.7).
@@ -495,8 +500,9 @@ at a time, by priority:
   agents' states and the priorities, ready for them.
 - It costs frames only during the wave and the fades; nothing is drawn at
   rest.
-- It stays above the windows: over one covering the bar, it shows on it
-  (#519).
+- It is at the bar's depth: with the bar under the windows (#519), a
+  window covering the bar covers its halo there, border and glow (#1010);
+  with the bar in front, the halo is in front with it.
 
 ### Something unread (#1002)
 
@@ -1369,9 +1375,10 @@ the product.
 - **Who owns what.** The shell owns the services: only it shows them, and
   the compositor stays small. The compositor takes the level keys as
   `[shortcuts]` actions (`volume-up`, `volume-down`, `mute`,
-  `brightness-up`, `brightness-down`, on `XF86AudioRaiseVolume`,
-  `XF86AudioLowerVolume`, `XF86AudioMute`, `XF86MonBrightnessUp`,
-  `XF86MonBrightnessDown`), repeats the up and down ones while held at the
+  `mic-mute`, `brightness-up`, `brightness-down`, on
+  `XF86AudioRaiseVolume`, `XF86AudioLowerVolume`, `XF86AudioMute`,
+  `XF86AudioMicMute`, `XF86MonBrightnessUp`, `XF86MonBrightnessDown`),
+  repeats the up and down ones while held at the
   keyboard's delay and rate as it does Alt+Tab's Tab, and hands each step
   to the shell as a `level` line. While the shell is away (restarting),
   it keeps the presses, 16 at most, and hands those under 5 s old to the
@@ -2423,6 +2430,13 @@ nothing to propose, the group is its header alone.
   its own agents. The state that changed last wins; herdr's name wins over
   the folder (the user names things there, #497), a `/rename` over both
   ("Its name").
+- **One agent for an agent and those it starts** (#1008): an agent whose
+  process descends from another's, in that one's window or in none (a
+  background agent a Claude Code session starts, which reports from a
+  process of its own; one under a herdr pane's), has no row of its own:
+  the most pressing of their states shows on the other's row, in the
+  rows' order (4.1), and is counted once. Once it ends, the other's own
+  state shows again.
 - **Its name** (#497, #503, #886): first its Claude Code session's own
   name, given with `/rename` (2026-11-19, the maintainer's choice):
   Claude Code writes it into the session's transcript as lines
@@ -2824,8 +2838,8 @@ finished agent not seen yet), with the maintainer's spec (§6; issue
 - **Where**: over every bar's surfaces of the screens that show one, under
   the popovers beside the bar (the layer surfaces before the bar's), over
   the glass and outside what the glass blurs: the glass is not blurred
-  again for it. A fullscreen window on top covers it as it covers the bar.
-  During a form switch it follows the bar's width at each frame.
+  again for it. A window over the bar, or a fullscreen one on top, covers
+  it as it covers the bar (#1010). During a form switch it follows the bar's width at each frame.
 - **Over the bar's content**: the mockup draws its wave and inner glow
   under the bar's text; the compositor draws them over the shell's
   surfaces, which hold the text and the background together. Where the

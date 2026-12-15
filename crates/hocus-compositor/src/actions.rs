@@ -102,6 +102,7 @@ fn shortcut_action(id: &str) -> Option<Action> {
         "volume-up" => Action::Level(LevelKey::VolumeUp),
         "volume-down" => Action::Level(LevelKey::VolumeDown),
         "mute" => Action::Level(LevelKey::Mute),
+        "mic-mute" => Action::Level(LevelKey::MicMute),
         "brightness-up" => Action::Level(LevelKey::BrightnessUp),
         "brightness-down" => Action::Level(LevelKey::BrightnessDown),
         "capture" => Action::Capture,

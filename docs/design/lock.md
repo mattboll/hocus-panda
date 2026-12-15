@@ -64,14 +64,14 @@ While locked:
   a gesture reach nothing else. Grabs, menus, Alt+Tab, the capture, the
   strokes end as it locks. A window that maps or asks for the focus while
   locked gets it only after.
-- **The shortcuts** are the spec's only: the sound's and the brightness's
-  keys (`[shortcuts]`' level keys), the keyboard layout (XKB's group
+- **The shortcuts** are the spec's only: the sound's, the microphone's
+  mute and the brightness's keys (`[shortcuts]`' level keys), the keyboard layout (XKB's group
   switch, and the lock's own button), the virtual terminals
   (`Ctrl+Alt+Fn`). The suspend key and the lid are logind's, which the
   compositor does not take (its lid switch only turns the laptop's
   screen off, 7.2). Nothing else runs: no `Super` shortcut, no
-  Alt+Tab, launcher, capture, recording, nor an application's key. There is
-  no microphone mute key in `[shortcuts]` yet: nothing to let through.
+  Alt+Tab, launcher, capture, recording, nor an application's key. The
+  microphone's mute key (`mic-mute`) is a level key too: it works locked.
 - **The shell's line** carries only what draws: the lock's state, how many
   characters were typed (never them), Caps Lock, where `Tab` is, how many
   agents wait. What the shell asks that would show or move a window, start

@@ -112,6 +112,7 @@ use iced::{
     window,
 };
 use iced_exwlshell::{
+    redraw::Scope,
     reexport::{Anchor, KeyboardInteractivity, Layer, NewLayerShellSettings, OutputOption},
     settings::{ExWlSettings, LayerShellSettings, StartMode},
     to_layer_message,
@@ -240,6 +241,7 @@ fn main() -> ExitCode {
     // The surfaces that follow the text size drawn at it (#928, layer.rs).
     .scale_factor(|_, id| layer::zoom(id))
     .subscription(Shell::subscription)
+    .redraw_scope(redraws)
     .settings(iced::Settings {
         antialiasing: true,
         fonts: clock::FONTS.iter().map(|f| Cow::Borrowed(*f)).collect(),
@@ -485,6 +487,19 @@ enum Message {
     MusicTile(music::tile::Press),
     /// Asked of a surface from another thread (a screen reader's click).
     Surface(surfaces::Asked),
+}
+
+/// Which surfaces a message draws again: every one, as iced_exwlshell
+/// does, but for the wallpapers' line, which only the lock shows and
+/// which wakes the lock's surfaces alone (`ToCompositor::Wake`). Givre and
+/// Matrix lay their own picture: a theme's switch sends that line beside
+/// the theme's, and read apart on a loaded machine, the two drew every
+/// surface twice for one switch (#1006).
+fn redraws(message: &Message) -> Scope {
+    match message {
+        Message::FromCompositor(told) if matches!(**told, ToShell::Wallpaper(_)) => Scope::None,
+        _ => Scope::All,
+    }
 }
 
 impl Shell {

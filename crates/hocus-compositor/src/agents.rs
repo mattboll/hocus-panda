@@ -16,7 +16,9 @@
 //! - **herdr** ([`hocus_agents::herdr`]), when it runs and is not declined.
 //!
 //! The same agent seen by two sources (a Claude Code in a herdr pane) is
-//! one: its process is among the pane's. An agent is named by its Claude
+//! one: its process is among the pane's. An agent whose process descends
+//! from another's (a background agent a session starts, #1008) shows in
+//! that one's row ([`fold_started`]). An agent is named by its Claude
 //! Code session's own name, given with `/rename` (its transcript's last
 //! `custom-title`, read off the loop by the control socket's thread,
 //! #886), else by herdr (its
@@ -204,13 +206,17 @@ impl How {
 /// An agent as the shell is told it, how its window was found, and
 /// whether that window getting the keyboard shows it (herdr's terminal
 /// shows only herdr's focused pane); whether it left something running
-/// (#831).
+/// (#831); its processes and those above them, and the agent whose state
+/// it shows: its own, or that of an agent it started (#1008).
 #[derive(Debug)]
 struct Listed {
     shown: AgentShown,
     how: How,
     looks: bool,
     behind: bool,
+    pids: Vec<u32>,
+    above: Vec<u32>,
+    from: u64,
 }
 
 /// An agent a hook or a command told about.
@@ -1354,6 +1360,7 @@ impl Compositor {
             let mut note = agent.note.clone();
             let (mut herdr_name, mut herdr_folder) = (None, None);
             let mut pane_focused = None;
+            let mut pids = agent.pids.clone();
             let running = self.agents.herdr.iter().filter(|(_, h)| h.running);
             for (session, herdr) in running.filter(|_| followed) {
                 for (pane, herdr_since) in &herdr.agents {
@@ -1363,6 +1370,7 @@ impl Compositor {
                         herdr_name = pane.name.as_deref();
                         herdr_folder = pane.folder.as_deref();
                         pane_focused = Some((session.as_str(), pane.focused));
+                        pids.extend(pane.pids.iter().filter(|p| !agent.pids.contains(p)));
                         if let Some(herdr_state) = pane.state
                             && *herdr_since > since
                         {
@@ -1422,6 +1430,14 @@ impl Compositor {
                 how,
                 looks,
                 behind,
+                above: agent
+                    .ancestry
+                    .iter()
+                    .copied()
+                    .filter(|p| !pids.contains(p))
+                    .collect(),
+                pids,
+                from: agent.id,
             });
         }
         for alone in &self.agents.alone {
@@ -1441,10 +1457,13 @@ impl Compositor {
                 how: How::None("good news alone"),
                 looks: false,
                 behind: false,
+                pids: Vec::new(),
+                above: Vec::new(),
+                from: alone.id,
             });
         }
         if followed {
-            type Pending = (String, String, String, State, u64, bool);
+            type Pending = (String, String, String, State, u64, bool, Vec<u32>);
             let pending: Vec<Pending> = self
                 .agents
                 .herdr
@@ -1469,10 +1488,11 @@ impl Compositor {
                         a.state.unwrap_or(State::Idle),
                         *since,
                         a.focused,
+                        a.pids.clone(),
                     )
                 })
                 .collect();
-            for (session, pane, name, state, since, focused) in pending {
+            for (session, pane, name, state, since, focused, pids) in pending {
                 let Agents { herdr, next_id, .. } = &mut self.agents;
                 let Some(id) = herdr.get_mut(&session).map(|h| h.id_of(&pane, next_id)) else {
                     continue;
@@ -1493,6 +1513,9 @@ impl Compositor {
                     how,
                     looks,
                     behind: false,
+                    pids,
+                    above: Vec::new(),
+                    from: id,
                 });
             }
         }
@@ -1506,7 +1529,7 @@ impl Compositor {
                 listed.shown.news = None;
             }
         }
-        shown
+        fold_started(shown)
     }
 
     /// The windows of herdr session `herdr`'s terminals: of the nearest
@@ -1635,11 +1658,18 @@ impl Compositor {
             return;
         };
         let agent = &listed.shown;
+        // Of an agent it started whose state it shows (#1008), that
+        // agent's finish is the one seen.
         if agent.state == State::Done.name() {
-            self.agents.seen.insert(id, agent.since);
+            self.agents.seen.insert(listed.from, agent.since);
         }
         // Its good news, looked at, is said (#809).
-        if let Some(a) = self.agents.list.iter_mut().find(|a| a.id == id) {
+        for a in self
+            .agents
+            .list
+            .iter_mut()
+            .filter(|a| a.id == id || a.id == listed.from)
+        {
             a.good = None;
         }
         self.agents.alone.retain(|a| a.id != id);
@@ -2048,6 +2078,85 @@ fn names_session(title: &str, session: &str) -> bool {
     match named {
         Some(name) => name == session,
         None => session == herdr::DEFAULT,
+    }
+}
+
+/// An agent whose process descends from another listed agent's, in that
+/// agent's window or in none, is that agent (#1008: a background agent a
+/// Claude Code session starts reports from a process of its own): it has
+/// no row of its own, and the most pressing of their states shows on the
+/// other's, in the rows' order (4.1). Once it ends, the other's own state
+/// shows again.
+fn fold_started(listed: Vec<Listed>) -> Vec<Listed> {
+    // The agent each one's process descends from, the one farthest up.
+    let parent = |i: usize| -> Option<usize> {
+        let child = listed.get(i)?;
+        child.above.iter().rev().find_map(|pid| {
+            listed.iter().enumerate().position(|(j, p)| {
+                j != i
+                    && p.pids.contains(pid)
+                    && (child.shown.window == 0 || child.shown.window == p.shown.window)
+            })
+        })
+    };
+    let into: Vec<Option<usize>> = (0..listed.len())
+        .map(|i| {
+            // The topmost: one descends from one that may descend from
+            // another; never more steps than agents.
+            let mut at = parent(i)?;
+            for _ in 0..listed.len() {
+                match parent(at) {
+                    Some(up) if up != i => at = up,
+                    _ => break,
+                }
+            }
+            Some(at)
+        })
+        .collect();
+    if into.iter().all(Option::is_none) {
+        return listed;
+    }
+    let mut kept: Vec<Option<Listed>> = listed.into_iter().map(Some).collect();
+    for (i, root) in into.iter().enumerate() {
+        // A row that is itself folded keeps nothing (a loop, which
+        // processes never make).
+        let Some(root) = root.filter(|r| into.get(*r).is_some_and(Option::is_none)) else {
+            continue;
+        };
+        let Some(child) = kept.get_mut(i).and_then(Option::take) else {
+            continue;
+        };
+        let Some(row) = kept.get_mut(root).and_then(Option::as_mut) else {
+            continue;
+        };
+        tracing::debug!(
+            agent = child.shown.id,
+            into = row.shown.id,
+            "an agent started by another, shown in its row"
+        );
+        if pressing(&child.shown.state) < pressing(&row.shown.state) {
+            row.shown.state = child.shown.state;
+            row.shown.since = child.shown.since;
+            row.shown.note = child.shown.note;
+            row.from = child.from;
+        }
+        if row.shown.news.is_none() {
+            row.shown.news = child.shown.news;
+        }
+    }
+    kept.into_iter().flatten().collect()
+}
+
+/// How pressing a state the shell is told is: the rows' order (4.1),
+/// waiting first, resting last.
+fn pressing(state: &str) -> u8 {
+    match state {
+        "waiting" => 0,
+        "failed" => 1,
+        "done" => 2,
+        "working" => 3,
+        BACKGROUND => 4,
+        _ => 5,
     }
 }
 

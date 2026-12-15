@@ -673,6 +673,11 @@ pub const ALL: &[Label] = &[
         said: Said::Other,
     },
     Label {
+        key: "shortcuts.mic-mute",
+        name: hocus_words::settings::keyboard::MUTE_THE_MICROPHONE,
+        said: Said::Other,
+    },
+    Label {
         key: "shortcuts.minimize",
         name: hocus_words::settings::keyboard::MINIMISE_THE_WINDOW,
         said: Said::Other,
