@@ -110,6 +110,8 @@ pub const UNSAVED_INK: Ink = Ink::Dark(rgb(0xF7A77A));
 /// "+ N autres": 20 px, 12.5 px, a button 6 px past its text each side.
 /// A refused move's label (#1003): amber, over a fade of the glass.
 pub const UNMOVED_INK: Ink = Ink::Dark(rgb(0xF5C46E));
+/// A late task's due date (#1015, spec §3.3): the same amber.
+pub const DUE_LATE_INK: Ink = Ink::Dark(rgb(0xF5C46E));
 const UNMOVED_PAD: f32 = 3.0;
 const UNMOVED_FADE: f32 = 24.0;
 const UNMOVED_GLASS: f32 = 0.92;
@@ -2102,6 +2104,7 @@ mod tests {
 
     fn line(id: &str, look: Look) -> Line {
         Line {
+            due: None,
             key: Key::Task(TaskId::new(id)),
             title: format!("Task {id}"),
             look,

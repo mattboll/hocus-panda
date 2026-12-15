@@ -50,12 +50,12 @@ use super::{
 };
 use crate::{
     field::view::{Look as FieldLook, Style},
-    levels::draw::{DIM, FAINT, HOVER, MANROPE, MANROPE_BOLD, TEXT},
+    levels::draw::{DIM, FAINT, HOVER, MANROPE, MANROPE_BOLD, TEXT, faded},
     tasks::{
         self, At, FIELD_ROWS, Key, LIFT_FROM, Lines, Look, POPOVER_LINES, Words, banded,
         draw::{
-            FIELD_BORDER, FIELD_FILL, POPOVER_LIFT, TITLE_ROW, lifted, plus, tick_box, title,
-            title_rows, unmoved, unsaved,
+            DUE_LATE_INK, FIELD_BORDER, FIELD_FILL, POPOVER_LIFT, TITLE_ROW, lifted, plus,
+            tick_box, title, title_rows, unmoved, unsaved,
         },
     },
     ui::{
@@ -145,9 +145,24 @@ fn title_room() -> f32 {
     RIGHT - (LEFT - BUTTON_OUT + BUTTON + TITLE_GAP)
 }
 
-/// A title's rows: whole, wrapped.
-fn rows_of(title: &str) -> Vec<String> {
-    title_rows(title, title_room(), None, |t| {
+/// A due date's text (Martian Mono 11 px) and its gap to the title.
+const DUE_TEXT: f32 = 11.0;
+const DUE_GAP: f32 = 8.0;
+const MONO: iced::Font = iced::Font::with_name("Martian Mono");
+
+/// A line's due date as it shows at its first row's right: its words,
+/// their width, and how it is said.
+fn due_of(line: &tasks::Line) -> Option<(String, f32, hocus_day::due::Said)> {
+    let said = line.due?;
+    let text = Words::new(crate::clock::time::Lang::of_messages()).due(said);
+    let width = kit::measure(&text, DUE_TEXT, MONO);
+    Some((text, width, said))
+}
+
+/// A line's title's rows: whole, wrapped before its due date.
+fn rows_of(line: &tasks::Line) -> Vec<String> {
+    let room = title_room() - due_of(line).map_or(0.0, |(_, width, _)| width + DUE_GAP);
+    title_rows(&line.title, room, None, |t| {
         kit::measure(t, LINE_TEXT, MANROPE)
     })
     .0
@@ -217,7 +232,7 @@ fn heights(lines: &Lines) -> Vec<f32> {
     lines
         .lines
         .iter()
-        .map(|l| line_height(rows_of(&l.title).len()))
+        .map(|l| line_height(rows_of(l).len()))
         .collect()
 }
 
@@ -614,7 +629,7 @@ fn lifted_of<'a>(lines: &Lines, lift: &Lift, rows: &[(Option<usize>, f32)]) -> E
     };
     let others: f32 = rows.iter().filter(|r| r.0.is_some()).map(|r| r.1).sum();
     let top = banded(lift.y - lift.grab.y, others) - lift.view.y;
-    let said = rows_of(&line.title);
+    let said = rows_of(line);
     let ticked = line.look.ticked();
     let (height, grab, spring) = (lift.height, lift.grab, lift.lift);
     let width = BUTTON + TITLE_GAP + title_room();
@@ -688,8 +703,9 @@ fn line_of<'a>(
         declared = declared.node(|n| n.disabled(true));
     }
     let look = line.look;
-    let said = rows_of(&line.title);
+    let said = rows_of(line);
     let height = line_height(said.len());
+    let due = due_of(line).filter(|_| !look.ticked());
     // The first row beside the box, the others under it.
     let shown = drawn(title_room(), height, move |f, size| {
         let at = Point::new(0.0, LINE / 2.0);
@@ -699,6 +715,25 @@ fn line_of<'a>(
                 for (i, said) in said.iter().enumerate() {
                     let at = at + iced::Vector::new(0.0, i as f32 * TITLE_ROW);
                     title(f, said, at, LINE_TEXT, look.ticked(), alpha);
+                }
+                if let Some((text, _, when)) = &due {
+                    let ink = if when.late() {
+                        DUE_LATE_INK.get()
+                    } else if *when == hocus_day::due::Said::Today {
+                        TEXT.get()
+                    } else {
+                        DIM.get()
+                    };
+                    f.fill_text(kit::text_in(
+                        MONO,
+                        kit::text(
+                            text.clone(),
+                            Point::new(size.width, at.y),
+                            DUE_TEXT,
+                            faded(ink, alpha),
+                            iced::widget::text::Alignment::Right,
+                        ),
+                    ));
                 }
                 // Motion first, words after: once it is back.
                 if look == Look::Unmoved && slid.is_none_or(|s| s.rests(Instant::now())) {
@@ -734,7 +769,10 @@ fn say(words: Words, lines: &Lines, laid: &Laid, field: Option<&tasks::Field>, u
         .lines
         .iter()
         .take(POPOVER_LINES)
-        .map(|l| rows_of(&l.title).len().to_string())
+        .map(|l| {
+            let due = due_of(l).map_or(String::new(), |(text, ..)| format!(" ({text})"));
+            format!("{}{due}", rows_of(l).len())
+        })
         .collect();
     let list = laid
         .list
@@ -993,6 +1031,7 @@ mod tests {
             shows: true,
             lines: (0..n)
                 .map(|i| Line {
+                    due: None,
                     key: Key::Task(TaskId::new(i.to_string())),
                     title: format!("Task {i}"),
                     look: Look::Open,

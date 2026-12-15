@@ -39,11 +39,16 @@
 //! refuse = false               # true: every change refused, as offline
 //! viewer = false               # true: every change refused for want of
 //!                              # rights, as a board's viewer (a 403)
+//! cannot = ["delete"]          # what the board cannot do (#1015): add,
+//!                              # tick, order, rename, due, description,
+//!                              # project, delete
 //!
 //! [[tasks.cards]]
 //! title = "Relire la spec"
 //! column = "TODO"           # default: the first column
 //! due = "tomorrow 18:00"
+//! description = "…"
+//! labels = ["hocus-site"]   # a project's label
 //! ```
 //!
 //! A time is `now`, `now+1h30m` or `now-15m` (units `d`, `h`, `m`, `s`);
@@ -63,8 +68,9 @@ use serde::Deserialize;
 use crate::{
     Clock,
     model::{
-        AccountId, Answer, BoardId, Calendar, CalendarId, Colour, Column, ColumnId, Event, EventId,
-        FreeBusy, Place, Spot, Status, Task, TaskBoard, TaskId, When, after_position, sort_tasks,
+        AccountId, Answer, BoardId, Calendar, CalendarId, Caps, Colour, Column, ColumnId, Edit,
+        Event, EventId, FreeBusy, NewCard, Place, Spot, Status, Task, TaskBoard, TaskId, When,
+        after_position, name_key, sort_tasks,
     },
     source::{CalendarSource, KanbanSource, Listing, Range, Result, SourceError},
 };
@@ -239,6 +245,8 @@ struct FileTasks {
     #[serde(default)]
     viewer: bool,
     #[serde(default)]
+    cannot: Vec<String>,
+    #[serde(default)]
     cards: Vec<FileCard>,
 }
 
@@ -257,6 +265,10 @@ struct FileCard {
     title: String,
     column: Option<String>,
     due: Option<String>,
+    #[serde(default)]
+    description: String,
+    #[serde(default)]
+    labels: Vec<String>,
 }
 
 /// The day a fixture's text says, read against `now`.
@@ -279,6 +291,28 @@ pub struct Read {
     pub board: Option<(TaskBoard, Cards, Option<Refusal>)>,
     /// How long a listing outside the window takes.
     pub slow: Option<std::time::Duration>,
+    /// What the board can do.
+    pub caps: Caps,
+}
+
+/// Everything a board does but what `cannot` names.
+fn caps_without(cannot: &[String]) -> std::result::Result<Caps, String> {
+    let mut caps = Caps::ALL;
+    for what in cannot {
+        let flag = match what.as_str() {
+            "add" => &mut caps.add,
+            "tick" => &mut caps.tick,
+            "order" => &mut caps.order,
+            "rename" => &mut caps.rename,
+            "due" => &mut caps.due,
+            "description" => &mut caps.description,
+            "project" => &mut caps.project,
+            "delete" => &mut caps.delete,
+            other => return Err(format!("[tasks] cannot: {other:?} is not a capability")),
+        };
+        *flag = false;
+    }
+    Ok(caps)
 }
 
 /// Reads a fixture's `text` for account `account` against `now`.
@@ -351,6 +385,7 @@ pub fn read(text: &str, account: &AccountId, now: &Zoned) -> std::result::Result
             attendees: e.attendees.clone(),
         });
     }
+    let mut caps = Caps::NONE;
     let board = match file.tasks {
         None => None,
         Some(tasks) => {
@@ -396,10 +431,14 @@ pub fn read(text: &str, account: &AccountId, now: &Zoned) -> std::result::Result
                 };
                 let list = cards.entry(column.id.clone()).or_default();
                 list.push(Task {
-                    id: TaskId::new(card.id.clone().unwrap_or_else(|| format!("c{}", i + 1))),
-                    title: card.title.clone(),
                     due,
-                    position: STEP * (list.len() + 1) as f64,
+                    description: card.description.clone(),
+                    labels: card.labels.clone(),
+                    ..Task::new(
+                        card.id.clone().unwrap_or_else(|| format!("c{}", i + 1)),
+                        card.title.clone(),
+                        STEP * (list.len() + 1) as f64,
+                    )
                 });
             }
             let refusal = if tasks.viewer {
@@ -407,6 +446,7 @@ pub fn read(text: &str, account: &AccountId, now: &Zoned) -> std::result::Result
             } else {
                 tasks.refuse.then_some(Refusal::Offline)
             };
+            caps = caps_without(&tasks.cannot)?;
             Some((board, cards, refusal))
         }
     };
@@ -415,6 +455,7 @@ pub fn read(text: &str, account: &AccountId, now: &Zoned) -> std::result::Result
         events,
         board,
         slow,
+        caps,
     })
 }
 
@@ -591,16 +632,11 @@ impl KanbanSource for FixtureTasks {
         Ok(cards)
     }
 
-    fn create(&mut self, column: &ColumnId, title: &str) -> Result<Task> {
+    fn create(&mut self, column: &ColumnId, card: &NewCard) -> Result<Task> {
         self.refuses()?;
         self.made += 1;
         let cards = self.cards.entry(column.clone()).or_default();
-        let task = Task {
-            id: TaskId::new(format!("new{}", self.made)),
-            title: title.to_owned(),
-            due: None,
-            position: top(cards),
-        };
+        let task = new_card(cards, TaskId::new(format!("new{}", self.made)), card);
         cards.push(task.clone());
         Ok(task)
     }
@@ -609,6 +645,114 @@ impl KanbanSource for FixtureTasks {
         self.refuses()?;
         move_in(&mut self.cards, card, place)
     }
+
+    fn can(&self) -> Caps {
+        match &self.file.read.board {
+            Some((_, _, Some(Refusal::Rights))) => Caps::NONE,
+            _ => self.file.read.caps,
+        }
+    }
+
+    fn edit(&mut self, card: &TaskId, edit: &Edit) -> Result<Task> {
+        self.refuses()?;
+        edit_in(&mut self.cards, card, edit)
+    }
+
+    fn set_project(
+        &mut self,
+        card: &TaskId,
+        project: Option<&str>,
+        was: Option<&str>,
+    ) -> Result<()> {
+        self.refuses()?;
+        label_in(&mut self.cards, card, project, was)
+    }
+
+    fn delete(&mut self, card: &TaskId) -> Result<()> {
+        self.refuses()?;
+        delete_in(&mut self.cards, card)
+    }
+}
+
+/// A new card, `card` as said, at the top of `cards` (or their bottom).
+pub(crate) fn new_card(cards: &[Task], id: TaskId, card: &NewCard) -> Task {
+    let position = if card.bottom {
+        cards
+            .iter()
+            .map(|t| t.position)
+            .max_by(f64::total_cmp)
+            .map_or(STEP, |last| last + STEP)
+    } else {
+        top(cards)
+    };
+    Task {
+        id,
+        title: card.title.clone(),
+        due: card.due,
+        position,
+        description: card.description.clone(),
+        labels: Vec::new(),
+    }
+}
+
+/// `card` among `columns`, for a change.
+fn card_in<'a>(
+    columns: &'a mut HashMap<ColumnId, Vec<Task>>,
+    card: &TaskId,
+) -> Result<&'a mut Task> {
+    columns
+        .values_mut()
+        .flatten()
+        .find(|t| t.id == *card)
+        .ok_or(SourceError::Gone)
+}
+
+/// `edit` made to `card` among `columns`: the card as it is now.
+pub(crate) fn edit_in(
+    columns: &mut HashMap<ColumnId, Vec<Task>>,
+    card: &TaskId,
+    edit: &Edit,
+) -> Result<Task> {
+    let task = card_in(columns, card)?;
+    if let Some(title) = &edit.title {
+        task.title.clone_from(title);
+    }
+    if let Some(due) = edit.due {
+        task.due = due;
+    }
+    if let Some(description) = &edit.description {
+        task.description.clone_from(description);
+    }
+    Ok(task.clone())
+}
+
+/// `card`'s project label: `project` on, `was` off.
+pub(crate) fn label_in(
+    columns: &mut HashMap<ColumnId, Vec<Task>>,
+    card: &TaskId,
+    project: Option<&str>,
+    was: Option<&str>,
+) -> Result<()> {
+    let task = card_in(columns, card)?;
+    if let Some(was) = was {
+        let key = name_key(was);
+        task.labels.retain(|l| name_key(l) != key);
+    }
+    if let Some(project) = project.filter(|p| !task.has_label(p)) {
+        task.labels.push(project.to_owned());
+    }
+    Ok(())
+}
+
+/// `card` taken out of `columns`.
+pub(crate) fn delete_in(columns: &mut HashMap<ColumnId, Vec<Task>>, card: &TaskId) -> Result<()> {
+    for cards in columns.values_mut() {
+        if let Some(i) = cards.iter().position(|t| t.id == *card) {
+            cards.remove(i);
+            return Ok(());
+        }
+    }
+    Err(SourceError::Gone)
 }
 
 /// A position above every card of `cards`.

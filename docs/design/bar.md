@@ -4121,6 +4121,15 @@ spec (issue #428).
   under it says how many are past the six. Opened by hovering, it takes the keyboard when
   its field opens. `Tab` goes through the `+` and each box, `Space` or
   `Enter` acts, `Esc` closes the field, then the popover.
+- **Due dates** (#1015, spec §3.3, as built so far): in the popover, a
+  task's due date at its first row's right, terse (Martian Mono 11 px):
+  "aujourd'hui" (`text`), "demain", "ven.", "12 janv." (`text.dim`),
+  late in amber `#F5C46E` ("hier", "3 j de retard"); the title wraps
+  before it (every row keeps its room, not only the first). A day typed
+  at the end of the field's title ("… demain", "… vendredi 14h") is the
+  new task's due date, the words left out of its title. Not built yet:
+  the date in the group (late, today, tomorrow), the words tinted while
+  typed, `Ctrl+Z` keeping them as words.
 - **The keyboard in the bar**: the `+`, each box and "+ N autres" are the
   bar's items: `Tab` and `Shift+Tab` (or the arrows) go through them with
   the bar's others, from the `+` down; `Space` or `Enter` on a box ticks

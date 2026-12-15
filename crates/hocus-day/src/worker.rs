@@ -355,7 +355,7 @@ impl Worker {
             Change::Untick { task } => pending
                 .iter()
                 .position(|p| matches!(&p.change, Change::Tick { task: t } if t == task)),
-            Change::Add { .. } | Change::Move { .. } => None,
+            _ => None,
         };
         match undone {
             Some(i) => {
@@ -392,12 +392,14 @@ impl Worker {
                     done = true;
                 }
                 Err(error)
-                    if matches!(p.change, Change::Move { .. })
-                        && !matches!(error, SourceError::Offline(_) | SourceError::SignIn(_)) =>
+                    if !matches!(
+                        p.change,
+                        Change::Add { .. } | Change::Tick { .. } | Change::Untick { .. }
+                    ) && !matches!(error, SourceError::Offline(_) | SourceError::SignIn(_)) =>
                 {
-                    // Put back and dropped (spec §10 9): the user moves it
-                    // again if they still mean it.
-                    tracing::info!(account = self.id(), change = ?p.change, %error, "a move refused: dropped");
+                    // Put back and dropped (spec §10 9): the user moves,
+                    // renames or deletes it again if they still mean it.
+                    tracing::info!(account = self.id(), change = ?p.change, %error, "a change refused: dropped");
                     p.refused = Some(error);
                     let dropped = &mut self.snapshot.dropped;
                     dropped.push(p);
@@ -426,7 +428,55 @@ impl Worker {
             return Err(SourceError::Offline("the board is not read yet".to_owned()));
         };
         match change {
-            Change::Add { title } => source.create(&columns.add.id, title).map(|_| ()),
+            Change::Add { card, project } => {
+                let made = source.create(&columns.add.id, card)?;
+                if let Some(project) = project {
+                    // The card is made: a label refused leaves it without.
+                    if let Err(error) = source.set_project(&made.id, Some(project), None) {
+                        tracing::info!(account = self.id(), %error, "a new card's project not set");
+                    }
+                }
+                Ok(())
+            }
+            Change::Edit { task, edit } => {
+                let edited = source.edit(task, edit)?;
+                // Shown so until the next read.
+                for t in self
+                    .snapshot
+                    .tasks
+                    .iter_mut()
+                    .chain(&mut self.snapshot.done)
+                {
+                    if t.id == edited.id {
+                        t.title.clone_from(&edited.title);
+                        t.due = edited.due;
+                        t.description.clone_from(&edited.description);
+                    }
+                }
+                Ok(())
+            }
+            Change::Project { task, project, was } => {
+                source.set_project(task, project.as_deref(), was.as_deref())?;
+                // Shown so until the next read.
+                let mut columns = std::collections::HashMap::from([(
+                    columns.tasks.id.clone(),
+                    std::mem::take(&mut self.snapshot.tasks),
+                )]);
+                let labelled = crate::fixture::label_in(
+                    &mut columns,
+                    task,
+                    project.as_deref(),
+                    was.as_deref(),
+                );
+                self.snapshot.tasks = columns.into_values().next().unwrap_or_default();
+                labelled.or(Ok(()))
+            }
+            Change::Delete { task } => {
+                source.delete(task)?;
+                self.snapshot.tasks.retain(|t| t.id != *task);
+                self.snapshot.done.retain(|t| t.id != *task);
+                Ok(())
+            }
             Change::Tick { task } => {
                 let tasks = &self.snapshot.tasks;
                 if let Some(i) = tasks.iter().position(|t| t.id == *task) {
@@ -515,9 +565,11 @@ impl Worker {
                 self.compose();
             }),
             Source::Tasks { source, names } => {
-                read_tasks(source.as_mut(), names).map(|(board, columns, tasks)| {
+                read_tasks(source.as_mut(), names).map(|(board, columns, tasks, done)| {
                     self.snapshot.board = Some(board);
                     self.snapshot.tasks = tasks;
+                    self.snapshot.done = done;
+                    self.snapshot.caps = source.can();
                     self.columns = Some(columns);
                     if self.snapshot.login.is_none() {
                         self.snapshot.login = source.login();
@@ -951,12 +1003,16 @@ fn runs(months: &[Date]) -> Vec<&[Date]> {
 fn read_tasks(
     source: &mut dyn KanbanSource,
     names: &ColumnNames,
-) -> Result<(TaskBoard, Columns, Vec<Task>), SourceError> {
+) -> Result<(TaskBoard, Columns, Vec<Task>, Vec<Task>), SourceError> {
     let board = source.board()?;
     let columns = names.find(&board)?;
     let mut tasks = source.cards(&columns.tasks.id)?;
     sort_tasks(&mut tasks);
-    Ok((board, columns, tasks))
+    // The done column's top: the latest ticked.
+    let mut done = source.cards(&columns.done.id)?;
+    sort_tasks(&mut done);
+    done.truncate(crate::snapshot::DONE_KEPT);
+    Ok((board, columns, tasks, done))
 }
 
 /// Watches `file` for changes on a thread of its own (inotify on its
@@ -1019,7 +1075,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        model::{AccountId, BoardId, Colour, Column, ColumnId},
+        model::{AccountId, BoardId, Colour, Column, ColumnId, NewCard},
         snapshot::{Holds, Kind},
         source::Listing,
     };
@@ -1072,18 +1128,18 @@ mod tests {
             })
         }
 
-        fn create(&mut self, _: &ColumnId, title: &str) -> Result<Task, SourceError> {
+        fn create(&mut self, _: &ColumnId, card: &NewCard) -> Result<Task, SourceError> {
+            let title = &card.title;
             let mut state = self.0.lock().expect("lock");
             state.asked.push(format!("create {title}"));
             if state.offline {
                 return Err(SourceError::Offline("down".to_owned()));
             }
-            let task = Task {
-                id: TaskId::new(title),
-                title: title.to_owned(),
-                due: None,
-                position: crate::fixture::top(&state.todo),
-            };
+            let task = Task::new(
+                title.as_str(),
+                title.as_str(),
+                crate::fixture::top(&state.todo),
+            );
             state.todo.push(task.clone());
             Ok(task)
         }
@@ -1143,12 +1199,7 @@ mod tests {
         let first = last(&handle, &snapshots);
         assert!(matches!(first.state, State::Fresh { .. }));
         fake.0.lock().expect("lock").offline = true;
-        handle.send(Command::Change(
-            ChangeId(1),
-            Change::Add {
-                title: "Un".to_owned(),
-            },
-        ));
+        handle.send(Command::Change(ChangeId(1), Change::add("Un")));
         let refused = last(&handle, &snapshots);
         assert_eq!(refused.pending.len(), 1);
         assert!(matches!(
@@ -1170,12 +1221,11 @@ mod tests {
     #[test]
     fn a_tick_and_its_untick_both_unsent_undo_each_other() {
         let fake = Fake::default();
-        fake.0.lock().expect("lock").todo.push(Task {
-            id: TaskId::new("t"),
-            title: "T".to_owned(),
-            due: None,
-            position: 1.0,
-        });
+        fake.0
+            .lock()
+            .expect("lock")
+            .todo
+            .push(Task::new("t", "T", 1.0));
         let (handle, snapshots) = start(fake.clone(), None);
         last(&handle, &snapshots);
         fake.0.lock().expect("lock").offline = true;
@@ -1196,12 +1246,11 @@ mod tests {
     #[test]
     fn ticked_then_unticked_goes_back_where_it_was() {
         let fake = Fake::default();
-        fake.0.lock().expect("lock").todo.push(Task {
-            id: TaskId::new("t"),
-            title: "T".to_owned(),
-            due: None,
-            position: 7.0,
-        });
+        fake.0
+            .lock()
+            .expect("lock")
+            .todo
+            .push(Task::new("t", "T", 7.0));
         let (handle, snapshots) = start(fake.clone(), None);
         last(&handle, &snapshots);
         let task = TaskId::new("t");

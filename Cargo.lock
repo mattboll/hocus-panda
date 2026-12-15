@@ -2305,6 +2305,7 @@ dependencies = [
  "toml",
  "toml_edit",
  "tracing",
+ "unicode-normalization",
  "ureq 3.5.1",
  "zbus 6.0.0",
 ]

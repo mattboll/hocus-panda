@@ -34,6 +34,7 @@ use std::{
 
 use hocus_day::{
     Change, ChangeId, Day, Kind, Snapshot,
+    due::Said,
     model::{Task, TaskId, move_task},
 };
 use hocus_link::{POPOVER_NAMESPACE, TASKS_NAMESPACE};
@@ -110,6 +111,8 @@ pub struct Line {
     pub look: Look,
     /// While it goes (with motion): its close's share of its way, 0 to 1.
     pub going: Option<f32>,
+    /// Its due date, said against today (#1015, spec §3.3).
+    pub due: Option<Said>,
 }
 
 /// What the views show now.
@@ -468,10 +471,13 @@ fn lines_of(ui: &Ui, day: &Day, now: Instant) -> Lines {
         return Lines::default();
     };
     let mut lines: Vec<Line> = Vec::new();
+    let wall = crate::notifications::wall();
     // Tasks added here, their cards not made yet: the latest first, as
     // the source puts them at its column's top.
     for pending in tasks.pending.iter().rev() {
-        if let Change::Add { title } = &pending.change {
+        if let Change::Add { card, .. } = &pending.change {
+            let title = &card.title;
+            let due = card.due.map(|d| hocus_day::due::said(d, &wall));
             let unsaved = ui
                 .adds_unsaved
                 .get(&pending.id)
@@ -485,6 +491,7 @@ fn lines_of(ui: &Ui, day: &Day, now: Instant) -> Lines {
                     Look::Adding
                 },
                 going: None,
+                due,
             });
         }
     }
@@ -497,6 +504,7 @@ fn lines_of(ui: &Ui, day: &Day, now: Instant) -> Lines {
             title: task.title.clone(),
             look,
             going: None,
+            due: task.due.map(|d| hocus_day::due::said(d, &wall)),
         };
         match ui.marks.get(&task.id) {
             None | Some(Mark::Back { .. }) => lines.push(line(Look::Open)),
@@ -539,6 +547,7 @@ fn lines_of(ui: &Ui, day: &Day, now: Instant) -> Lines {
                     title: task.title.clone(),
                     look,
                     going,
+                    due: task.due.map(|d| hocus_day::due::said(d, &wall)),
                 },
             ))
         })
@@ -575,7 +584,7 @@ fn settle(ui: &mut Ui, day: &Day, now: Instant, motion: bool) {
         tasks.pending.iter().any(|p| match &p.change {
             Change::Tick { task } => tick && task == id,
             Change::Untick { task } => !tick && task == id,
-            Change::Add { .. } | Change::Move { .. } => false,
+            _ => false,
         })
     };
     // Refusals, each said once.
@@ -606,8 +615,12 @@ fn settle(ui: &mut Ui, day: &Day, now: Instant, motion: bool) {
             }
             Change::Tick { task } => (task, false),
             Change::Untick { task } => (task, true),
-            // Offline: kept, the order shown stays the user's (#1003).
-            Change::Move { .. } => continue,
+            // Offline: kept, the order shown stays the user's (#1003);
+            // so are a title, a date, a project the user set (#1015).
+            Change::Move { .. }
+            | Change::Edit { .. }
+            | Change::Project { .. }
+            | Change::Delete { .. } => continue,
         };
         let known = listed(task).cloned().or_else(|| match ui.marks.get(task) {
             Some(
@@ -1241,6 +1254,29 @@ pub fn pressed_elsewhere() {
     wake();
 }
 
+/// The task the field's `text` adds: a due date typed at its end
+/// ("… demain", #1015 spec §3.3) taken out of its title.
+fn added(text: &str, now: &jiff::Zoned) -> Change {
+    match hocus_day::due::typed(text, now) {
+        Some(typed) => {
+            let title = typed.title(text);
+            tracing::debug!(title, due = %typed.due, "a task added, due");
+            Change::Add {
+                card: hocus_day::model::NewCard {
+                    title: title.to_owned(),
+                    due: Some(typed.due),
+                    ..Default::default()
+                },
+                project: None,
+            }
+        }
+        None => {
+            tracing::debug!(title = text, "a task added");
+            Change::add(text)
+        }
+    }
+}
+
 /// A key for the field at `at`, while it holds the keyboard: whether it
 /// took it.
 pub fn field_key(at: &At, pressed: &Pressed) -> bool {
@@ -1252,10 +1288,9 @@ pub fn field_key(at: &At, pressed: &Pressed) -> bool {
     match &pressed.key {
         K::Named(Named::Escape) => close_field("Escape"),
         K::Named(Named::Enter) => {
-            let title = field.text.trim().to_owned();
-            if !title.is_empty() {
-                tracing::debug!(title, "a task added");
-                crate::day::change(Change::Add { title });
+            let text = field.text.trim();
+            if !text.is_empty() {
+                crate::day::change(added(text, &crate::notifications::wall()));
             }
             close_field("Enter");
         }
@@ -1463,6 +1498,32 @@ impl Words {
         }
     }
 
+    /// A due date, terse: "aujourd'hui", "ven.", "12 janv.", "hier",
+    /// "3 j de retard".
+    pub fn due(self, said: Said) -> String {
+        let name = |list: hocus_words::List, i: usize| {
+            list.get(self.lang).get(i).copied().unwrap_or_default()
+        };
+        match said {
+            Said::Today => txt::DUE_TODAY.get(self.lang).to_owned(),
+            Said::Tomorrow => txt::DUE_TOMORROW.get(self.lang).to_owned(),
+            Said::Yesterday => txt::DUE_YESTERDAY.get(self.lang).to_owned(),
+            Said::Late(n) => txt::due_late(self.lang, usize::try_from(n).unwrap_or(0)),
+            Said::Weekday(day) => name(
+                hocus_words::date::SHORT_WEEKDAYS,
+                usize::try_from(day.to_monday_zero_offset()).unwrap_or(0),
+            )
+            .to_owned(),
+            Said::Date { day, month } => format!(
+                "{day} {}",
+                name(
+                    hocus_words::date::SHORT_MONTHS,
+                    usize::try_from(month - 1).unwrap_or(0)
+                )
+            ),
+        }
+    }
+
     /// A box's name: what a click does.
     pub fn tick(self, title: &str, ticked: bool) -> String {
         match ticked {
@@ -1527,6 +1588,39 @@ impl Words {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn due_dates_said_tersely_late_ones_in_amber() {
+        let fr = Words::new(Lang::French);
+        assert_eq!(fr.due(Said::Yesterday), "hier");
+        assert_eq!(fr.due(Said::Today), "aujourd’hui");
+        assert_eq!(fr.due(Said::Late(3)), "3 j de retard");
+        assert_eq!(fr.due(Said::Weekday(jiff::civil::Weekday::Friday)), "ven.");
+        assert_eq!(fr.due(Said::Date { day: 12, month: 1 }), "12 janv.");
+        assert_eq!(Words::new(Lang::English).due(Said::Tomorrow), "tomorrow");
+        assert!(Said::Yesterday.late() && !Said::Today.late());
+    }
+
+    #[test]
+    fn a_day_typed_at_the_end_is_the_tasks_due_date_not_its_title() {
+        let now = jiff::civil::date(2026, 11, 4)
+            .at(14, 0, 0, 0)
+            .to_zoned(jiff::tz::TimeZone::UTC)
+            .expect("a time");
+        let Change::Add { card, project } = added("Appeler Sam demain", &now) else {
+            panic!("an addition");
+        };
+        assert_eq!(card.title, "Appeler Sam");
+        assert_eq!(
+            card.due,
+            Some(hocus_day::due::end_of_day(
+                now.date().tomorrow().expect("a day"),
+                &jiff::tz::TimeZone::UTC
+            ))
+        );
+        assert_eq!(project, None);
+        assert_eq!(added("demain", &now), Change::add("demain"));
+    }
 
     #[test]
     fn a_neighbour_makes_room_past_its_middle_by_4_px_and_the_ends_band() {

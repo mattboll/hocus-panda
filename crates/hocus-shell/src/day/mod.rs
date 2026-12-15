@@ -307,7 +307,7 @@ pub fn refresh() {
 pub fn ask(ask: DayAsk) {
     match ask {
         DayAsk::Add(title) => {
-            change(Change::Add { title });
+            change(Change::add(title));
         }
         DayAsk::Tick(task) => {
             change(Change::Tick {

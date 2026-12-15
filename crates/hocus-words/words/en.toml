@@ -2955,6 +2955,10 @@ moved = "\"{title}\" moved to position {rank} of {count}"
 already_first = "Already first"
 already_last = "Already last"
 not_moved = "Not saved: \"{title}\" goes back to position {rank}"
+due_today = "today"
+due_tomorrow = "tomorrow"
+due_yesterday = "yesterday"
+due_late = { one = "{n} d late", other = "{n} d late" }
 
 [shell.weather]
 weather = "Weather"
