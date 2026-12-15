@@ -442,6 +442,10 @@ which it keeps for its crash recovery.
   tabs it came back with), or why none (a private window, no profile, no
   file, not among the file's open windows: how many it has, written how
   long before); never an address or a title.
+- **Links open in the project shown** (#1014): a link opened through
+  `xdg-open` goes to the browser's window on the desktop shown, or a new
+  one there; never to another project's window, which stays where it is
+  with its tabs (windows.md §4).
 - **What is not read**: private and incognito windows (neither browser
   writes them), a page's form data, history, cookies. A tab's history is
   not kept, only its address.

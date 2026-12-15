@@ -9,6 +9,14 @@
 //! already given, or with no desktop to answer, the real one runs as it
 //! would have, at once, with the same arguments: the relay never stands
 //! in the way of a link.
+//!
+//! A web address opens in the project shown (#1014): given one `http` or
+//! `https` address, token or not, the relay asks the desktop where it goes
+//! (`msg link-here`), naming the default browser (`mimeapps.list`, as the
+//! Settings and `xdg-open` read it). A window of the browser here is
+//! focused, and the real `xdg-open` opens the tab in it; with none here,
+//! the relay starts the browser's entry with the address in a new window;
+//! otherwise, or with no answer, the real `xdg-open` runs as before.
 
 use std::{
     ffi::{OsStr, OsString},
@@ -44,12 +52,77 @@ pub fn relay(args: Vec<OsString>) -> ExitCode {
     let mut command = std::process::Command::new(&real);
     command.args(args);
     let given = std::env::var_os(TOKEN_ENV).is_some_and(|t| !t.is_empty());
-    if !given && let Some(token) = ask_token() {
+    let token = if given { None } else { ask_token() };
+    if let Some(token) = &token {
         command.env(TOKEN_ENV, token);
+    }
+    if let [address] = args_of(&command).as_slice()
+        && let Some(mut browser) = new_window_here(address)
+    {
+        if let Some(token) = &token {
+            browser.env(TOKEN_ENV, token);
+        }
+        let err = browser.exec();
+        // The browser could not run: the link still opens.
+        eprintln!("xdg-open: could not run the browser: {err}");
     }
     let err = command.exec();
     eprintln!("xdg-open: could not run {}: {err}", real.display());
     ExitCode::from(126)
+}
+
+/// `command`'s arguments, those that are text.
+fn args_of(command: &std::process::Command) -> Vec<&str> {
+    command.get_args().filter_map(OsStr::to_str).collect()
+}
+
+/// The browser's command opening `address` in a new window on the desktop
+/// shown, when the desktop says it has no window there (#1014). `None`:
+/// the real `xdg-open` runs, the browser's window here focused first if
+/// there is one.
+fn new_window_here(address: &str) -> Option<std::process::Command> {
+    let scheme = address.split_once("://")?.0.to_ascii_lowercase();
+    if !matches!(scheme.as_str(), "http" | "https") {
+        return None;
+    }
+    let dirs = hocus_xdg::desktop::data_dirs();
+    let lists = hocus_xdg::mimeapps::Lists::of(&dirs);
+    let installed = |id: &str| entry_file(&dirs, id).is_some();
+    let id = hocus_xdg::mimeapps::default_for(
+        &lists,
+        &format!("x-scheme-handler/{scheme}"),
+        &installed,
+    )?;
+    let line = hocus_agents::LinkHere::ask(&id, address)?;
+    let hocus_agents::LinkHere::NewWindow(args) = hocus_agents::LinkHere::of(&ask(&line)?) else {
+        return None;
+    };
+    let file = entry_file(&dirs, &id)?;
+    let text = std::fs::read_to_string(&file).ok()?;
+    let path = std::env::var_os("PATH");
+    let hocus_xdg::desktop::Read::Shown(entry) = hocus_xdg::desktop::read(
+        &id,
+        &file,
+        &text,
+        &hocus_xdg::desktop::Locale::from_env(),
+        &hocus_xdg::desktop::current_desktops(),
+        path.as_deref(),
+    )?
+    else {
+        return None;
+    };
+    let (program, before) = entry.argv.split_first()?;
+    let mut command = std::process::Command::new(program);
+    command.args(before).args(args);
+    Some(command)
+}
+
+/// Desktop entry `id`'s file in the data directories `dirs`, the first
+/// winning.
+fn entry_file(dirs: &[PathBuf], id: &str) -> Option<PathBuf> {
+    dirs.iter()
+        .map(|d| d.join("applications").join(format!("{id}.desktop")))
+        .find(|f| f.is_file())
 }
 
 /// The first `xdg-open` on `path` that is not this program, whatever
@@ -78,18 +151,22 @@ fn real_xdg_open(path: Option<&OsStr>) -> Option<PathBuf> {
 
 /// The desktop's token for what is opened now, if it gives one.
 fn ask_token() -> Option<String> {
-    let path = crate::socket_path(None)?;
-    let mut stream = UnixStream::connect(path).ok()?;
-    stream.set_write_timeout(Some(WAIT)).ok()?;
-    stream.set_read_timeout(Some(WAIT)).ok()?;
-    stream
-        .write_all(format!("{}\n", hocus_agents::ACTIVATION_TOKEN).as_bytes())
-        .ok()?;
-    let mut answer = String::new();
-    stream.read_to_string(&mut answer).ok()?;
+    let answer = ask(&format!("{}\n", hocus_agents::ACTIVATION_TOKEN))?;
     let token = answer.trim_end();
     let one = !token.is_empty()
         && !token.starts_with(hocus_agents::REFUSED.trim_end())
         && !token.contains(char::is_whitespace);
     one.then(|| token.to_owned())
+}
+
+/// The desktop's answer to `line`, if it gives one within [`WAIT`].
+fn ask(line: &str) -> Option<String> {
+    let path = crate::socket_path(None)?;
+    let mut stream = UnixStream::connect(path).ok()?;
+    stream.set_write_timeout(Some(WAIT)).ok()?;
+    stream.set_read_timeout(Some(WAIT)).ok()?;
+    stream.write_all(line.as_bytes()).ok()?;
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).ok()?;
+    Some(answer)
 }

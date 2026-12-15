@@ -277,6 +277,15 @@ without a change of version:
   only to processes of the session's user (the connection's credentials),
   `refused: not the session's user` otherwise. The token is taken for the
   user's input: the pointer is busy until a window comes forward.
+- `msg link-here APP ADDRESS`, the relay's second line (design/windows.md
+  §4, #1014): where a web address opened with the default browser `APP`
+  (its desktop entry's id, `firefox`) goes. Answered `here` (a window of
+  that browser on the desktop shown, now the browser's window focused
+  last: `xdg-open` opens the tab in it), `new-window` then one argument a
+  line (what to add to the entry's command to open the address in a new
+  window here), or `as-before` (the browser does not run, is not one the
+  desktop knows, or no click or key of the user's in the last 2 s).
+  Answered only to processes of the session's user, as above.
 
 ## How the examples are read
 
