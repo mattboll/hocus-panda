@@ -950,6 +950,16 @@ impl Headless {
         self.app.state.mcp_shown()
     }
 
+    /// The task each agent known works on, as the shell is told it.
+    pub fn agents_on_tasks(&self) -> Vec<(u64, String)> {
+        self.app.state.agents_on_tasks()
+    }
+
+    /// "Donner à ▸": the shell gives task `task` to agent `agent` (#1016).
+    pub fn give_task(&mut self, agent: u64, task: &str, prompt: &str) {
+        self.app.state.give_task(agent, task, prompt);
+    }
+
     /// Each task held by an agent, and its name (#1016).
     pub fn task_agents(&self) -> Vec<(String, String)> {
         self.app

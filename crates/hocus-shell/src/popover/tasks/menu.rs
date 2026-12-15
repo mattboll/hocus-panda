@@ -6,7 +6,10 @@
 //! today, tomorrow, the next working day when it is not tomorrow,
 //! "Choisir…", and —, "Retirer" when the task has one; "Projet ▸" the
 //! open projects, then the others, each with its monogram, —, "Aucun"
-//! (spec §3.8).
+//! (spec §3.8). "Donner à ▸" (#1016, spec #1003 §4.1), after a rule,
+//! the running agents whose window the compositor knows, each with its
+//! panda in its mood: the task's prompt is typed into the chosen one's
+//! window, and the task linked to it.
 //!
 //! "Choisir…" opens the calendar's month ([`month`]) in the menu's place
 //! as a picker (board T2): today ringed and holding the keyboard, a day
@@ -94,6 +97,8 @@ pub enum Entry {
     Due,
     Project,
     Top,
+    /// "Donner à ▸": the running agents with a window.
+    Give,
     /// The card in Planka's own page (Planka only).
     Planka,
     Delete,
@@ -184,6 +189,13 @@ const LINE_HEIGHT: f32 = 1.3;
 pub enum Pick {
     Due(Due),
     Project(Option<String>),
+    /// An agent the task may be given to: its id, its row's name, its
+    /// state (the compositor's word).
+    Agent {
+        id: u64,
+        name: String,
+        state: String,
+    },
 }
 
 /// A submenu open beside its entry.
@@ -226,13 +238,15 @@ pub fn opening(at: Option<Instant>, now: Instant) -> f32 {
 }
 
 /// What a source that can do `caps` offers (spec §3.1); a Planka board
-/// its card's page too, even read only.
-pub fn entries(caps: Caps, planka: bool) -> Vec<Entry> {
+/// its card's page too, even read only; "Donner à ▸" when an agent may be
+/// given it.
+pub fn entries(caps: Caps, planka: bool, give: bool) -> Vec<Entry> {
     [
         (caps.rename, Entry::Rename),
         (caps.due, Entry::Due),
         (caps.project, Entry::Project),
         (caps.order, Entry::Top),
+        (give, Entry::Give),
         (planka, Entry::Planka),
         (caps.delete, Entry::Delete),
     ]
@@ -265,10 +279,23 @@ pub fn projects(projects: Vec<String>) -> Vec<Pick> {
         .collect()
 }
 
-/// A menu's height for `rows` rows, a rule before "Supprimer" if others
-/// are above it.
-fn height(rows: usize, rule: bool) -> f32 {
-    2.0 * PAD + rows as f32 * ROW + if rule { RULE } else { 0.0 }
+/// What "Donner à ▸" offers: `agents` with a window, as their rows name
+/// them.
+pub fn agents(agents: &[hocus_link::AgentShown]) -> Vec<Pick> {
+    agents
+        .iter()
+        .filter(|a| a.window != 0)
+        .map(|a| Pick::Agent {
+            id: a.id,
+            name: a.name.clone(),
+            state: a.state.clone(),
+        })
+        .collect()
+}
+
+/// A menu's height for `rows` rows and `rules` rules.
+fn height(rows: usize, rules: usize) -> f32 {
+    2.0 * PAD + rows as f32 * ROW + rules as f32 * RULE
 }
 
 /// A submenu's rule: before "Aucun" or "Retirer", when others are above
@@ -281,30 +308,43 @@ fn sub_ruled(picks: &[Pick]) -> bool {
         )
 }
 
-/// The rule's place: before "Ouvrir dans Planka" and "Supprimer", when
-/// others are above them.
-fn rule_at(entries: &[Entry]) -> Option<usize> {
-    entries
-        .iter()
-        .position(|e| matches!(e, Entry::Planka | Entry::Delete))
-        .filter(|at| *at > 0)
+/// The rules' places: before "Donner à ▸", and before "Ouvrir dans
+/// Planka" and "Supprimer", when others are above them (board T3).
+fn rules_at(entries: &[Entry]) -> Vec<usize> {
+    [
+        entries.iter().position(|e| *e == Entry::Give),
+        entries
+            .iter()
+            .position(|e| matches!(e, Entry::Planka | Entry::Delete)),
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|at| *at > 0)
+    .collect()
 }
 
-fn ruled(entries: &[Entry]) -> bool {
-    rule_at(entries).is_some()
+fn sub_rules(picks: &[Pick]) -> usize {
+    usize::from(sub_ruled(picks))
 }
 
 impl Menu {
     pub fn size(&self) -> Size {
-        Size::new(WIDTH, height(self.entries.len(), ruled(&self.entries)))
+        Size::new(
+            WIDTH,
+            height(self.entries.len(), rules_at(&self.entries).len()),
+        )
     }
 
     /// Its submenu's top left, beside its entry's row, kept inside
     /// `width`.
     pub fn sub_at(&self, sub: &Sub, width: f32) -> Point {
         let row = self.entries.iter().position(|e| *e == sub.of).unwrap_or(0);
+        let rules = rules_at(&self.entries)
+            .into_iter()
+            .filter(|at| *at <= row)
+            .count();
         let x = (self.at.x + WIDTH - OVERLAP).min(width - WIDTH - PAD);
-        Point::new(x, self.at.y + row as f32 * ROW)
+        Point::new(x, self.at.y + row as f32 * ROW + rules as f32 * RULE)
     }
 
     /// Its picker's top left: its own, kept inside `width`.
@@ -320,7 +360,7 @@ impl Menu {
         let own = self.at.y + self.size().height;
         match &self.sub {
             Some(sub) => {
-                own.max(self.sub_at(sub, width).y + height(sub.picks.len(), sub_ruled(&sub.picks)))
+                own.max(self.sub_at(sub, width).y + height(sub.picks.len(), sub_rules(&sub.picks)))
             }
             None => own,
         }
@@ -335,6 +375,7 @@ fn named(words: Words, entry: Entry) -> (&'static str, &'static str) {
         Entry::Due => (txt::MENU_DUE.get(lang), "›"),
         Entry::Project => (txt::MENU_PROJECT.get(lang), "›"),
         Entry::Top => (txt::MENU_TO_TOP.get(lang), ""),
+        Entry::Give => (txt::MENU_GIVE.get(lang), "›"),
         Entry::Planka => (txt::MENU_OPEN_IN_PLANKA.get(lang), ""),
         Entry::Delete => (txt::MENU_DELETE.get(lang), "Suppr"),
     }
@@ -345,6 +386,9 @@ fn pick_named(words: Words, pick: &Pick) -> String {
         Pick::Due(due) => due_named(words, *due),
         Pick::Project(Some(name)) => name.clone(),
         Pick::Project(None) => txt::PROJECT_NONE.get(words.lang).to_owned(),
+        Pick::Agent { name, state, .. } => {
+            format!("{name} · {}", crate::tasks::mood_word(words.lang, state))
+        }
     }
 }
 
@@ -443,6 +487,19 @@ fn panel<'a>(rows: El<'a>, opened: Option<Instant>) -> El<'a> {
     )
 }
 
+/// An agent's panda before its name in "Donner à ▸", still, in its
+/// mood.
+fn panda<'a>(state: &str) -> El<'a> {
+    let look = crate::agents::Look::of(state);
+    iced::widget::svg(crate::pandas::still(crate::pandas::mood(look)))
+        .width(PANDA)
+        .height(PANDA)
+        .into()
+}
+
+/// An agent's panda in "Donner à ▸".
+const PANDA: f32 = 20.0;
+
 fn rule<'a>() -> El<'a> {
     container(
         container(space())
@@ -477,7 +534,7 @@ pub fn view<'a>(
     let opened = menu.opened.filter(|_| motion);
     let mut rows = column![];
     for (i, entry) in menu.entries.iter().enumerate() {
-        if rule_at(&menu.entries) == Some(i) {
+        if rules_at(&menu.entries).contains(&i) {
             rows = rows.push(rule());
         }
         let (name, key) = named(words, *entry);
@@ -516,6 +573,9 @@ pub fn view<'a>(
                     Msg::Project(name.clone()),
                     name.as_deref().map(&mono),
                 ),
+                Pick::Agent { id, state, .. } => {
+                    (Target::Agent(i), Msg::Give(*id), Some(panda(state)))
+                }
             };
             rows = rows.push(entry_row(
                 pick_named(words, pick),
@@ -619,24 +679,26 @@ mod tests {
     #[test]
     fn what_the_source_cannot_do_is_not_offered() {
         assert_eq!(
-            entries(Caps::ALL, false),
+            entries(Caps::ALL, false, true),
             vec![
                 Entry::Rename,
                 Entry::Due,
                 Entry::Project,
                 Entry::Top,
+                Entry::Give,
                 Entry::Delete
             ]
         );
+        assert_eq!(rules_at(&entries(Caps::ALL, false, true)), [4, 5]);
         // A read-only Planka board: its card's page only, unruled.
-        assert_eq!(entries(Caps::NONE, true), vec![Entry::Planka]);
-        assert!(!ruled(&entries(Caps::NONE, true)));
+        assert_eq!(entries(Caps::NONE, true, false), vec![Entry::Planka]);
+        assert!(rules_at(&entries(Caps::NONE, true, false)).is_empty());
         let no_delete = Caps {
             delete: false,
             ..Caps::ALL
         };
-        assert!(!entries(no_delete, true).contains(&Entry::Delete));
-        assert!(entries(Caps::NONE, false).is_empty());
+        assert!(!entries(no_delete, true, false).contains(&Entry::Delete));
+        assert!(entries(Caps::NONE, false, false).is_empty());
     }
 
     #[test]

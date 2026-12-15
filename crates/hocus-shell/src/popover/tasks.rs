@@ -152,6 +152,8 @@ pub enum Target {
     Everything,
     /// "Projet ▸"'s projects, by their place in it.
     Project(usize),
+    /// "Donner à ▸"'s agents, by their place in it.
+    Agent(usize),
 }
 
 impl Target {
@@ -712,6 +714,8 @@ pub enum Msg {
     Everything(bool),
     /// A project chosen in "Projet ▸" (`None`: "Aucun").
     Project(Option<String>),
+    /// An agent chosen in "Donner à ▸", by its id.
+    Give(u64),
 }
 
 /// What a key does in the open menu.
@@ -1844,6 +1848,22 @@ fn handle(message: Msg) {
                 tasks::set_project(&menu.key, project);
             }
         }
+        Msg::Act(Target::Agent(i)) => {
+            let picked = ui(|ui| {
+                ui.menu
+                    .as_ref()
+                    .and_then(|m| m.sub.as_ref())
+                    .and_then(|sub| sub.picks.get(i).cloned())
+            });
+            if let Some(Pick::Agent { id, .. }) = picked {
+                handle(Msg::Give(id));
+            }
+        }
+        Msg::Give(agent) => {
+            if let Some(menu) = ui(|ui| ui.menu.take()) {
+                tasks::give(&menu.key, agent);
+            }
+        }
         Msg::Rename(key) => tasks::rename(&key),
         Msg::Delete(key) => tasks::delete(&key),
         Msg::Undo(key) => {
@@ -2041,7 +2061,9 @@ fn open_menu(key: Key, by_keys: bool) {
 
 /// Line `key`'s menu, under its first row, if the source can do anything.
 fn menu_for(key: Key, by_keys: bool) -> Option<Menu> {
-    let entries = menu::entries(tasks::caps(), tasks::card_address(&key).is_some());
+    let give =
+        matches!(key, Key::Task(_)) && !menu::agents(&crate::agents::said().all()).is_empty();
+    let entries = menu::entries(tasks::caps(), tasks::card_address(&key).is_some(), give);
     if entries.is_empty() || !matches!(key, Key::Task(_)) {
         return None;
     }
@@ -2098,6 +2120,7 @@ fn entry_chosen(entry: Entry) {
             Some(dues.into_iter().map(Pick::Due).collect())
         }
         Entry::Project => Some(menu::projects(tasks::projects())),
+        Entry::Give => Some(menu::agents(&crate::agents::said().all())),
         _ => None,
     };
     if let Some(picks) = picks {
@@ -2122,7 +2145,7 @@ fn entry_chosen(entry: Entry) {
         Entry::Top => tasks::to_top(&menu.key, &At::Popover),
         Entry::Delete => tasks::delete(&menu.key),
         Entry::Planka => tasks::open_card(&menu.key),
-        Entry::Due | Entry::Project => {}
+        Entry::Due | Entry::Project | Entry::Give => {}
     }
 }
 
@@ -2178,12 +2201,13 @@ fn menu_key(key: MenuKey) {
         (MenuKey::Act, Some(sub)) => match sub.ring.and_then(|i| sub.picks.get(i)) {
             Some(Pick::Due(due)) => handle(Msg::Due(*due)),
             Some(Pick::Project(project)) => handle(Msg::Project(project.clone())),
+            Some(Pick::Agent { id, .. }) => handle(Msg::Give(*id)),
             None => {}
         },
         (MenuKey::Act | MenuKey::In, None) => {
             let chosen = menu.ring.and_then(|i| menu.entries.get(i)).copied();
             match chosen {
-                Some(entry @ (Entry::Due | Entry::Project)) => {
+                Some(entry @ (Entry::Due | Entry::Project | Entry::Give)) => {
                     ui(|ui| {
                         if let Some(m) = &mut ui.menu {
                             m.ring = Some(0);

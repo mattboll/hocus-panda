@@ -1184,6 +1184,11 @@ fn to_compositor() -> Vec<ToCompositor> {
             token: 4,
             answer: crate::NotesAnswer::Refused("no notification 9".into()),
         },
+        ToCompositor::GiveTask {
+            agent: 3,
+            task: "7".into(),
+            prompt: "Test givre · task id: 7".into(),
+        },
         ToCompositor::AgentTasks {
             token: 5,
             answer: crate::TasksAnswer::Done {

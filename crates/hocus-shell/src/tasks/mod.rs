@@ -688,6 +688,53 @@ pub fn set_project(key: &Key, project: Option<String>) {
     wake();
 }
 
+/// "Donner à ▸" (#1016, spec #1003 §4.1): task `key` given to agent
+/// `agent`; the compositor types its prompt into the agent's window,
+/// without `Enter`, and links the task to it.
+pub fn give(key: &Key, agent: u64) {
+    let Key::Task(id) = key else {
+        return;
+    };
+    let Some(task) = task(id) else {
+        return;
+    };
+    let prompt = prompt(&task, card_address(key).as_deref());
+    tracing::info!(task = id.0, agent, "a task given to an agent");
+    crate::popover::tell(hocus_link::ToCompositor::GiveTask {
+        agent,
+        task: id.0.clone(),
+        prompt,
+    });
+}
+
+/// A task as an agent's prompt (spec #1003 §4.1): its title, its
+/// description, its card's address and "task id: …", on one line, since
+/// a line break would send it.
+pub fn prompt(task: &Task, address: Option<&str>) -> String {
+    let description = task.description.split_whitespace().collect::<Vec<_>>();
+    let mut parts = vec![task.title.clone()];
+    if !description.is_empty() {
+        parts.push(description.join(" "));
+    }
+    parts.extend(address.map(str::to_owned));
+    parts.push(format!("task id: {}", task.id.0));
+    parts.join(" — ")
+}
+
+/// An agent's mood as a task's line says it (spec #1003 §4.2), from the
+/// compositor's word for its state.
+pub fn mood_word(lang: hocus_words::Lang, state: &str) -> &'static str {
+    use crate::agents::Look;
+    use hocus_words::shell::agents as words;
+    match Look::of(state) {
+        Look::Working => words::AT_WORK_2.get(lang),
+        Look::Waiting => words::WAITING_2.get(lang),
+        Look::Stuck => words::STUCK_2.get(lang),
+        Look::ToSee | Look::News => words::TO_SEE_2.get(lang),
+        Look::Background | Look::Resting => words::RESTING_2.get(lang),
+    }
+}
+
 /// The field, if open at `at`, closes without a word to the popovers'
 /// controller: it is the one closing the popover.
 pub fn drop_field_at(at: &At) {
