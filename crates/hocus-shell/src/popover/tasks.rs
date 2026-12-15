@@ -824,7 +824,7 @@ fn build<'a>(words: Words) -> El<'a> {
         match &ui.menu {
             Some(menu) => stack![
                 all,
-                menu::view(menu, words, WIDTH as f32, |name| mono_chip(
+                menu::view(menu, words, WIDTH as f32, motion, |name| mono_chip(
                     hocus_link::projects::monogram(name)
                 ))
             ]
@@ -2010,6 +2010,10 @@ fn menu_for(key: Key, by_keys: bool) -> Option<Menu> {
         entries,
         ring: by_keys.then_some(0),
         sub: None,
+        // It opens over 120 ms; at once with reduced motion (spec §3.1),
+        // which its view knows (asked here, it would wait on the bar's
+        // own hold on the popover).
+        opened: Some(Instant::now()),
     })
 }
 

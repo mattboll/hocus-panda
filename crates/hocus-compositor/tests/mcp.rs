@@ -2185,11 +2185,15 @@ fn an_agents_change_waits_while_a_tasks_menu_or_its_rename_is_open() -> anyhow::
         crate::tasks::logged_item(&crate::tasks::plain(&log), "Task(0)").is_some()
     })?;
     anyhow::ensure!(found, "no task in the bar");
-    let (x, y) = crate::tasks::logged_item(&crate::tasks::plain(&log), "Task(0)")
-        .unwrap_or_default();
+    let (x, y) =
+        crate::tasks::logged_item(&crate::tasks::plain(&log), "Task(0)").unwrap_or_default();
     let right = f64::from(bed.hp.outputs()[0].1.width) - 8.0;
     let from = crate::tasks::plain(&log).len();
-    common::over(&mut bed.hp, (right + x, 8.0 + y), hocus_link::TASKS_NAMESPACE)?;
+    common::over(
+        &mut bed.hp,
+        (right + x, 8.0 + y),
+        hocus_link::TASKS_NAMESPACE,
+    )?;
     bed.hp.button(BTN_RIGHT, true);
     bed.hp.button(BTN_RIGHT, false);
     logged(&mut bed.hp, from, "a task's menu opens")?;

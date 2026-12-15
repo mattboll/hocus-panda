@@ -527,9 +527,8 @@ pub fn hold(on: bool) {
 /// task's menu open (spec §6.3). Another hand's change waits: the user
 /// wins.
 pub fn held() -> bool {
-    ui(|ui| {
-        ui.held.is_some() || ui.field.as_ref().is_some_and(|f| f.renaming.is_some())
-    }) || popover::tasks::menu_open()
+    ui(|ui| ui.held.is_some() || ui.field.as_ref().is_some_and(|f| f.renaming.is_some()))
+        || popover::tasks::menu_open()
 }
 
 /// The group comes or goes (`[panel] tasks`, 6.4): its surfaces lay out

@@ -4162,8 +4162,10 @@ spec (issue #428).
   after its monogram (16 px, 9.5 px bold `text.dim` on `0.08`), a rule,
   "Aucun"; one is `Change::Project` (the label put on, the one it had
   taken off), shown at once. The arrows go through them (`→` in, `←`
-  out), `Enter` acts, `Esc` or a click elsewhere closes it. Not built
-  yet: its 120 ms opening, "Choisir…" (Day.5's grid).
+  out), `Enter` acts, `Esc` or a click elsewhere closes it. It opens in
+  120 ms, grown from 0.96 about its top left and faded in (`ui::grown`,
+  its colours read at each frame; at once with reduced motion), drawn
+  again only while it opens. Not built yet: "Choisir…" (Day.5's grid).
 - **Projects** (spec §3.8): a task's project is its label named as a
   project (case and accents ignored). On a project's desktop the bar's
   group lists that project's tasks only (`tasks::lines_at`), and so does

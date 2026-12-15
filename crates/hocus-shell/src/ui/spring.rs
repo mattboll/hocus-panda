@@ -145,7 +145,10 @@ pub const RAISE_DOWN: Duration = Duration::from_millis(120);
 impl Raise {
     /// Let go at `now`: lifted, its lift going at once.
     pub fn dropped(now: Instant) -> Self {
-        Self { up: None, down: now }
+        Self {
+            up: None,
+            down: now,
+        }
     }
 
     /// Refused at `now`, travelling back to land at `landed`.
