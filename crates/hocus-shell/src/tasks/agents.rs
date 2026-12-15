@@ -4,12 +4,12 @@
 //! day's tasks' account, and what they leave on the lines for the session.
 //!
 //! Each ask is answered at once (`ToCompositor::AgentTasks`), but two: an
-//! addition, answered once its card is made (the day's next snapshot
-//! without its change pending), and a change while the user holds the
-//! list (a drag), done once they let go. What an agent touched wears a
-//! violet tint for [`TINT`]; what it added carries its mark (its initial)
-//! for the session; what it ticked fills its box in violet. Nothing of
-//! this is written to the card.
+//! addition, answered once its card is made (the first snapshot whose
+//! worker took its change and holds it pending no more), and a change
+//! while the user holds the list (a drag), done once they let go. What an
+//! agent touched wears a violet tint for [`TINT`]; what it added carries
+//! its mark (its initial) for the session; what it ticked fills its box in
+//! violet. Nothing of this is written to the card.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -156,8 +156,11 @@ pub fn ask(token: u64, agent: String, ask: TasksAsk) {
         others(|o| o.held.push((token, agent, ask, Instant::now())));
         return;
     }
-    if let Some(answer) = answer_of(token, &agent, ask) {
-        tell(token, answer);
+    match answer_of(token, &agent, ask) {
+        Some(answer) => tell(token, answer),
+        // An addition: its card may have been made, on the day's thread,
+        // before it was kept here, with no change of the day to come.
+        None => settle(),
     }
 }
 
@@ -176,8 +179,9 @@ fn let_go() {
         if since.elapsed() > HELD_AT_MOST {
             continue;
         }
-        if let Some(answer) = answer_of(token, &agent, ask) {
-            tell(token, answer);
+        match answer_of(token, &agent, ask) {
+            Some(answer) => tell(token, answer),
+            None => settle(),
         }
     }
 }
@@ -510,16 +514,21 @@ fn touched(id: &TaskId) {
     }
 }
 
-/// The day changed: the additions whose card is made are answered.
+/// The day changed, or an addition was asked: the additions whose card
+/// is made are answered, each once (taken from the list under its lock,
+/// whichever thread settles). An addition is over once the tasks' worker
+/// took it and it is no longer pending: a snapshot from before it took
+/// it does not list it either (#1027).
 fn settle() {
     let day = crate::day::snapshot();
     let Some(s) = day.tasks() else {
         return;
     };
+    let over =
+        |a: &Adding| s.taken >= Some(a.change) && !s.pending.iter().any(|p| p.id == a.change);
     let ready: Vec<(Adding, Option<Task>)> = others(|o| {
-        let (gone, kept): (Vec<Adding>, Vec<Adding>) = std::mem::take(&mut o.adding)
-            .into_iter()
-            .partition(|a| !s.pending.iter().any(|p| p.id == a.change));
+        let (gone, kept): (Vec<Adding>, Vec<Adding>) =
+            std::mem::take(&mut o.adding).into_iter().partition(over);
         o.adding = kept;
         gone.into_iter()
             .map(|a| {

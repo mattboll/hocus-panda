@@ -344,6 +344,7 @@ impl Worker {
     /// other; a move not sent is dropped by a later move of its task (the
     /// last is the one the user meant) or its tick (#1003).
     fn queue(&mut self, id: ChangeId, change: Change) {
+        self.snapshot.taken = Some(id);
         let pending = &mut self.snapshot.pending;
         if let Change::Move { task, .. } | Change::Tick { task } = &change {
             pending.retain(|p| !matches!(&p.change, Change::Move { task: t, .. } if t == task));
@@ -1202,6 +1203,7 @@ mod tests {
         handle.send(Command::Change(ChangeId(1), Change::add("Un")));
         let refused = last(&handle, &snapshots);
         assert_eq!(refused.pending.len(), 1);
+        assert_eq!(refused.taken, Some(ChangeId(1)));
         assert!(matches!(
             refused.pending[0].refused,
             Some(SourceError::Offline(_))
@@ -1239,6 +1241,8 @@ mod tests {
         handle.send(Command::Change(ChangeId(2), Change::Untick { task }));
         let unticked = last(&handle, &snapshots);
         assert!(unticked.pending.is_empty());
+        // Undone, yet taken: what asked it knows it is over.
+        assert_eq!(unticked.taken, Some(ChangeId(2)));
         // Sent once, refused; nothing more asked.
         assert_eq!(fake.0.lock().expect("lock").asked, ["move t DONE"]);
     }
