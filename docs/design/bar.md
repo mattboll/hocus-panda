@@ -569,8 +569,13 @@ moving part is a group of the still drawing that a frame transforms.
 - **A, a panda per state** (in the agents' rows, 42 px; 4.1, #649):
   working (at its laptop), waiting (holds out its hat, ear radiating),
   finished (arms up), stuck (smoking ears), resting (asleep, at 55 %). On
-  a change, the changed agent's panda hops once (650 ms: 4 px up, down,
-  2 px up, down) and plays its mood. A waiting or stuck agent's row is a
+  a change, the changed agent's panda goes from its mood to the new one
+  on its cut-out rig (#946 pass 2, approved 2026-12-09): it hops (4 px up
+  then 2 px, as gravity and a bounce; done jumps higher, twice), stuck
+  flinches and sags instead, resting breathes out and falls asleep
+  instead; its expression swaps behind a blink, its arms and its hat
+  travel on arcs, its props leave and come, then its props play their
+  burst; 3.2 to 3.7 s, 5.2 s into resting, then it is still. A waiting or stuck agent's row is a
   **card** (68 px, radius 9; level C of the #649 mockup): its panda 60 px,
   2 px in, 8 px before its name (13.5 px) over the state's word (12 px,
   700, the state's colour) over what it asks or why it failed (11.5 px,
@@ -5316,6 +5321,38 @@ What the approved s8b mockup shows for 8.5 B (issue #490; the overview,
   Settings › Agents' five moods 72 px; avatars 40 px, still.
 - **Screen readers**: the pandas stay decoration, no node; the mini
   item's waiting panda is a button named as the agent's row is.
+
+### #946, the bar's pandas on a rig (lot 1, 2026-12-15)
+
+- **The rig** is `hocus_pandas::rig`: each mood's still drawing cut into
+  parts on pivots as it is read (`rig/cut.rs`: feet, body, arms, head,
+  ears, face, bow, hat, props, the elements kept as written), and an
+  `Actor` stepped by the time that passed, at 240 Hz inside a step
+  (springs, holds, the hop as gravity), written as an SVG frame while it
+  moves: the drawing's view box grown by 48 units each side, drawn as
+  large round the same place; none once every part is still, the still
+  drawing drawn from then on. The theme's dress is laid over the face,
+  moving with the head.
+- **At rest it is the still drawing**, pixel for pixel, for the six moods
+  in every dress (tested at three scales); every change of the 5 × 5 and
+  the pointer's replay come back to it within 6 s, then nothing is drawn.
+- **In the bar** (`agents/draw.rs`): a row whose agent changes state
+  changes its panda from its last mood (the pointer over one and the
+  mini item's waiting one replay their mood: a 0.7 hop, their burst);
+  the row's own hop is the rig's then, its height drawn as an offset
+  (`Drawn::lift`). A panda falling asleep dims to 55 % on the rig's
+  timing. The other pandas of the group (not one in the background,
+  #831) look toward the changed row, the nearest first (50 ms + 1.1 ms a
+  pixel, 0.75 s, fully at 90 px). A new agent's panda drops in from
+  70 px, bounces, looks left then right, then plays its burst; the
+  others look at it. A sliding row's panda feels the row's acceleration
+  (taken on the slide's curve), its ears and head lagging.
+- **Not yet built** (next lots): the leave (the row kept 2.3 s while its
+  panda waves and falls out), the halo's wave lifting the pandas, the
+  secretary on the rig (her cut is read and tested already) and her
+  look, the mini form's waiting square, the peek by the agent's own
+  panda, the empty states. The briefing, the peek, the lock and the
+  compositor's pandas still play #649's bursts.
 
 ### Weather (#814, 2026-11-19)
 

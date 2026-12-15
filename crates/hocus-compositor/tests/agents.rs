@@ -1546,8 +1546,9 @@ fn motion_of(commits: &[Duration]) -> (usize, Duration) {
     (close.len(), span)
 }
 
-/// On a GPU: a change slides the rows and hops the changed agent's panda,
-/// which plays its mood about 2.5 s (#649), then nothing moves; with
+/// On a GPU: a change slides the rows and changes the agent's panda on its
+/// rig, stuck flinching and sagging for about 3.2 s (#946), then nothing
+/// moves; with
 /// reduced motion, it changes at once and its panda is still. Fails
 /// without a render node named in `HOCUS_TEST_GPU`.
 #[test]
@@ -1583,22 +1584,22 @@ fn a_change_slides_and_hops_then_rests() -> anyhow::Result<()> {
         // (stuck, not waiting: the secretary holds still, 4.6).
         let from = bed.mark();
         bed.hocus(&["agent", "c", "failed"], None)?;
-        let commits = bed.commits_for(Duration::from_secs(5))?;
+        let commits = bed.commits_for(Duration::from_secs(6))?;
         bed.logged_after(from, &["shows=AGENTS 3 · c bloqué · a 0\u{a0}min"])?;
         let (frames, span) = motion_of(&commits);
         if moves {
-            bed.logged_after(from, &["the agents' rows move", "a panda plays its mood"])?;
+            bed.logged_after(from, &["the agents' rows move", "a panda changes"])?;
             assert!(frames >= 30, "{frames} frames of motion: {commits:?}");
             assert!(
-                (Duration::from_millis(2400)..Duration::from_millis(3100)).contains(&span),
+                (Duration::from_millis(2700)..Duration::from_millis(3800)).contains(&span),
                 "{span:?}: {commits:?}"
             );
         } else {
             assert_eq!(frames, 0, "{commits:?}");
         }
-        // Then it rests: no frame after 3 s, none over the next 2 s.
+        // Then it rests: no frame after 4 s, none over the next 2 s.
         let last = commits.last().copied().unwrap_or_default();
-        assert!(last < Duration::from_millis(3300), "{commits:?}");
+        assert!(last < Duration::from_millis(4000), "{commits:?}");
     }
     Ok(())
 }
