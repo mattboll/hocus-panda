@@ -913,7 +913,8 @@ const ACTIONS: [Def; 70] = [
         C::Bar,
         G::Task,
     )
-    .shell(),
+    .shell()
+    .key("tasks"),
     d(
         "sound",
         "Son",

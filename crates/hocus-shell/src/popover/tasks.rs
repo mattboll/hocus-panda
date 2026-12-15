@@ -128,6 +128,11 @@ pub enum Target {
     /// The task's menu's entries.
     Entry(Entry),
     Due(Due),
+    /// An open detail's links (by their place in it), its "Plus", its
+    /// "Ouvrir dans Planka".
+    Link(usize),
+    More,
+    Planka,
 }
 
 impl Target {
@@ -200,33 +205,138 @@ const DOUBLE: Duration = Duration::from_millis(400);
 /// "Annuler" and the detail's links: the mockup's blue.
 const LINK: crate::theme::Ink = crate::theme::Ink::Dark(iced::Color::from_rgb8(0x7F, 0xB2, 0xFF));
 
+/// A row of a task's detail (spec §3.5).
+#[derive(Debug, Clone, PartialEq)]
+enum DetailRow {
+    /// Words, a link's among them clickable.
+    Text(Vec<Piece>),
+    /// "Plus": the description's rows past the 3 first.
+    More,
+    /// "Ouvrir dans Planka".
+    Planka,
+}
+
+/// Words of a detail's row, and the address they open if a link's.
+#[derive(Debug, Clone, PartialEq)]
+struct Piece {
+    text: String,
+    link: Option<String>,
+}
+
+impl DetailRow {
+    fn plain(text: String) -> Self {
+        Self::Text(vec![Piece { text, link: None }])
+    }
+
+    /// For the log: a link's words between `<>`.
+    fn said(&self, words: Words) -> String {
+        match self {
+            Self::Text(pieces) => pieces
+                .iter()
+                .map(|p| match &p.link {
+                    Some(_) => format!("<{}>", p.text),
+                    None => p.text.clone(),
+                })
+                .collect(),
+            Self::More => words.more_rows().to_owned(),
+            Self::Planka => words.open_in_planka().to_owned(),
+        }
+    }
+}
+
+/// The links in `text` (`http://`, `https://`), where they are: up to a
+/// space, without the punctuation that ends a sentence.
+fn links(text: &str) -> Vec<std::ops::Range<usize>> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    while let Some(found) = ["https://", "http://"]
+        .iter()
+        .filter_map(|scheme| text[at..].find(scheme))
+        .min()
+    {
+        let start = at + found;
+        let end = text[start..]
+            .find(char::is_whitespace)
+            .map_or(text.len(), |n| start + n);
+        let link =
+            text[start..end].trim_end_matches(['.', ',', ';', ':', '!', '?', ')', '»', '"', '\'']);
+        if link.len() > "https://".len() {
+            out.push(start..start + link.len());
+        }
+        at = end;
+    }
+    out
+}
+
+/// `paragraph` wrapped on `room` as `width` measures it, each row in
+/// pieces, a link's apart (opening the whole link where it wraps).
+fn detail_text(paragraph: &str, room: f32, width: impl Fn(&str) -> f32) -> Vec<Vec<Piece>> {
+    let links = links(paragraph);
+    crate::field::view::wrap(paragraph, room, width)
+        .into_iter()
+        .map(|row| {
+            let mut pieces = Vec::new();
+            let mut at = row.start;
+            for link in links
+                .iter()
+                .filter(|l| l.start < row.end && l.end > row.start)
+            {
+                let (from, to) = (link.start.max(row.start), link.end.min(row.end));
+                if from > at {
+                    pieces.push(Piece {
+                        text: paragraph[at..from].to_owned(),
+                        link: None,
+                    });
+                }
+                pieces.push(Piece {
+                    text: paragraph[from..to].to_owned(),
+                    link: Some(paragraph[link.clone()].to_owned()),
+                });
+                at = to;
+            }
+            if row.end > at {
+                pieces.push(Piece {
+                    text: paragraph[at..row.end].to_owned(),
+                    link: None,
+                });
+            }
+            pieces
+        })
+        .collect()
+}
+
 /// Task `id`'s detail, read only (spec §3.5): its description (3 rows,
-/// then cut), its due date, its project.
-fn detail_rows(id: &TaskId, words: Words) -> Vec<String> {
+/// then "Plus", unless shown whole), its links clickable, its due date,
+/// its project, "Ouvrir dans Planka" on a Planka board.
+fn detail_rows(id: &TaskId, words: Words) -> Vec<DetailRow> {
     let Some(task) = tasks::task(id) else {
         return Vec::new();
     };
-    let mut rows = Vec::new();
+    let mut described: Vec<Vec<Piece>> = Vec::new();
     for paragraph in task.description.lines().filter(|l| !l.trim().is_empty()) {
-        let room = DETAIL_ROWS.saturating_sub(rows.len());
-        if room == 0 {
-            break;
-        }
-        let (wrapped, _) = title_rows(
-            paragraph.trim(),
-            title_room(),
-            title_room(),
-            Some(room),
-            |t| kit::measure(t, DETAIL_TEXT, MANROPE),
-        );
-        rows.extend(wrapped);
+        described.extend(detail_text(paragraph.trim(), title_room(), |t| {
+            kit::measure(t, DETAIL_TEXT, MANROPE)
+        }));
+    }
+    let cut = described.len() > DETAIL_ROWS && !tasks::detail_whole();
+    if cut {
+        described.truncate(DETAIL_ROWS);
+    }
+    let mut rows: Vec<DetailRow> = described.into_iter().map(DetailRow::Text).collect();
+    if cut {
+        rows.push(DetailRow::More);
     }
     let wall = crate::notifications::wall();
     if let Some(due) = task.due {
-        rows.push(words.detail_due(&words.due(hocus_day::due::said(due, &wall))));
+        rows.push(DetailRow::plain(
+            words.detail_due(&words.due(hocus_day::due::said(due, &wall))),
+        ));
     }
     if let Some(project) = task.labels.first() {
-        rows.push(words.detail_project(project));
+        rows.push(DetailRow::plain(words.detail_project(project)));
+    }
+    if tasks::card_address(&Key::Task(id.clone())).is_some() {
+        rows.push(DetailRow::Planka);
     }
     rows
 }
@@ -515,6 +625,10 @@ pub enum Msg {
     /// "Fait · N", and a done task's box.
     Done,
     Untick(TaskId),
+    /// A link in a detail, "Plus" in it, its "Ouvrir dans Planka".
+    Link(String),
+    More,
+    Planka(Key),
 }
 
 /// What a key does in the open menu.
@@ -639,7 +753,7 @@ fn build<'a>(words: Words) -> El<'a> {
 /// line), a detail open, the done tasks listed.
 struct Shown<'s> {
     field: Option<&'s tasks::Field>,
-    detail: Option<&'s (TaskId, Vec<String>)>,
+    detail: Option<&'s (TaskId, Vec<DetailRow>)>,
     done: &'s [hocus_day::model::Task],
 }
 
@@ -1057,19 +1171,12 @@ fn line_of<'a>(
         .align_y(Vertical::Top);
     let whole: El<'a> = match extra.detail {
         Some(rows) if !rows.is_empty() => {
-            let n = rows.len();
-            let detail = drawn(title_room(), detail_height(n), move |f, _| {
-                for (i, row) in rows.iter().enumerate() {
-                    let at = Point::new(0.0, TITLE_ROW / 2.0 + i as f32 * TITLE_ROW);
-                    f.fill_text(kit::text(
-                        row.clone(),
-                        at,
-                        DETAIL_TEXT,
-                        DIM.get(),
-                        iced::widget::text::Alignment::Left,
-                    ));
-                }
-            });
+            let detail = column(detail_rows_of(rows, &key, words, focus))
+                .width(title_room())
+                .padding(Padding {
+                    bottom: DETAIL_PAD,
+                    ..Padding::ZERO
+                });
             column![top, row![gap(BUTTON + TITLE_GAP), detail]].into()
         }
         _ => top.into(),
@@ -1083,11 +1190,86 @@ fn line_of<'a>(
     }
 }
 
+/// A link's words in a detail: the mockup's blue, a button sending
+/// `msg`, a stop of the ring named `name`.
+fn detail_link<'a>(
+    text: String,
+    font: iced::Font,
+    (target, name): (Target, String),
+    msg: Msg,
+    focus: Option<&Target>,
+) -> El<'a> {
+    let pressed = button(said(text, DETAIL_TEXT, font, LINK.get()))
+        .padding(0)
+        .style(|_, status| {
+            if style::lit(status) {
+                style::hovered(HOVER.get(), 3.0)
+            } else {
+                style::clear()
+            }
+        })
+        .on_press(msg.clone());
+    control(pressed, target.id(), Role::Button, name)
+        .focus(focus == Some(&target), Msg::Focus(target), 3.0)
+        .activate(msg)
+        .into()
+}
+
+/// The rows of line `key`'s detail, 18 px each; its links counted from
+/// the first.
+fn detail_rows_of<'a>(
+    rows: Vec<DetailRow>,
+    key: &Key,
+    words: Words,
+    focus: Option<&Target>,
+) -> Vec<El<'a>> {
+    let mut links = 0;
+    rows.into_iter()
+        .map(|detail| {
+            let shown: El<'a> = match detail {
+                DetailRow::Text(pieces) => row(pieces.into_iter().map(|p| match p.link {
+                    Some(address) => {
+                        links += 1;
+                        let name = address.clone();
+                        detail_link(
+                            p.text,
+                            MANROPE,
+                            (Target::Link(links - 1), name),
+                            Msg::Link(address),
+                            focus,
+                        )
+                    }
+                    None => said(p.text, DETAIL_TEXT, MANROPE, DIM.get()).into(),
+                }))
+                .into(),
+                DetailRow::More => detail_link(
+                    words.more_rows().to_owned(),
+                    MANROPE_BOLD,
+                    (Target::More, words.more_rows().to_owned()),
+                    Msg::More,
+                    focus,
+                ),
+                DetailRow::Planka => detail_link(
+                    words.open_in_planka().to_owned(),
+                    MANROPE_BOLD,
+                    (Target::Planka, words.open_in_planka().to_owned()),
+                    Msg::Planka(key.clone()),
+                    focus,
+                ),
+            };
+            container(shown)
+                .height(TITLE_ROW)
+                .align_y(Vertical::Center)
+                .into()
+        })
+        .collect()
+}
+
 /// What a line shows besides its task: its editor, its detail; its
 /// height.
 struct Extra {
     renaming: Option<tasks::Field>,
-    detail: Option<Vec<String>>,
+    detail: Option<Vec<DetailRow>>,
     height: f32,
 }
 
@@ -1212,7 +1394,16 @@ fn say(words: Words, lines: &Lines, laid: &Laid, field: Option<&tasks::Field>, u
         || "none".to_owned(),
         |m| format!("[{}]", menu::said_of(m, words)),
     );
-    let detail = tasks::detail().map_or_else(|| "none".to_owned(), |id| id.as_str().to_owned());
+    let detail = tasks::detail().map_or_else(
+        || "none".to_owned(),
+        |id| {
+            let rows: Vec<String> = detail_rows(&id, words)
+                .iter()
+                .map(|r| r.said(words))
+                .collect();
+            format!("{}[{}]", id.as_str(), rows.join(" | "))
+        },
+    );
     let done = laid.done.as_ref().map_or("none", |(d, _)| d.as_str());
     let said = format!(
         "count={} rows=[{}] more={} empty={} field={} titles=[{}] field_height={} list_at={list} \
@@ -1286,6 +1477,8 @@ fn handle(message: Msg) {
         }
         Msg::Act(Target::Entry(entry)) => self::entry_chosen(entry),
         Msg::Act(Target::Due(due)) => handle(Msg::Due(due)),
+        // Activated by the keys: what their buttons send on a press.
+        Msg::Act(Target::Link(_) | Target::More | Target::Planka) => {}
         Msg::Rename(key) => tasks::rename(&key),
         Msg::Delete(key) => tasks::delete(&key),
         Msg::Undo(key) => {
@@ -1297,6 +1490,9 @@ fn handle(message: Msg) {
         }
         Msg::Act(Target::Undo(key)) => handle(Msg::Undo(Some(key))),
         Msg::Detail(key) | Msg::Act(Target::Title(key)) => tasks::show_detail(&key),
+        Msg::Link(address) => tasks::open_link(&address),
+        Msg::More => tasks::show_whole_detail(),
+        Msg::Planka(key) => tasks::open_card(&key),
         Msg::CloseDetail => {
             tasks::close_detail();
         }
@@ -1656,6 +1852,29 @@ fn cancel() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_descriptions_links_are_found_without_the_sentences_end() {
+        let text = "Voir https://example.org/spec. Et (http://a.example/b), fin";
+        let found: Vec<&str> = links(text).into_iter().map(|r| &text[r]).collect();
+        assert_eq!(found, ["https://example.org/spec", "http://a.example/b"]);
+        assert!(links("https:// rien").is_empty());
+    }
+
+    #[test]
+    fn a_link_wrapped_opens_whole_from_each_of_its_rows() {
+        // 1 px a character, 10 across.
+        let rows = detail_text("vu https://ab.example/x", 10.0, |t| {
+            t.chars().count() as f32
+        });
+        let linked: Vec<Option<String>> = rows.iter().flatten().map(|p| p.link.clone()).collect();
+        assert!(linked.len() >= 2, "{rows:?}");
+        let whole = Some("https://ab.example/x".to_owned());
+        assert!(
+            linked.iter().filter(|l| **l == whole).count() >= 2,
+            "{rows:?}"
+        );
+    }
     use crate::tasks::Line;
     use hocus_day::model::TaskId;
 

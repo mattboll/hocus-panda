@@ -221,6 +221,10 @@ pub enum ToShell {
     /// screen of the focused window, else the pointer's, its field holding the
     /// keyboard; open, it closes.
     Clipboard { output: String },
+    /// `Super+T` (#1015, spec §3.7): the tasks' popover opens on `output`'s
+    /// bar, the screen of the focused window, else the pointer's, its field
+    /// to add a task holding the keyboard; open, it closes.
+    Tasks { output: String },
     /// What the clipboard's history keeps (`[clipboard] history` and `keep`,
     /// 6.17): sent as the shell connects and when the configuration changes
     /// them.

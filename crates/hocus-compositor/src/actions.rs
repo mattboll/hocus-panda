@@ -99,6 +99,7 @@ fn shortcut_action(id: &str) -> Option<Action> {
         "every-desktop" => Action::AllDesktops,
         "clipboard" => Action::Clipboard,
         "emoji" => Action::Emoji,
+        "tasks" => Action::Tasks,
         "volume-up" => Action::Level(LevelKey::VolumeUp),
         "volume-down" => Action::Level(LevelKey::VolumeDown),
         "mute" => Action::Level(LevelKey::Mute),

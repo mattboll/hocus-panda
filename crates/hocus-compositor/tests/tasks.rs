@@ -1943,3 +1943,99 @@ fn a_right_click_in_the_bars_group_opens_the_lines_menu() -> anyhow::Result<()> 
     bed.logged_after(from, &["a task is renamed in its line", "t2"])?;
     Ok(())
 }
+
+/// Spec §11 T2: `Super+T` opens the tasks' popover, its field holding the
+/// keyboard; "… demain" typed at its end is recognised as it is typed and
+/// adds the task without it, due tomorrow; `Ctrl+Z` once keeps the words
+/// as words; `Esc` gives the keyboard back, the popover gone.
+#[test]
+fn super_t_opens_the_field_and_a_day_typed_at_its_end_is_the_due_date() -> anyhow::Result<()> {
+    const KEY_T: u32 = 20;
+    let Some(mut bed) = Bed::start("capture", "1920x1080", WITH_TASKS, SEVEN)? else {
+        return Ok(());
+    };
+    bed.group_after(0, &["more=+ 4 autres"])?;
+    let from = bed.mark();
+    chord(&mut bed.hp, &[common::KEY_LEFTMETA, KEY_T]);
+    bed.logged_after(from, &["the field to add a task opens", "at=Popover"])?;
+    bed.popover()?;
+    let held = bed.hp.dispatch_until(WAIT, |hp| {
+        hp.keyboard_layer().as_deref() == Some(hocus_link::POPOVER_NAMESPACE)
+    })?;
+    anyhow::ensure!(held, "no keyboard: {:?}", bed.hp.keyboard_layer());
+    bed.type_text("appeler sam demain");
+    bed.logged_after(
+        from,
+        &[
+            "the tasks show",
+            "«appeler sam demain» focused=true due=«demain»",
+        ],
+    )?;
+    bed.press(KEY_ENTER);
+    bed.logged_after(from, &["a task added, due", "title=\"appeler sam\""])?;
+    bed.logged_after(
+        from,
+        &[
+            "the tasks' popover shows it",
+            "« appeler sam »",
+            "titles=[1 (demain)",
+        ],
+    )?;
+    // `Ctrl+Z` once: "demain" stays in the title.
+    let from = bed.mark();
+    chord(&mut bed.hp, &[common::KEY_LEFTMETA, KEY_T]);
+    bed.logged_after(from, &["the field to add a task opens", "at=Popover"])?;
+    bed.type_text("lire demain");
+    bed.logged_after(
+        from,
+        &["the tasks show", "«lire demain» focused=true due=«demain»"],
+    )?;
+    let typed = bed.mark();
+    bed.with(KEY_LEFTCTRL, KEY_Z);
+    bed.logged_after(typed, &["the due date's words in the field kept as words"])?;
+    let line = bed.logged_after(typed, &["the tasks show", "«lire demain» focused=true"])?;
+    anyhow::ensure!(!line.contains("due="), "still recognised: {line}");
+    bed.press(KEY_ENTER);
+    bed.logged_after(typed, &["a task added", "title=\"lire demain\""])?;
+    // `Esc` in the field: the keyboard back, the popover closed.
+    let from = bed.mark();
+    chord(&mut bed.hp, &[common::KEY_LEFTMETA, KEY_T]);
+    bed.logged_after(from, &["the field to add a task opens", "at=Popover"])?;
+    bed.press(KEY_ESC);
+    bed.logged_after(from, &["the field to add a task closes", "Escape"])?;
+    bed.closed()?;
+    Ok(())
+}
+
+/// Spec §3.5: a detail shows 3 rows of its description, then "Plus",
+/// which shows the rest; its links are buttons of the ring.
+#[test]
+fn a_details_description_shows_3_rows_then_more_its_links_buttons() -> anyhow::Result<()> {
+    let fixture = SEVEN.replace(
+        "title = \"Écrire le ticket\"",
+        "title = \"Écrire le ticket\"\n\
+         description = \"Voir https://example.org/spec avant.\\nDeux\\nTrois\\nQuatre\"",
+    );
+    let Some(mut bed) = Bed::start("detail-more", "1920x1080", WITH_TASKS, &fixture)? else {
+        return Ok(());
+    };
+    bed.group_after(0, &["more=+ 4 autres"])?;
+    bed.popover_by_keys()?;
+    bed.ring_to("Title(t2)")?;
+    let from = bed.mark();
+    bed.press(KEY_ENTER);
+    bed.logged_after(
+        from,
+        &[
+            "the tasks' popover shows it",
+            "detail=t2[Voir <https://example.org/spec> avant. | Deux | Trois | Plus]",
+        ],
+    )?;
+    bed.ring_to("tasks:Link(0)")?;
+    bed.ring_to("tasks:More")?;
+    let from = bed.mark();
+    bed.press(KEY_ENTER);
+    bed.logged_after(from, &["a task's detail shows its whole description"])?;
+    bed.logged_after(from, &["the tasks' popover shows it", "| Trois | Quatre]"])?;
+    Ok(())
+}

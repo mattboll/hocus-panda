@@ -54,6 +54,22 @@ impl State {
         self.tell_shell(ToShell::BarKeyboard(to));
     }
 
+    /// `Super+T` (#1015, spec §3.7): the tasks' popover on the focused
+    /// window's screen, else the pointer's, its field holding the
+    /// keyboard wherever it was; open, it closes.
+    pub fn toggle_tasks(&mut self) {
+        if !self.shell_linked() || self.locked() {
+            tracing::info!("no shell, or locked: no tasks' field");
+            return;
+        }
+        let Some(output) = self.bubbles_screen() else {
+            return;
+        };
+        self.tell_shell(ToShell::Tasks {
+            output: output.name(),
+        });
+    }
+
     /// The session locks: a bar holding the keyboard lets it go, so that
     /// the window has it once unlocked.
     pub(crate) fn bar_keyboard_away(&mut self) {

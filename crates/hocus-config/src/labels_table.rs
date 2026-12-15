@@ -773,6 +773,11 @@ pub const ALL: &[Label] = &[
         said: Said::Other,
     },
     Label {
+        key: "shortcuts.tasks",
+        name: hocus_words::settings::keyboard::ADD_A_TASK,
+        said: Said::Other,
+    },
+    Label {
         key: "shortcuts.terminal",
         name: hocus_words::settings::keyboard::OPEN_A_TERMINAL,
         said: Said::Other,
