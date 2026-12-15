@@ -739,10 +739,10 @@ pub fn fit_lines() {
     if bars.is_empty() {
         return;
     }
-    let lines = super::lines();
     let most: Vec<(String, usize)> = bars
         .into_iter()
         .map(|bar| {
+            let lines = super::lines_at(&At::Group(bar.clone()));
             let most = most_for(&bar, &lines);
             (bar, most)
         })
@@ -1256,7 +1256,7 @@ impl Group {
         // The boxes as the lines are now, not as last laid out: keys held
         // move faster than the group draws.
         let boxes = || {
-            super::lines()
+            super::lines_at(&At::Group(self.bar.clone()))
                 .lines
                 .into_iter()
                 .filter(|l| matches!(l.key, Key::Task(_)))
@@ -1276,7 +1276,9 @@ impl Group {
         // Sent out of the three, the ring goes with it into "+ N autres".
         let item = match to {
             Some(to) => Item::Task(to),
-            None if super::lines().lines.len() > shown => Item::TasksMore,
+            None if super::lines_at(&At::Group(self.bar.clone())).lines.len() > shown => {
+                Item::TasksMore
+            }
             None => return true,
         };
         popover::with(|c| c.ring_onto(&self.bar, TASKS_NAMESPACE, item));
@@ -2073,7 +2075,8 @@ impl Items for Group {
     ) -> Option<canvas::Action<Message>> {
         match event {
             iced::Event::Window(window::Event::RedrawRequested(_)) => {
-                let lines = super::lines();
+                // On a project's desktop, its tasks only (spec §3.8).
+                let lines = super::lines_at(&At::Group(self.bar.clone()));
                 // As many lines as its room in the column has (read
                 // outside its lock).
                 let most = most_for(&self.bar, &lines);
@@ -2213,6 +2216,7 @@ mod tests {
             title: format!("Task {id}"),
             look,
             going: None,
+            labels: Vec::new(),
         }
     }
 

@@ -741,6 +741,9 @@ impl Controller {
         let Some(place) = self.bars.get(bar).copied() else {
             return;
         };
+        if matches!(item, Item::Tasks | Item::TasksMore) {
+            crate::tasks::popover_opens(bar);
+        }
         item.opening();
         let size = (item.width(bar), item.height(bar, place.form, true));
         let rect = placed(
@@ -1738,12 +1741,6 @@ pub fn open_asked(output: &str, item: Item, near: Option<Item>) {
     acting(|c| c.open_asked(output, item, near, Instant::now()));
 }
 
-/// The bar a popover for `output` opens on (its name; `output` when the
-/// shell has no bar yet).
-pub fn bar_for(output: &str) -> String {
-    with(|c| c.bar_for(output)).unwrap_or_else(|| output.to_owned())
-}
-
 /// The Settings open on their page `slug` (the actions palette, #736).
 pub(crate) fn open_settings_page(slug: &str) {
     session::open_settings(Some(slug));
@@ -1776,6 +1773,16 @@ pub fn toggle_clipboard(output: &str) {
 pub fn toggle_tasks(output: &str) {
     let field_held =
         crate::tasks::field().is_some_and(|f| f.at == crate::tasks::At::Popover && f.focused);
+    tasks_field(output, field_held);
+}
+
+/// The palette's "Ajouter une tâche" (spec §3.7): as `Super+T`, but it
+/// never closes the popover.
+pub fn add_task(output: &str) {
+    tasks_field(output, false);
+}
+
+fn tasks_field(output: &str, field_held: bool) {
     let open = with(|c| {
         let (effects, open) = c.toggle_tasks(output, field_held, Instant::now());
         send(effects);

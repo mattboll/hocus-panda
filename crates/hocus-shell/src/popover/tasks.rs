@@ -38,7 +38,7 @@ use std::{
 };
 
 use hocus_day::model::TaskId;
-use menu::{Due, Entry, Menu};
+use menu::{Due, Entry, Menu, Pick, Sub};
 
 use hocus_a11y::Role;
 use hocus_link::POPOVER_WIDTH;
@@ -68,7 +68,7 @@ use crate::{
         field::Field,
         held::{self, EDGE, Hold},
         moved,
-        parts::{drawn, drawn_out, gap, list_by},
+        parts::{Segment, drawn, drawn_out, gap, list_by, segmented},
         spring::{LAND, LIFT, PX, SCALE, SETTLE, Spring},
         style::{self, said},
     },
@@ -84,6 +84,18 @@ const HEADER: f32 = 30.0;
 const TITLE: f32 = 14.0;
 const COUNT: f32 = 12.0;
 const COUNT_GAP: f32 = 6.0;
+/// The project's name 5 px after "À faire"; "Ici · Tout" 6 px before
+/// the `+`.
+const SCOPE_GAP: f32 = 5.0;
+/// A project's monogram under a title, when everything shows (spec
+/// §3.8): a 20 px row, 16 px high, 9.5 px bold on `0.08`.
+const MONO_ROW: f32 = 20.0;
+const MONO_HEIGHT: f32 = 16.0;
+const MONO_TEXT: f32 = 9.5;
+const MONO_PAD: f32 = 4.0;
+const MONO_RADIUS: f32 = 4.0;
+const MONO_FILL: crate::theme::Ink =
+    crate::theme::Ink::Dark(iced::Color::from_rgba8(255, 255, 255, 0.08));
 const ADD: Size = Size::new(22.0, 18.0);
 const ADD_OUT: f32 = 4.0;
 const ADD_RADIUS: f32 = 6.0;
@@ -133,6 +145,11 @@ pub enum Target {
     Link(usize),
     More,
     Planka,
+    /// "Ici · Tout" on a project's desktop (spec §3.8).
+    Here,
+    Everything,
+    /// "Projet ▸"'s projects, by their place in it.
+    Project(usize),
 }
 
 impl Target {
@@ -441,6 +458,7 @@ fn done_now() -> (usize, bool) {
 fn heights(lines: &Lines) -> Vec<f32> {
     let renaming = renaming();
     let detail = tasks::detail();
+    let projects = monograms();
     let words = Words::new(crate::clock::time::Lang::of_messages());
     lines
         .lines
@@ -457,14 +475,55 @@ fn heights(lines: &Lines) -> Vec<f32> {
             } else {
                 0.0
             };
-            line_height(rows_of(l).len()) + more
+            let mono = if mono_of(l, projects.as_deref()).is_some() {
+                MONO_ROW
+            } else {
+                0.0
+            };
+            line_height(rows_of(l).len()) + mono + more
         })
         .collect()
 }
 
+/// The projects whose monograms show under titles (spec §3.8): none
+/// while the popover shows one project's tasks.
+fn monograms() -> Option<Vec<String>> {
+    tasks::project_at(&At::Popover)
+        .is_none()
+        .then(tasks::projects)
+}
+
+/// Line `line`'s project's monogram, if it shows.
+fn mono_of(line: &tasks::Line, projects: Option<&[String]>) -> Option<String> {
+    if line.look == Look::Deleted {
+        return None;
+    }
+    projects
+        .and_then(|p| line.project_in(p))
+        .map(hocus_link::projects::monogram)
+}
+
+/// A project's monogram: 16 px, 9.5 px bold on `0.08`.
+fn mono_chip<'a>(mono: String) -> El<'a> {
+    container(said(mono, MONO_TEXT, MANROPE_BOLD, DIM.get()))
+        .padding([0.0, MONO_PAD])
+        .height(MONO_HEIGHT)
+        .center_y(MONO_HEIGHT)
+        .style(|_| style::boxed(MONO_FILL.get(), MONO_RADIUS))
+        .into()
+}
+
+/// A project's monogram on its row under a title.
+fn mono_row<'a>(mono: String) -> El<'a> {
+    row![gap(BUTTON + TITLE_GAP), mono_chip(mono)]
+        .height(MONO_ROW)
+        .align_y(Vertical::Center)
+        .into()
+}
+
 /// Its height for what it shows now.
 pub fn height() -> u32 {
-    let lines = tasks::peek();
+    let lines = tasks::peek_at(&At::Popover);
     let end = lay_out(
         &lines,
         &heights(&lines),
@@ -629,6 +688,10 @@ pub enum Msg {
     Link(String),
     More,
     Planka(Key),
+    /// "Ici · Tout": everything, or the project's tasks only.
+    Everything(bool),
+    /// A project chosen in "Projet ▸" (`None`: "Aucun").
+    Project(Option<String>),
 }
 
 /// What a key does in the open menu.
@@ -676,7 +739,7 @@ pub fn view<'a>(panel: &Panel) -> Element<'a, crate::Message> {
     let words = panel.words;
     Around::new(panel.id, build(words), handle, Msg::Stale)
         .rebuild(move || build(words))
-        .stale_when(|| tasks::peek().moving())
+        .stale_when(|| tasks::peek_at(&At::Popover).moving())
         .keys(|pressed: &Pressed| {
             let escape =
                 pressed.key == iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape);
@@ -709,7 +772,7 @@ pub fn view<'a>(panel: &Panel) -> Element<'a, crate::Message> {
                 _ => None,
             }
         })
-        .subtitle(Some(words.count(tasks::peek().open())))
+        .subtitle(Some(words.count(tasks::peek_at(&At::Popover).open())))
         .later(&LATER)
         .press(Msg::Pressed)
         .on_glass(panel.glass)
@@ -717,7 +780,7 @@ pub fn view<'a>(panel: &Panel) -> Element<'a, crate::Message> {
 
 /// Its content, as the tasks are now.
 fn build<'a>(words: Words) -> El<'a> {
-    let lines = tasks::lines();
+    let lines = tasks::lines_at(&At::Popover);
     let field = tasks::field().filter(|f| f.at == At::Popover);
     let heights = heights(&lines);
     let laid = lay_out(&lines, &heights, field_height(), words, done_now());
@@ -732,18 +795,26 @@ fn build<'a>(words: Words) -> El<'a> {
     });
     let motion = super::with(|c| c.motion);
     let now = Instant::now();
+    let projects = monograms();
     ui(|ui| {
         let rows = arrange(&lines, &heights, &ui.grip);
         slide(ui, &lines, &rows, motion, now);
         say(words, &lines, &laid, field.as_ref(), ui);
         let shown = Shown {
             field: field.as_ref(),
+            projects: projects.as_deref(),
             detail: detail.as_ref(),
             done: &done,
         };
         let all = content(words, &lines, &rows, &laid, &shown, ui);
         match &ui.menu {
-            Some(menu) => stack![all, menu::view(menu, words, WIDTH as f32)].into(),
+            Some(menu) => stack![
+                all,
+                menu::view(menu, words, WIDTH as f32, |name| mono_chip(
+                    hocus_link::projects::monogram(name)
+                ))
+            ]
+            .into(),
             None => all,
         }
     })
@@ -753,6 +824,8 @@ fn build<'a>(words: Words) -> El<'a> {
 /// line), a detail open, the done tasks listed.
 struct Shown<'s> {
     field: Option<&'s tasks::Field>,
+    /// The projects whose monograms show (see [`monograms`]).
+    projects: Option<&'s [String]>,
     detail: Option<&'s (TaskId, Vec<DetailRow>)>,
     done: &'s [hocus_day::model::Task],
 }
@@ -876,17 +949,47 @@ fn content<'a>(
         ADD_RADIUS,
     )
     .activate(Msg::Act(Target::Add));
-    let header = row![
+    // On a project's desktop (spec §3.8): "À faire · hocus-site", and
+    // "Ici · Tout".
+    let project = tasks::popover_project();
+    let mut header = row![
         gap(BUTTON_OUT),
-        said(words.title(), TITLE, MANROPE_BOLD, TEXT.get()),
-        gap(COUNT_GAP),
-        said(lines.open().to_string(), COUNT, MANROPE, DIM.get()),
-        space::horizontal(),
-        add,
-        gap(right - (RIGHT + ADD_OUT)),
-    ]
-    .height(HEADER)
-    .align_y(Vertical::Center);
+        said(words.title(), TITLE, MANROPE_BOLD, TEXT.get())
+    ];
+    if let Some(project) = &project {
+        header = header.push(gap(SCOPE_GAP)).push(said(
+            format!("· {project}"),
+            TITLE,
+            MANROPE_BOLD,
+            TEXT.get(),
+        ));
+    }
+    header = header
+        .push(gap(COUNT_GAP))
+        .push(said(lines.open().to_string(), COUNT, MANROPE, DIM.get()))
+        .push(space::horizontal());
+    if project.is_some() {
+        let everything = tasks::everything();
+        let segment = |target: Target, on: bool, words: &str| Segment {
+            words: words.to_owned(),
+            on,
+            id: target.id(),
+            press: Msg::Act(target.clone()),
+            focused: focus == Some(&target),
+            focus: Msg::Focus(target),
+        };
+        header = header
+            .push(segmented(vec![
+                segment(Target::Here, !everything, words.scope_here()),
+                segment(Target::Everything, everything, words.scope_all()),
+            ]))
+            .push(gap(SCOPE_GAP));
+    }
+    let header = header
+        .push(add)
+        .push(gap(right - (RIGHT + ADD_OUT)))
+        .height(HEADER)
+        .align_y(Vertical::Center);
     let mut all = column![header];
     if let Some(field) = field {
         let typed = Field {
@@ -952,6 +1055,7 @@ fn content<'a>(
                     .detail
                     .filter(|(id, _)| line.key == Key::Task(id.clone()))
                     .map(|(_, rows)| rows.clone()),
+                mono: mono_of(line, shown.projects),
                 height: *height,
             };
             list = list.push(moved(
@@ -1177,9 +1281,16 @@ fn line_of<'a>(
                     bottom: DETAIL_PAD,
                     ..Padding::ZERO
                 });
-            column![top, row![gap(BUTTON + TITLE_GAP), detail]].into()
+            let mut whole = column![top];
+            if let Some(mono) = extra.mono {
+                whole = whole.push(mono_row(mono));
+            }
+            whole.push(row![gap(BUTTON + TITLE_GAP), detail]).into()
         }
-        _ => top.into(),
+        _ => match extra.mono {
+            Some(mono) => column![top, mono_row(mono)].into(),
+            None => top.into(),
+        },
     };
     if acts && look.open() {
         mouse_area(whole)
@@ -1270,6 +1381,8 @@ fn detail_rows_of<'a>(
 struct Extra {
     renaming: Option<tasks::Field>,
     detail: Option<Vec<DetailRow>>,
+    /// Its project's monogram, when everything shows.
+    mono: Option<String>,
     height: f32,
 }
 
@@ -1377,16 +1490,24 @@ fn say(words: Words, lines: &Lines, laid: &Laid, field: Option<&tasks::Field>, u
             }
         })
         .collect();
-    // How many rows each title takes.
+    // How many rows each title takes, its due date and its project's
+    // monogram.
+    let projects = monograms();
     let titles: Vec<String> = lines
         .lines
         .iter()
         .take(POPOVER_LINES)
         .map(|l| {
             let due = due_of(l).map_or(String::new(), |(text, ..)| format!(" ({text})"));
-            format!("{}{due}", rows_of(l).len())
+            let mono = mono_of(l, projects.as_deref()).map_or(String::new(), |m| format!(" [{m}]"));
+            format!("{}{due}{mono}", rows_of(l).len())
         })
         .collect();
+    let scope = match tasks::popover_project() {
+        Some(project) if tasks::everything() => format!("{project}/all"),
+        Some(project) => format!("{project}/here"),
+        None => "none".to_owned(),
+    };
     let list = laid
         .list
         .map_or_else(|| "none".to_owned(), |(r, _)| format!("{},{}", r.x, r.y));
@@ -1407,7 +1528,7 @@ fn say(words: Words, lines: &Lines, laid: &Laid, field: Option<&tasks::Field>, u
     let done = laid.done.as_ref().map_or("none", |(d, _)| d.as_str());
     let said = format!(
         "count={} rows=[{}] more={} empty={} field={} titles=[{}] field_height={} list_at={list} \
-         menu={menu} detail={detail} done={done}/{}",
+         menu={menu} detail={detail} done={done}/{} scope={scope}",
         lines.open(),
         rows.join("; "),
         laid.more.as_ref().map_or("none", |(m, _)| m.as_str()),
@@ -1479,6 +1600,33 @@ fn handle(message: Msg) {
         Msg::Act(Target::Due(due)) => handle(Msg::Due(due)),
         // Activated by the keys: what their buttons send on a press.
         Msg::Act(Target::Link(_) | Target::More | Target::Planka) => {}
+        Msg::Act(Target::Here) => handle(Msg::Everything(false)),
+        Msg::Act(Target::Everything) => handle(Msg::Everything(true)),
+        Msg::Everything(everything) => {
+            tasks::show_everything(everything);
+            let target = if everything {
+                Target::Everything
+            } else {
+                Target::Here
+            };
+            ui(|ui| ui.focus = Some(target));
+        }
+        Msg::Act(Target::Project(i)) => {
+            let picked = ui(|ui| {
+                ui.menu
+                    .as_ref()
+                    .and_then(|m| m.sub.as_ref())
+                    .and_then(|sub| sub.picks.get(i).cloned())
+            });
+            if let Some(Pick::Project(project)) = picked {
+                handle(Msg::Project(project));
+            }
+        }
+        Msg::Project(project) => {
+            if let Some(menu) = ui(|ui| ui.menu.take()) {
+                tasks::set_project(&menu.key, project);
+            }
+        }
         Msg::Rename(key) => tasks::rename(&key),
         Msg::Delete(key) => tasks::delete(&key),
         Msg::Undo(key) => {
@@ -1520,7 +1668,7 @@ fn takes(line: &tasks::Line) -> bool {
 /// What the hand does on the list.
 fn hold(hold: Hold) {
     let motion = super::with(|c| c.motion);
-    let lines = tasks::peek();
+    let lines = tasks::peek_at(&At::Popover);
     let heights = heights(&lines);
     match hold {
         Hold::Press(at) => {
@@ -1680,7 +1828,7 @@ fn menu_for(key: Key, by_keys: bool) -> Option<Menu> {
     if entries.is_empty() || !matches!(key, Key::Task(_)) {
         return None;
     }
-    let lines = tasks::peek();
+    let lines = tasks::peek_at(&At::Popover);
     let heights = heights(&lines);
     let words = Words::new(crate::clock::time::Lang::of_messages());
     let laid = lay_out(&lines, &heights, field_height(), words, done_now());
@@ -1692,7 +1840,7 @@ fn menu_for(key: Key, by_keys: bool) -> Option<Menu> {
         at,
         entries,
         ring: by_keys.then_some(0),
-        dues: None,
+        sub: None,
     })
 }
 
@@ -1702,16 +1850,27 @@ fn entry_chosen(entry: Entry) {
         return;
     };
     tracing::debug!(task = ?menu.key, ?entry, "a task's menu's entry");
-    if entry == Entry::Due {
-        let has = match &menu.key {
-            Key::Task(id) => tasks::task(id).is_some_and(|t| t.due.is_some()),
-            Key::Adding(_) => false,
-        };
-        let dues = menu::dues(&crate::notifications::wall(), has);
+    let picks = match entry {
+        Entry::Due => {
+            let has = match &menu.key {
+                Key::Task(id) => tasks::task(id).is_some_and(|t| t.due.is_some()),
+                Key::Adding(_) => false,
+            };
+            let dues = menu::dues(&crate::notifications::wall(), has);
+            Some(dues.into_iter().map(Pick::Due).collect())
+        }
+        Entry::Project => Some(menu::projects(tasks::projects())),
+        _ => None,
+    };
+    if let Some(picks) = picks {
         ui(|ui| {
             if let Some(m) = &mut ui.menu {
                 let ring = m.ring.is_some().then_some(0);
-                m.dues = Some((dues, ring));
+                m.sub = Some(Sub {
+                    of: entry,
+                    picks,
+                    ring,
+                });
                 if ring.is_some() {
                     m.ring = None;
                 }
@@ -1725,7 +1884,7 @@ fn entry_chosen(entry: Entry) {
         Entry::Top => tasks::to_top(&menu.key, &At::Popover),
         Entry::Delete => tasks::delete(&menu.key),
         Entry::Planka => tasks::open_card(&menu.key),
-        Entry::Due => {}
+        Entry::Due | Entry::Project => {}
     }
 }
 
@@ -1740,13 +1899,13 @@ fn menu_key(key: MenuKey) {
         Some(i) if down => (i + 1) % n.max(1),
         Some(i) => (i + n.max(1) - 1) % n.max(1),
     };
-    match (key, &menu.dues) {
-        (MenuKey::Close, Some(_)) | (MenuKey::Out, Some(_)) => {
-            let due_row = menu.entries.iter().position(|e| *e == Entry::Due);
+    match (key, &menu.sub) {
+        (MenuKey::Close, Some(sub)) | (MenuKey::Out, Some(sub)) => {
+            let row = menu.entries.iter().position(|e| *e == sub.of);
             ui(|ui| {
                 if let Some(m) = &mut ui.menu {
-                    m.dues = None;
-                    m.ring = due_row;
+                    m.sub = None;
+                    m.ring = row;
                 }
             });
         }
@@ -1754,13 +1913,13 @@ fn menu_key(key: MenuKey) {
             tracing::debug!("a task's menu closes");
             ui(|ui| ui.menu = None);
         }
-        (MenuKey::Up | MenuKey::Down, Some((dues, ring))) => {
-            let next = step(*ring, dues.len(), key == MenuKey::Down);
+        (MenuKey::Up | MenuKey::Down, Some(sub)) => {
+            let next = step(sub.ring, sub.picks.len(), key == MenuKey::Down);
             ui(|ui| {
                 if let Some(m) = &mut ui.menu
-                    && let Some((_, ring)) = &mut m.dues
+                    && let Some(sub) = &mut m.sub
                 {
-                    *ring = Some(next);
+                    sub.ring = Some(next);
                 }
             });
         }
@@ -1772,21 +1931,21 @@ fn menu_key(key: MenuKey) {
                 }
             });
         }
-        (MenuKey::Act, Some((dues, ring))) => {
-            if let Some(due) = ring.and_then(|i| dues.get(i)) {
-                handle(Msg::Due(*due));
-            }
-        }
+        (MenuKey::Act, Some(sub)) => match sub.ring.and_then(|i| sub.picks.get(i)) {
+            Some(Pick::Due(due)) => handle(Msg::Due(*due)),
+            Some(Pick::Project(project)) => handle(Msg::Project(project.clone())),
+            None => {}
+        },
         (MenuKey::Act | MenuKey::In, None) => {
             let chosen = menu.ring.and_then(|i| menu.entries.get(i)).copied();
             match chosen {
-                Some(Entry::Due) => {
+                Some(entry @ (Entry::Due | Entry::Project)) => {
                     ui(|ui| {
                         if let Some(m) = &mut ui.menu {
                             m.ring = Some(0);
                         }
                     });
-                    entry_chosen(Entry::Due);
+                    entry_chosen(entry);
                 }
                 Some(entry) if key == MenuKey::Act => entry_chosen(entry),
                 _ => {}
@@ -1842,7 +2001,7 @@ fn cancel() {
     };
     tracing::debug!(task = ?lift.key, "a task held goes back");
     let motion = super::with(|c| c.motion);
-    let lines = tasks::peek();
+    let lines = tasks::peek_at(&At::Popover);
     let heights = heights(&lines);
     lift.slot = lift.from;
     lift.speed = 0.0;
@@ -1888,6 +2047,7 @@ mod tests {
                     title: format!("Task {i}"),
                     look: Look::Open,
                     going: None,
+                    labels: Vec::new(),
                 })
                 .collect(),
         }

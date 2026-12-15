@@ -1769,7 +1769,7 @@ fn rename_due_and_delete_from_the_keys_each_one_change_delete_held_5_s() -> anyh
         from,
         &[
             "the tasks' popover shows it",
-            "menu=[Renommer, Échéance, Monter en haut, Supprimer]",
+            "menu=[Renommer, Échéance, Projet, Monter en haut, Supprimer]",
         ],
     )?;
     bed.press(KEY_DOWN);
@@ -1810,6 +1810,143 @@ fn rename_due_and_delete_from_the_keys_each_one_change_delete_held_5_s() -> anyh
     Ok(())
 }
 
+/// Spec §11 T2 and §3.8: on a project's desktop the group lists only its
+/// tasks, and `Alt+↓` there lands a task after the one shown below it,
+/// whatever lies between (§2.6); `Super+T` adds a task with the project's
+/// label; the popover names the project, "Tout" lists every task with its
+/// project's monogram, and "Projet ▸" sets a task's project as one change.
+#[test]
+fn a_projects_desktop_lists_its_tasks_and_adds_them_with_its_label() -> anyhow::Result<()> {
+    const KEY_T: u32 = 20;
+    let fixture = SEVEN
+        .replace(
+            "title = \"Écrire le ticket\"",
+            "title = \"Écrire le ticket\"\nlabels = [\"hocus-site\"]",
+        )
+        .replace(
+            "title = \"Réserver la salle\"",
+            "title = \"Réserver la salle\"\nlabels = [\"Hocus-Site\"]",
+        );
+    let Some(mut bed) = Bed::start("project", "1920x1080", WITH_TASKS, &fixture)? else {
+        return Ok(());
+    };
+    bed.group_after(0, &["more=+ 4 autres"])?;
+    let from = bed.mark();
+    let folder = bed._dir.path().join("hocus-site");
+    common::make_project(&mut bed.hp, &folder, "hocus-site")?;
+    bed.group_after(
+        from,
+        &[
+            "rows=[Cocher « Écrire le ticket »; Cocher « Réserver la salle »]",
+            "more=none",
+        ],
+    )?;
+    // `Super+T` there: the task added gets the project's label.
+    let from = bed.mark();
+    chord(&mut bed.hp, &[common::KEY_LEFTMETA, KEY_T]);
+    bed.logged_after(from, &["the field to add a task opens", "at=Popover"])?;
+    bed.popover()?;
+    bed.type_text("ecrire la doc");
+    bed.logged_after(from, &["the tasks show", "«ecrire la doc» focused=true"])?;
+    bed.press(KEY_ENTER);
+    bed.logged_after(from, &["a task added", "project=Some(\"hocus-site\")"])?;
+    let adds = bed.changes_since(from, "Add {");
+    assert_eq!(adds.len(), 1, "{adds:?}");
+    assert!(
+        adds[0].contains("project: Some(\"hocus-site\")"),
+        "{adds:?}"
+    );
+    bed.logged_after(
+        from,
+        &[
+            "the tasks' popover shows it",
+            "count=3",
+            "scope=hocus-site/here",
+        ],
+    )?;
+    // Moved down among those shown: right after t5 in the column.
+    bed.ring_to("Box(t2)")?;
+    let from = bed.mark();
+    bed.alt(KEY_DOWN);
+    bed.logged_after(from, &["a task moved by the keys"])?;
+    bed.logged_after(
+        from,
+        &[
+            "the day holds",
+            "t5 «Réserver la salle»; t2 «Écrire le ticket»",
+        ],
+    )?;
+    let moves = bed.moves_since(from);
+    assert_eq!(moves.len(), 1, "{moves:?}");
+    assert!(moves[0].contains("\"t5\""), "{moves:?}");
+    // "Tout": every task, each of the project's with its monogram.
+    bed.ring_to("tasks:Everything")?;
+    let from = bed.mark();
+    bed.press(KEY_ENTER);
+    bed.logged_after(
+        from,
+        &[
+            "the tasks' popover shows it",
+            "count=8",
+            "scope=hocus-site/all",
+            "[HS]",
+        ],
+    )?;
+    // "Projet ▸" on t1: the project, one change.
+    bed.ring_to("Box(t1)")?;
+    let from = bed.mark();
+    bed.with(KEY_LEFTSHIFT, KEY_F10);
+    bed.logged_after(
+        from,
+        &[
+            "the tasks' popover shows it",
+            "menu=[Renommer, Échéance, Projet,",
+        ],
+    )?;
+    bed.press(KEY_DOWN);
+    bed.press(KEY_DOWN);
+    bed.press(KEY_RIGHT);
+    bed.logged_after(
+        from,
+        &["the tasks' popover shows it", "[hocus-site, Aucun]"],
+    )?;
+    bed.press(KEY_ENTER);
+    bed.logged_after(from, &["a task's project set", "t1"])?;
+    let set = bed.changes_since(from, "Project {");
+    assert_eq!(set.len(), 1, "{set:?}");
+    assert!(set[0].contains("project: Some(\"hocus-site\")"), "{set:?}");
+    Ok(())
+}
+
+/// Spec §3.7: the palette's "Ajouter une tâche" opens the popover's
+/// field, holding the keyboard, as `Super+T` does.
+#[test]
+fn the_palettes_add_a_task_opens_the_popovers_field() -> anyhow::Result<()> {
+    const KEY_P: u32 = 25;
+    let Some(mut bed) = Bed::start("palette-add", "1920x1080", WITH_TASKS, SEVEN)? else {
+        return Ok(());
+    };
+    bed.group_after(0, &["more=+ 4 autres"])?;
+    let from = bed.mark();
+    chord(&mut bed.hp, &[common::KEY_LEFTMETA, KEY_P]);
+    let opened = bed
+        .hp
+        .dispatch_until(WAIT, |hp| hp.actions_surfaces().len() == 1)?;
+    anyhow::ensure!(opened, "no palette");
+    bed.logged_after(from, &["query=\"\""])?;
+    bed.type_text("ajouter une tache");
+    bed.logged_after(from, &["query=\"ajouter une tache\""])?;
+    bed.press(KEY_ENTER);
+    bed.logged_after(from, &["the palette runs", "action=\"add-task\""])?;
+    bed.logged_after(from, &["the field to add a task opens", "at=Popover"])?;
+    bed.popover()?;
+    let held = bed.hp.dispatch_until(WAIT, |hp| {
+        hp.keyboard_layer().as_deref() == Some(hocus_link::POPOVER_NAMESPACE)
+    })?;
+    anyhow::ensure!(held, "no keyboard: {:?}", bed.hp.keyboard_layer());
+    Ok(())
+}
+
 /// Spec §11 T2: a source without `delete` does not offer "Supprimer".
 #[test]
 fn a_source_without_delete_does_not_offer_it() -> anyhow::Result<()> {
@@ -1829,7 +1966,7 @@ fn a_source_without_delete_does_not_offer_it() -> anyhow::Result<()> {
         from,
         &[
             "the tasks' popover shows it",
-            "menu=[Renommer, Échéance, Monter en haut]",
+            "menu=[Renommer, Échéance, Projet, Monter en haut]",
         ],
     )?;
     // `Suppr` does nothing either.

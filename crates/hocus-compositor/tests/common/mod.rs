@@ -3452,3 +3452,44 @@ pub fn notify(
         anyhow::Ok(reply.body().deserialize::<u32>()?)
     })
 }
+
+/// The first screen's first desktop made project `name`, `folder` (made
+/// here) its folder, as the Settings' line makes one (`project-make`).
+pub fn make_project(hp: &mut Headless, folder: &Path, name: &str) -> anyhow::Result<()> {
+    use std::io::{BufRead, Write};
+    std::fs::create_dir_all(folder)?;
+    let path = hp.control_socket().context("no control socket")?.to_owned();
+    let mut stream = UnixStream::connect(path)?;
+    stream.write_all(b"msg screens\n")?;
+    let reader = stream.try_clone()?;
+    let (said, heard) = mpsc::channel();
+    std::thread::spawn(move || {
+        for line in std::io::BufReader::new(reader)
+            .lines()
+            .map_while(Result::ok)
+        {
+            if said.send(line).is_err() {
+                return;
+            }
+        }
+    });
+    let mut lines = 0;
+    hp.dispatch_until(WAIT, |_| {
+        lines += heard.try_iter().count();
+        lines > 0
+    })?;
+    stream.write_all(
+        format!(
+            "project-make\tHEADLESS-1\t1\t{name}\t{}\n",
+            folder.display()
+        )
+        .as_bytes(),
+    )?;
+    let mut made = false;
+    hp.dispatch_until(WAIT, |_| {
+        made |= heard.try_iter().any(|l| l.contains("project-made"));
+        made
+    })?;
+    anyhow::ensure!(made, "project {name} not made");
+    Ok(())
+}

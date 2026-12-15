@@ -119,6 +119,26 @@ pub struct Line {
     pub going: Option<f32>,
     /// Its due date, said against today (#1015, spec §3.3).
     pub due: Option<Said>,
+    /// Its labels: the one named as a project is its project (spec §3.8).
+    pub labels: Vec<String>,
+}
+
+impl Line {
+    /// Whether it carries `project`'s label (case and accents ignored).
+    pub fn has_label(&self, project: &str) -> bool {
+        let key = hocus_day::model::name_key(project);
+        self.labels
+            .iter()
+            .any(|l| hocus_day::model::name_key(l) == key)
+    }
+
+    /// Its project among `projects`, as `projects` writes it.
+    pub fn project_in<'a>(&self, projects: &'a [String]) -> Option<&'a str> {
+        projects
+            .iter()
+            .find(|p| self.has_label(p))
+            .map(String::as_str)
+    }
 }
 
 /// What the views show now.
@@ -370,6 +390,11 @@ struct Ui {
     detail: Option<TaskId>,
     /// Its whole description shown ("Plus"), not 3 rows.
     detail_whole: bool,
+    /// The bar the popover opened on last: its screen's desktop's project
+    /// is the one it shows (spec §3.8).
+    popover_on: Option<String>,
+    /// "Tout" chosen in the popover over a project's desktop.
+    everything: bool,
 }
 
 static UI: Mutex<Option<Ui>> = Mutex::new(None);
@@ -533,6 +558,143 @@ pub fn peek() -> Lines {
     ui(|ui| ui.held.clone().unwrap_or_else(|| lines_of(ui, &day, now)))
 }
 
+/// The lines the view at `at` shows: on a project's desktop, that
+/// project's only (spec §3.8).
+pub fn lines_at(at: &At) -> Lines {
+    let project = project_at(at);
+    only(lines(), project.as_deref())
+}
+
+/// As [`lines_at`], without settling them (see [`peek`]).
+pub fn peek_at(at: &At) -> Lines {
+    let project = project_at(at);
+    only(peek(), project.as_deref())
+}
+
+/// `lines`, `project`'s only when one is given.
+fn only(mut lines: Lines, project: Option<&str>) -> Lines {
+    if let Some(project) = project {
+        lines.lines.retain(|l| l.has_label(project));
+    }
+    lines
+}
+
+/// The project desktop bar `bar`'s screen shows, if it shows one.
+pub fn desktop_project(bar: &str) -> Option<String> {
+    crate::desktops::project(bar, crate::desktops::current(bar)).map(|p| p.name)
+}
+
+/// The project whose tasks the view at `at` shows, if one: the group's
+/// screen's desktop's; the popover's, unless "Tout" is chosen.
+pub fn project_at(at: &At) -> Option<String> {
+    match at {
+        At::Group(bar) => desktop_project(bar),
+        At::Popover => {
+            let (bar, everything) = ui(|ui| (ui.popover_on.clone(), ui.everything));
+            if everything {
+                None
+            } else {
+                bar.as_deref().and_then(desktop_project)
+            }
+        }
+    }
+}
+
+/// The project of the screen the popover is open on, "Ici" or "Tout"
+/// alike: what its header names, and what a task added there gets.
+pub fn popover_project() -> Option<String> {
+    let bar = ui(|ui| ui.popover_on.clone());
+    bar.as_deref().and_then(desktop_project)
+}
+
+/// The project a task added in the field at `at` gets (spec §3.8).
+fn added_to(at: &At) -> Option<String> {
+    match at {
+        At::Group(bar) => desktop_project(bar),
+        At::Popover => popover_project(),
+    }
+}
+
+/// The tasks' popover opens on bar `bar`: its screen's project's tasks
+/// shown, "Ici".
+pub fn popover_opens(bar: &str) {
+    ui(|ui| {
+        ui.popover_on = Some(bar.to_owned());
+        ui.everything = false;
+    });
+}
+
+/// "Ici · Tout" in the popover: everything, or the project's only.
+pub fn show_everything(everything: bool) {
+    let project = popover_project();
+    tracing::debug!(everything, ?project, "the tasks' popover shows its tasks");
+    ui(|ui| ui.everything = everything);
+    wake();
+}
+
+/// Whether the popover shows everything, "Tout" chosen.
+pub fn everything() -> bool {
+    ui(|ui| ui.everything)
+}
+
+/// The projects a task can be given (spec §3.8): the open ones first,
+/// then the others, each once.
+pub fn projects() -> Vec<String> {
+    let rows = crate::project::rows();
+    let mut open: Vec<String> = Vec::new();
+    let mut closed: Vec<String> = Vec::new();
+    for row in rows {
+        let list = match row.state {
+            hocus_link::ProjectState::Open { .. } => &mut open,
+            hocus_link::ProjectState::Closed { .. } => &mut closed,
+        };
+        let key = hocus_day::model::name_key(&row.name);
+        if !list.iter().any(|n| hocus_day::model::name_key(n) == key) {
+            list.push(row.name);
+        }
+    }
+    closed.retain(|c| {
+        let key = hocus_day::model::name_key(c);
+        !open.iter().any(|o| hocus_day::model::name_key(o) == key)
+    });
+    open.extend(closed);
+    open
+}
+
+/// "Projet ▸" on line `key`: its project set (`None`: none), the one it
+/// had taken off.
+pub fn set_project(key: &Key, project: Option<String>) {
+    let Key::Task(id) = key else {
+        return;
+    };
+    let projects = projects();
+    let was = task(id).and_then(|t| {
+        t.labels.iter().find_map(|l| {
+            let key = hocus_day::model::name_key(l);
+            projects
+                .iter()
+                .find(|p| hocus_day::model::name_key(p) == key)
+                .map(|_| l.clone())
+        })
+    });
+    let same = match (&project, &was) {
+        (Some(p), Some(w)) => hocus_day::model::name_key(p) == hocus_day::model::name_key(w),
+        (None, None) => true,
+        _ => false,
+    };
+    if same {
+        tracing::debug!(task = id.0, "a task's project left as it was");
+        return;
+    }
+    tracing::info!(task = id.0, ?project, ?was, "a task's project set");
+    crate::day::change(Change::Project {
+        task: id.clone(),
+        project,
+        was,
+    });
+    wake();
+}
+
 /// The field, if open at `at`, closes without a word to the popovers'
 /// controller: it is the one closing the popover.
 pub fn drop_field_at(at: &At) {
@@ -570,7 +732,7 @@ fn lines_of(ui: &Ui, day: &Day, now: Instant) -> Lines {
     // Tasks added here, their cards not made yet: the latest first, as
     // the source puts them at its column's top.
     for pending in tasks.pending.iter().rev() {
-        if let Change::Add { card, .. } = &pending.change {
+        if let Change::Add { card, project } = &pending.change {
             let title = &card.title;
             let due = card.due.map(|d| hocus_day::due::said(d, &wall));
             let unsaved = ui
@@ -587,6 +749,7 @@ fn lines_of(ui: &Ui, day: &Day, now: Instant) -> Lines {
                 },
                 going: None,
                 due,
+                labels: project.iter().cloned().collect(),
             });
         }
     }
@@ -600,6 +763,7 @@ fn lines_of(ui: &Ui, day: &Day, now: Instant) -> Lines {
             look,
             going: None,
             due: task.due.map(|d| hocus_day::due::said(d, &wall)),
+            labels: task.labels.clone(),
         };
         match ui.marks.get(&task.id) {
             None | Some(Mark::Back { .. }) => lines.push(line(Look::Open)),
@@ -645,6 +809,7 @@ fn lines_of(ui: &Ui, day: &Day, now: Instant) -> Lines {
                     look,
                     going,
                     due: task.due.map(|d| hocus_day::due::said(d, &wall)),
+                    labels: task.labels.clone(),
                 },
             ))
         })
@@ -683,6 +848,20 @@ fn edited(task: &mut Task, tasks: &Snapshot) {
             if let Some(due) = edit.due {
                 task.due = due;
             }
+        }
+        // A project set shows at once too (spec §3.8).
+        if let Change::Project {
+            task: id,
+            project,
+            was,
+        } = &pending.change
+            && *id == task.id
+        {
+            for off in was.iter().chain(project.iter()) {
+                let key = hocus_day::model::name_key(off);
+                task.labels.retain(|l| hocus_day::model::name_key(l) != key);
+            }
+            task.labels.extend(project.iter().cloned());
         }
     }
 }
@@ -1038,8 +1217,11 @@ pub fn move_by_key(key: &Key, way: Way, at: &At) -> Option<usize> {
     let now = Instant::now();
     let day = crate::day::snapshot();
     let words = Words::new(Lang::of_messages());
+    // A filtered view moves among what it shows (spec §2.6): below a
+    // task shown is right after it in the column.
+    let project = project_at(at);
     let moved = ui(|ui| {
-        let order = movable(&lines_of(ui, &day, now));
+        let order = movable(&only(lines_of(ui, &day, now), project.as_deref()));
         let from = order.iter().position(|(t, _)| t == id)?;
         let last = order.len().saturating_sub(1);
         let to = match way {
@@ -1093,8 +1275,9 @@ pub fn drop(key: &Key, after: Option<&Key>, at: &At) -> bool {
     let now = Instant::now();
     let day = crate::day::snapshot();
     let words = Words::new(Lang::of_messages());
+    let project = project_at(at);
     let moved = ui(|ui| {
-        let order = movable(&lines_of(ui, &day, now));
+        let order = movable(&only(lines_of(ui, &day, now), project.as_deref()));
         let from = order.iter().position(|(t, _)| t == id)?;
         let mut ids: Vec<TaskId> = order.iter().map(|(t, _)| t.clone()).collect();
         let taken = ids.remove(from);
@@ -1427,24 +1610,22 @@ pub fn pressed_elsewhere() {
 
 /// The task the field's `text` adds: a due date typed at its end
 /// ("… demain", #1015 spec §3.3) taken out of its title.
-fn added(text: &str, kept: Option<&Kept>, now: &jiff::Zoned) -> Change {
-    match due_in(text, kept, now) {
-        Some(typed) => {
-            let title = typed.title(text);
-            tracing::debug!(title, due = %typed.due, "a task added, due");
-            Change::Add {
-                card: hocus_day::model::NewCard {
-                    title: title.to_owned(),
-                    due: Some(typed.due),
-                    ..Default::default()
-                },
-                project: None,
-            }
-        }
-        None => {
-            tracing::debug!(title = text, "a task added");
-            Change::add(text)
-        }
+/// On a project's desktop it gets `project`'s label (spec §3.8).
+fn added(text: &str, kept: Option<&Kept>, now: &jiff::Zoned, project: Option<String>) -> Change {
+    let typed = due_in(text, kept, now);
+    let title = typed.as_ref().map_or(text, |t| t.title(text));
+    let due = typed.map(|t| t.due);
+    match &due {
+        Some(due) => tracing::debug!(title, %due, ?project, "a task added, due"),
+        None => tracing::debug!(title, ?project, "a task added"),
+    }
+    Change::Add {
+        card: hocus_day::model::NewCard {
+            title: title.to_owned(),
+            due,
+            ..Default::default()
+        },
+        project,
     }
 }
 
@@ -1475,7 +1656,8 @@ pub fn field_key(at: &At, pressed: &Pressed) -> bool {
                 None if !text.is_empty() => {
                     let kept = ui(|ui| ui.field.as_ref().and_then(|f| f.kept.clone()));
                     let now = crate::notifications::wall();
-                    crate::day::change(added(text, kept.as_ref(), &now));
+                    let project = added_to(&field.at);
+                    crate::day::change(added(text, kept.as_ref(), &now, project));
                 }
                 None => {}
             }
@@ -2125,6 +2307,15 @@ impl Words {
         txt::detail_project(self.lang, name)
     }
 
+    /// "Ici · Tout" (spec §3.8).
+    pub fn scope_here(self) -> &'static str {
+        txt::SCOPE_HERE.get(self.lang)
+    }
+
+    pub fn scope_all(self) -> &'static str {
+        txt::SCOPE_ALL.get(self.lang)
+    }
+
     /// "Plus": a detail's whole description.
     pub fn more_rows(self) -> &'static str {
         txt::MORE_ROWS.get(self.lang)
@@ -2199,7 +2390,7 @@ mod tests {
             .at(14, 0, 0, 0)
             .to_zoned(jiff::tz::TimeZone::UTC)
             .expect("a time");
-        let Change::Add { card, project } = added("Appeler Sam demain", None, &now) else {
+        let Change::Add { card, project } = added("Appeler Sam demain", None, &now, None) else {
             panic!("an addition");
         };
         assert_eq!(card.title, "Appeler Sam");
@@ -2211,7 +2402,7 @@ mod tests {
             ))
         );
         assert_eq!(project, None);
-        assert_eq!(added("demain", None, &now), Change::add("demain"));
+        assert_eq!(added("demain", None, &now, None), Change::add("demain"));
     }
 
     #[test]
@@ -2225,7 +2416,7 @@ mod tests {
         assert_eq!(&text[typed.words.clone()], "demain");
         let kept = Kept::of(text, &typed).expect("its words");
         assert_eq!(due_in(text, Some(&kept), &now), None);
-        assert_eq!(added(text, Some(&kept), &now), Change::add(text));
+        assert_eq!(added(text, Some(&kept), &now, None), Change::add(text));
         // Typed on, the words are another date's: recognised again.
         let more = "Appeler Sam demain 14h";
         assert!(due_in(more, Some(&kept), &now).is_some());

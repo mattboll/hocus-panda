@@ -56,7 +56,6 @@ not (
         | test(=unplug_clients::kitty_keeps_running_on_an_unplugged_screen)
         | test(=unplug_clients::foot_keeps_running_on_an_unplugged_screen)
     ))
-    | (package(hocus-day) & test(=planka::moves_queued_offline_send_the_last_after_the_card_wherever_it_went))
 )
 """
 

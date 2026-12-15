@@ -4139,24 +4139,42 @@ spec (issue #428).
   pointer's), from its group's `+`, its field holding the keyboard
   wherever it was; the task goes at the top. `Esc` in the field closes
   it and the popover, the keyboard back where it was; open with the
-  field holding the keyboard, `Super+T` closes it. Not built yet: on a
-  project's desktop, the task getting its project.
+  field holding the keyboard, `Super+T` closes it. The palette's
+  "Ajouter une tâche" opens it the same way (it never closes it). On a
+  project's
+  desktop the task added gets the project's label (`Change::Add`'s
+  `project`), from the popover or the group's `+` alike.
 - **A task's menu** (#1015, spec §3.1, in the popover): a right click on
   a line, or `Menu` / `Shift+F10` on its box, opens it under the line's
   first row, over the list (208 px, 5 px in, 30 px rows, 13 px words,
   their keys in Martian Mono, a rule before "Ouvrir dans Planka" and
   "Supprimer", the latter in the windows' close orange; the popover grows
   if it reaches past its foot): "Renommer" (`F2`), "Échéance ›", "Monter
-  en haut", "Ouvrir dans Planka" (a Planka board's, even read only: the
+  en haut", "Projet ›", "Ouvrir dans Planka" (a Planka board's, even read only: the
   card's page, `SERVER/cards/ID`, by `xdg-open`), "Supprimer" (`Suppr`),
   each only when the source can (`Snapshot::caps`); none, no menu. A
   right click on a line of the bar's group opens the popover from that
   line with its menu open, which acts there. "Échéance ›" opens beside it: "Aujourd'hui", "Demain", the next
   working day when it is not tomorrow ("Lundi" on a Friday or a
   Saturday), "Retirer" when the task has one; each the end of that day.
-  The arrows go through it (`→` into "Échéance", `←` out), `Enter` acts,
-  `Esc` or a click elsewhere closes it. Not built yet: its 120 ms
-  opening, "Choisir…" (Day.5's grid), "Projet ›".
+  "Projet ›" opens beside it the same way: the open projects, then the
+  closed ones (`tasks::projects`, from the compositor's projects), each
+  after its monogram (16 px, 9.5 px bold `text.dim` on `0.08`), a rule,
+  "Aucun"; one is `Change::Project` (the label put on, the one it had
+  taken off), shown at once. The arrows go through them (`→` in, `←`
+  out), `Enter` acts, `Esc` or a click elsewhere closes it. Not built
+  yet: its 120 ms opening, "Choisir…" (Day.5's grid).
+- **Projects** (spec §3.8): a task's project is its label named as a
+  project (case and accents ignored). On a project's desktop the bar's
+  group lists that project's tasks only (`tasks::lines_at`), and so does
+  the popover opened on that screen, its header saying "À faire ·
+  hocus-site" and holding "Ici · Tout" (the kit's `ui::parts::segmented`:
+  22 px on `0.06`, the chosen segment `0.12`; radio buttons, stops of the
+  ring before the `+`); "Ici" again at each opening. With "Tout", or on a
+  desktop without a project, each task of a project has its monogram on
+  a 20 px row under its title, in the popover only. A move in a filtered
+  view is among what it shows: below a task shown is right after it in
+  the column, whatever lies hidden between (spec §2.6).
 - **Rename in place** (spec §3.2): `F2` on a box, "Renommer", or a double
   click on a title: the title becomes the field's editor where it was,
   same font and wrap, the whole title selected; `Enter` or a click
