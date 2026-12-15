@@ -882,9 +882,9 @@ fn shell_action(def: &'static Def, arg: Option<u64>, output: &str) -> Vec<Effect
         "calendar" => open(Item::Calendar, None),
         "sound" => open(Item::Sound, None),
         "wifi" => open(Item::Wifi, None),
-        "add-task" => crate::tasks::act(crate::tasks::Act::Add {
-            bar: crate::popover::bar_for(output),
-        }),
+        // As `Super+T`: the popover's field, on a project's desktop
+        // giving the task its project (#1015, spec §3.7).
+        "add-task" => crate::popover::add_task(output),
         "dnd" => {
             use crate::notifications::dnd::{Choice, Dnd};
             let dnd = if dnd() {

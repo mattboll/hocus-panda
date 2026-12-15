@@ -1918,6 +1918,35 @@ fn a_projects_desktop_lists_its_tasks_and_adds_them_with_its_label() -> anyhow::
     Ok(())
 }
 
+/// Spec §3.7: the palette's "Ajouter une tâche" opens the popover's
+/// field, holding the keyboard, as `Super+T` does.
+#[test]
+fn the_palettes_add_a_task_opens_the_popovers_field() -> anyhow::Result<()> {
+    const KEY_P: u32 = 25;
+    let Some(mut bed) = Bed::start("palette-add", "1920x1080", WITH_TASKS, SEVEN)? else {
+        return Ok(());
+    };
+    bed.group_after(0, &["more=+ 4 autres"])?;
+    let from = bed.mark();
+    chord(&mut bed.hp, &[common::KEY_LEFTMETA, KEY_P]);
+    let opened = bed
+        .hp
+        .dispatch_until(WAIT, |hp| hp.actions_surfaces().len() == 1)?;
+    anyhow::ensure!(opened, "no palette");
+    bed.logged_after(from, &["query=\"\""])?;
+    bed.type_text("ajouter une tache");
+    bed.logged_after(from, &["query=\"ajouter une tache\""])?;
+    bed.press(KEY_ENTER);
+    bed.logged_after(from, &["the palette runs", "action=\"add-task\""])?;
+    bed.logged_after(from, &["the field to add a task opens", "at=Popover"])?;
+    bed.popover()?;
+    let held = bed.hp.dispatch_until(WAIT, |hp| {
+        hp.keyboard_layer().as_deref() == Some(hocus_link::POPOVER_NAMESPACE)
+    })?;
+    anyhow::ensure!(held, "no keyboard: {:?}", bed.hp.keyboard_layer());
+    Ok(())
+}
+
 /// Spec §11 T2: a source without `delete` does not offer "Supprimer".
 #[test]
 fn a_source_without_delete_does_not_offer_it() -> anyhow::Result<()> {

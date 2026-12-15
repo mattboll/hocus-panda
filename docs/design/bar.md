@@ -4139,7 +4139,9 @@ spec (issue #428).
   pointer's), from its group's `+`, its field holding the keyboard
   wherever it was; the task goes at the top. `Esc` in the field closes
   it and the popover, the keyboard back where it was; open with the
-  field holding the keyboard, `Super+T` closes it. On a project's
+  field holding the keyboard, `Super+T` closes it. The palette's
+  "Ajouter une tâche" opens it the same way (it never closes it). On a
+  project's
   desktop the task added gets the project's label (`Change::Add`'s
   `project`), from the popover or the group's `+` alike.
 - **A task's menu** (#1015, spec §3.1, in the popover): a right click on
