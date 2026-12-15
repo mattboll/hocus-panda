@@ -65,7 +65,7 @@ use crate::{
     popover::{self, Item, Pressed, kit},
     ui::{
         items::{Control, Controls, Items},
-        spring::{LAND, LIFT, PX, SCALE, SETTLE, Spring},
+        spring::{LAND, LIFT, PX, RAISE_UP, Raise, SCALE, SETTLE, Spring},
     },
 };
 use hocus_day::due::Said;
@@ -1031,11 +1031,17 @@ pub fn lifted(
                 Color::from_rgba(0.0, 0.0, 0.0, a),
             );
         }
-        f.fill(&kit::rounded(rect, look.radius), LIFTED_FILL.get());
+        // Its glass and rim come and go with it (a line let go loses them
+        // in 120 ms, spec §2.3).
+        let glass = lift.clamp(0.0, 1.0);
+        f.fill(
+            &kit::rounded(rect, look.radius),
+            faded(LIFTED_FILL.get(), glass),
+        );
         f.stroke(
             &kit::rounded(rect, look.radius),
             Stroke::default()
-                .with_color(LIFTED_RIM.get())
+                .with_color(faded(LIFTED_RIM.get(), glass))
                 .with_width(1.0),
         );
         inside(f);
@@ -1151,6 +1157,9 @@ pub struct State {
     /// A line sent into "+ N autres", as it was and since when: it
     /// shrinks into it.
     sent: Option<(Row, Instant)>,
+    /// Lines let go, or refused and going back, still lifted (spec
+    /// §2.3): how, and where the hand had them from their top left.
+    raised: HashMap<Key, (Raise, Point)>,
 }
 
 /// What the hand holds.
@@ -1370,18 +1379,26 @@ impl Group {
             });
             if let Some(old) = was.filter(|old| (*old - row.top).abs() > 0.01) {
                 if sliding {
-                    let kind = match fresh {
-                        Some(s) if *key == Key::Task(s.task.clone()) && s.by != By::Hand => LAND,
+                    let by_keys = fresh.filter(|s| *key == Key::Task(s.task.clone()));
+                    let kind = match by_keys {
+                        Some(s) if s.by != By::Hand => LAND,
                         _ => SETTLE,
                     };
+                    // Refused, it lifts again before it travels back.
+                    let back = by_keys.is_some_and(|s| s.by == By::Back);
+                    let start = if back { now + RAISE_UP } else { now };
                     let (by, speed) = state
                         .slides
                         .get(key)
                         .map_or((0.0, 0.0), |s| (s.value(now), s.velocity(now)));
-                    state.slides.insert(
-                        key.clone(),
-                        Spring::from(old + by - row.top, speed, 0.0, kind, PX, now),
-                    );
+                    let spring = Spring::from(old + by - row.top, speed, 0.0, kind, PX, start);
+                    if back {
+                        let about = Point::new(WIDTH / 2.0, row.height / 2.0);
+                        state
+                            .raised
+                            .insert(key.clone(), (Raise::back(now, spring.rested()), about));
+                    }
+                    state.slides.insert(key.clone(), spring);
                 } else {
                     state.slides.remove(key);
                 }
@@ -1405,6 +1422,9 @@ impl Group {
         state
             .slides
             .retain(|key, s| tops.contains_key(key) && !s.rests(now));
+        state
+            .raised
+            .retain(|key, (r, _)| tops.contains_key(key) && !r.rests(now));
         state.tops = tops;
         state.more_top = state.laid.more.as_ref().map(|(_, r)| r.y);
         if let Some(s) = slide {
@@ -1425,6 +1445,7 @@ impl Group {
         state.lines.moving()
             || state.slides.values().any(|s| !s.rests(now))
             || matches!(&state.grip, Grip::Lifted(l) if !l.lift.rests(now))
+            || state.raised.values().any(|(r, _)| !r.rests(now))
             || state.sent.is_some()
     }
 
@@ -1622,6 +1643,10 @@ impl Group {
         state.hand = true;
         state.tops.insert(key.clone(), to);
         if motion {
+            // Its lift and shadow go as it lands (spec §2.3).
+            state
+                .raised
+                .insert(key.clone(), (Raise::dropped(now), lift.grab));
             state
                 .slides
                 .insert(key, Spring::from(at - to, lift.speed, 0.0, LAND, PX, now));
@@ -1790,10 +1815,22 @@ impl Group {
         // The lines, clipped to each one's height: one closing or coming
         // in shows as far as it is. (A clip keeps the frame's coordinates.)
         let mut slot = 0u8;
+        let mut raised = Vec::new();
         for row in &laid.rows {
             let a = alpha * row.alpha;
             let slid = state.slides.get(&row.key);
             let top = row.top + slid.map_or(0.0, |s| s.value(now));
+            // Still lifted (let go, or refused going back): drawn over
+            // the others below.
+            if let Some((r, about)) = state.raised.get(&row.key)
+                && r.value(now) > 0.0
+            {
+                raised.push((row, top, r.value(now), *about, a));
+                if row.acts() {
+                    slot = slot.saturating_add(1);
+                }
+                continue;
+            }
             let clip = Rectangle::new(
                 Point::new(o.x - BUTTON_OUT - ROOM, o.y + top),
                 Size::new(WIDTH + BUTTON_OUT + 2.0 * ROOM, row.height),
@@ -1896,6 +1933,16 @@ impl Group {
                     ),
                 );
             }
+        }
+        for (row, top, up, about, a) in raised {
+            let rect = Rectangle::new(
+                Point::new(o.x - BUTTON_OUT, o.y + top),
+                Size::new(WIDTH + BUTTON_OUT, row.full),
+            );
+            let about = Point::new(o.x + about.x, o.y + top + about.y);
+            lifted(f, rect, BAR_LIFT, up, about, |f| {
+                self.row(f, row, Point::new(o.x, o.y + top), false, a);
+            });
         }
         // The line held, over the others, where the hand has it.
         if let Grip::Lifted(lift) = &state.grip {

@@ -8,7 +8,7 @@
 //! within its `eps` of its target, moving less than `eps` a second: what
 //! draws it stops asking for frames then.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// A spring's stiffness (`omega`, rad/s) and damping ratio (`zeta`).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -91,6 +91,17 @@ impl Spring {
         d.abs() < self.eps && v.abs() < self.eps
     }
 
+    /// The first moment it rests, found once (8 ms steps, 3 s at most):
+    /// what waits for it to land is timed from there.
+    pub fn rested(&self) -> Instant {
+        let step = Duration::from_millis(8);
+        let mut at = self.since;
+        while !self.rests(at) && at < self.since + Duration::from_secs(3) {
+            at += step;
+        }
+        at
+    }
+
     /// Its distance from its target and its velocity at `now`, solved.
     fn solve(&self, now: Instant) -> (f32, f32) {
         let t = now.saturating_duration_since(self.since).as_secs_f32();
@@ -115,10 +126,57 @@ impl Spring {
     }
 }
 
+/// A line's lift around a landing (spec §2.3), timed, not sprung: let
+/// go, its lift and shadow go in 120 ms; refused, it lifts again in
+/// 90 ms, travels lifted, and lets them go once landed.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Raise {
+    /// When it starts lifting; `None`: it is lifted already.
+    up: Option<Instant>,
+    /// When its lift starts to go.
+    down: Instant,
+}
+
+/// How long a line lifts again, refused.
+pub const RAISE_UP: Duration = Duration::from_millis(90);
+/// How long its lift and shadow take to go once it lands.
+pub const RAISE_DOWN: Duration = Duration::from_millis(120);
+
+impl Raise {
+    /// Let go at `now`: lifted, its lift going at once.
+    pub fn dropped(now: Instant) -> Self {
+        Self { up: None, down: now }
+    }
+
+    /// Refused at `now`, travelling back to land at `landed`.
+    pub fn back(now: Instant, landed: Instant) -> Self {
+        Self {
+            up: Some(now),
+            down: landed.max(now + RAISE_UP),
+        }
+    }
+
+    /// How far up it is at `now`, 0 to 1.
+    pub fn value(&self, now: Instant) -> f32 {
+        let part = |from: Instant, long: Duration| {
+            (now.saturating_duration_since(from).as_secs_f32() / long.as_secs_f32()).min(1.0)
+        };
+        let rising = self.up.map_or(1.0, |up| part(up, RAISE_UP));
+        let going = 1.0 - part(self.down, RAISE_DOWN);
+        // Eased both ways: it leaves and comes to rest softly.
+        let x = rising.min(going);
+        x * x * (3.0 - 2.0 * x)
+    }
+
+    /// Whether it is down for good at `now`: nothing to draw for it.
+    pub fn rests(&self, now: Instant) -> bool {
+        now >= self.down + RAISE_DOWN
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
 
     fn after(start: Instant, ms: u64) -> Instant {
         start + Duration::from_millis(ms)
@@ -147,5 +205,22 @@ mod tests {
             .fold(f32::MAX, f32::min);
         assert!(least < 0.0 && least > -2.0, "{least}");
         assert!(s.rests(after(now, 500)));
+    }
+
+    #[test]
+    fn a_line_let_go_comes_down_in_120_ms_and_one_refused_goes_up_in_90_first() {
+        let now = Instant::now();
+        let dropped = Raise::dropped(now);
+        assert_eq!(dropped.value(now), 1.0);
+        assert!(dropped.value(after(now, 60)) < 1.0);
+        assert!(dropped.rests(after(now, 120)) && dropped.value(after(now, 120)) == 0.0);
+        let s = Spring::from(40.0, 0.0, 0.0, LAND, PX, now + RAISE_UP);
+        let landed = s.rested();
+        assert!(s.rests(landed) && !s.rests(landed - Duration::from_millis(8)));
+        let back = Raise::back(now, landed);
+        assert_eq!(back.value(now), 0.0);
+        assert_eq!(back.value(after(now, 90)), 1.0);
+        assert_eq!(back.value(landed), 1.0);
+        assert!(!back.rests(landed) && back.rests(landed + RAISE_DOWN));
     }
 }
