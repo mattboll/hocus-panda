@@ -3240,8 +3240,11 @@ tasks_ticked = { one = "coché {n} tâche", other = "coché {n} tâches" }
 tasks_unticked = { one = "décoché {n} tâche", other = "décoché {n} tâches" }
 tasks_moved = { one = "déplacé {n} tâche", other = "déplacé {n} tâches" }
 tasks_edited = { one = "modifié {n} tâche", other = "modifié {n} tâches" }
+tasks_claimed = { one = "pris {n} tâche", other = "pris {n} tâches" }
+tasks_released = { one = "laissé {n} tâche", other = "laissé {n} tâches" }
 task_added = "ajouté « {title} »"
 task_ticked = "coché « {title} »"
+task_claimed = "pris « {title} »"
 tasks_to = "{what} à {project}"
 tasks_from = "{what} · {project}"
 read_tasks = "lu les tâches"

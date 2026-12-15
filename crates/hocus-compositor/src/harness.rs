@@ -950,6 +950,18 @@ impl Headless {
         self.app.state.mcp_shown()
     }
 
+    /// Each task held by an agent, and its name (#1016).
+    pub fn task_agents(&self) -> Vec<(String, String)> {
+        self.app
+            .state
+            .projects
+            .task_agents
+            .links
+            .iter()
+            .map(|l| (l.task.clone(), l.name.clone()))
+            .collect()
+    }
+
     /// The user answers an MCP agent's card, as its buttons do.
     pub fn mcp_reply(&mut self, card: u64, reply: hocus_link::McpReply) {
         self.app.state.mcp_reply(card, reply);

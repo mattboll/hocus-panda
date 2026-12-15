@@ -433,6 +433,7 @@ fn to_shell() -> Vec<ToShell> {
             },
         ]),
         ToShell::Agents(Vec::new()),
+        ToShell::AgentsOnTasks(vec![(3, "a".to_owned())]),
         ToShell::Agents(vec![AgentShown {
             id: 3,
             state: "waiting".into(),

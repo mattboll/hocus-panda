@@ -108,6 +108,8 @@ fn bed_listing(
         keyboard: read.keyboard,
         a11y_bus: a11y,
         pictures: Some(root.join("Pictures")),
+        // The tasks' agents are kept there (#1016).
+        state_dir: Some(root.join("state/hocuspanda")),
         plain_background: true,
         lang: hocus_words::Lang::French,
         ..Config::default()
@@ -1991,7 +1993,8 @@ fn linked_switch_desktop_switches_every_screen_and_says_so() -> anyhow::Result<(
 const TASKS: &str = "[agents]\nshow-before-ms = 0\n\n\
                      [[agents.mcp]]\nname = \"Claude\"\naccess = \"act\"\ntasks = true\n\n\
                      [[agents.mcp]]\nname = \"Looker\"\ntasks = true\n\n\
-                     [[agents.mcp]]\nname = \"Other\"\naccess = \"act\"\n";
+                     [[agents.mcp]]\nname = \"Other\"\naccess = \"act\"\n\n\
+                     [[agents.mcp]]\nname = \"Codex\"\naccess = \"act\"\ntasks = true\n";
 
 const LOCAL: &str = r#"{"todo": [
     {"id": "a", "title": "Relire la spec", "due": null, "position": 0.0},
@@ -2220,5 +2223,68 @@ fn an_agents_change_waits_while_a_tasks_menu_or_its_rename_is_open() -> anyhow::
     let ticked = claude.answer(&mut bed.hp, id)?["result"].clone();
     assert_eq!(ticked["isError"], false, "{ticked}");
     assert_eq!(bed.todo(), ["Relire la spec"]);
+    Ok(())
+}
+
+/// Spec #1003 §11 T3: `claim_task` by a second agent on a held task is
+/// refused, naming the first; the first lets it go, the second takes it;
+/// the link is kept in the state's `task-agents.json`.
+#[test]
+fn a_second_claim_on_a_held_task_is_refused_naming_the_first() -> anyhow::Result<()> {
+    let mut bed = bed_listing(true, TASKS, None, false, &["1920x1080"], Some(LOCAL))?;
+    let mut claude = mcp(&bed.hp, "Claude")?;
+    let mut codex = mcp(&bed.hp, "Codex")?;
+    let claimed = claude.tool(
+        &mut bed.hp,
+        "claim_task",
+        json!({ "id": "a", "intent": "Je relis la spec" }),
+    )?;
+    assert_eq!(claimed["isError"], false, "{claimed}");
+    assert_eq!(
+        bed.hp.task_agents(),
+        [("a".to_owned(), "Claude".to_owned())]
+    );
+    let refused = codex.tool(
+        &mut bed.hp,
+        "claim_task",
+        json!({ "id": "a", "intent": "Je la prends" }),
+    )?;
+    assert_eq!(refused["isError"], true, "{refused}");
+    assert!(
+        text(&refused).contains("held by another agent: Claude"),
+        "{refused}"
+    );
+    let not_its = codex.tool(
+        &mut bed.hp,
+        "release_task",
+        json!({ "id": "a", "intent": "Je la laisse" }),
+    )?;
+    assert_eq!(not_its["isError"], true, "{not_its}");
+    let file = bed._dir.path().join("state/hocuspanda/task-agents.json");
+    let kept = bed.hp.dispatch_until(WAIT, |_| {
+        std::fs::read_to_string(&file).is_ok_and(|t| t.contains("\"Claude\""))
+    })?;
+    anyhow::ensure!(kept, "the link is not kept");
+    let released = claude.tool(
+        &mut bed.hp,
+        "release_task",
+        json!({ "id": "a", "intent": "Je la laisse" }),
+    )?;
+    assert_eq!(released["isError"], false, "{released}");
+    let taken = codex.tool(
+        &mut bed.hp,
+        "claim_task",
+        json!({ "id": "a", "intent": "Je la prends" }),
+    )?;
+    assert_eq!(taken["isError"], false, "{taken}");
+    assert_eq!(bed.hp.task_agents(), [("a".to_owned(), "Codex".to_owned())]);
+    // An unknown task is refused, nothing linked.
+    let none = claude.tool(
+        &mut bed.hp,
+        "claim_task",
+        json!({ "id": "zz", "intent": "x" }),
+    )?;
+    assert_eq!(none["isError"], true, "{none}");
+    assert_eq!(bed.hp.task_agents().len(), 1);
     Ok(())
 }

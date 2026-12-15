@@ -108,6 +108,7 @@ mod snapshot;
 mod socket;
 mod state;
 mod switcher;
+mod task_agents;
 mod terminals;
 pub mod test_gpu;
 mod text_input;

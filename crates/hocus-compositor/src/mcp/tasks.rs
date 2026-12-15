@@ -1,6 +1,8 @@
 //! The user's tasks' tools (#1015, docs/design/mcp.md "Tasks"):
 //! `list_tasks`, `get_task`, `add_task`, `tick_task`, `untick_task`,
-//! `move_task` and `edit_task`. No deleting: that is the user's.
+//! `move_task` and `edit_task`; `claim_task` and `release_task` (#1016),
+//! whose link the compositor keeps ([`crate::task_agents`]). No deleting:
+//! that is the user's.
 //!
 //! The shell holds the tasks (the day's tasks' account): the loop checks
 //! the right and the hour's additions, shows, journals and undoes as for
@@ -21,7 +23,7 @@ use smithay::reexports::calloop::{
 };
 
 use super::{Entry, Waiting, clock, notes::when};
-use crate::{State, model::WindowId};
+use crate::{State, model::WindowId, task_agents::Session};
 
 /// How long the shell has to answer: an addition waits for its card.
 pub const ANSWER: Duration = Duration::from_secs(8);
@@ -121,6 +123,8 @@ pub(super) fn ask_of(call: &Call, project: Option<String>) -> Result<TasksAsk, S
                 project: c.project.clone(),
             }
         }
+        Call::ClaimTask(c) => TasksAsk::Claim { id: c.id.clone() },
+        Call::ReleaseTask(c) => TasksAsk::Release { id: c.id.clone() },
         _ => return Err("not a tool of the tasks".to_owned()),
     })
 }
@@ -160,6 +164,65 @@ impl State {
                     .map(|p| p.name.clone()))
             }
         }
+    }
+
+    /// The session a claim or a release is the caller's: the agent
+    /// `hocus mcp` runs under, else the MCP agent itself (an assistant no
+    /// hook follows); and how the user knows it.
+    fn mcp_task_session(&self, agent: &str, from: &[u32]) -> (Session, String) {
+        self.agent_session_of(from).unwrap_or_else(|| {
+            (
+                Session {
+                    source: "mcp".to_owned(),
+                    key: agent.to_owned(),
+                },
+                agent.to_owned(),
+            )
+        })
+    }
+
+    /// Whether a claim or a release may be done: another agent's task is
+    /// refused, naming it.
+    fn mcp_task_link_check(&self, agent: &str, call: &Call) -> Result<(), String> {
+        let links = &self.projects.task_agents;
+        match call {
+            Call::ClaimTask(c) => {
+                let (session, _) = self.mcp_task_session(agent, &c.from);
+                links.may_claim(&c.id, &session).map_err(|r| r.says(&c.id))
+            }
+            Call::ReleaseTask(c) => {
+                let (session, _) = self.mcp_task_session(agent, &c.from);
+                links
+                    .may_release(&c.id, &session)
+                    .map_err(|r| r.says(&c.id))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// A claim or a release the shell found its task for: the link kept.
+    fn mcp_task_linked(&mut self, agent: &str, call: &Call) -> Result<(), String> {
+        let changed = match call {
+            Call::ClaimTask(c) => {
+                let (session, name) = self.mcp_task_session(agent, &c.from);
+                let claimed = self.projects.task_agents.claim(&c.id, &session, &name);
+                claimed.map_err(|r| r.says(&c.id))?
+            }
+            Call::ReleaseTask(c) => {
+                let (session, _) = self.mcp_task_session(agent, &c.from);
+                let links = &mut self.projects.task_agents;
+                links
+                    .may_release(&c.id, &session)
+                    .map_err(|r| r.says(&c.id))?;
+                links.release(&c.id)
+            }
+            _ => false,
+        };
+        if changed {
+            tracing::info!(agent, tool = call.tool(), "a task's agent");
+            self.task_agents_changed();
+        }
+        Ok(())
     }
 
     /// Whether `agent` added its [`ADDS_AN_HOUR`] tasks in the last hour.
@@ -236,7 +299,8 @@ impl State {
     /// for its answer.
     pub(super) fn mcp_tasks_do(&mut self, waiting: Waiting) {
         let ask = self
-            .mcp_task_project(&waiting.call)
+            .mcp_task_link_check(&waiting.agent, &waiting.call)
+            .and_then(|()| self.mcp_task_project(&waiting.call))
             .and_then(|project| ask_of(&waiting.call, project));
         let ask = match ask {
             Ok(ask) => ask,
@@ -305,6 +369,13 @@ impl State {
                         title,
                         before,
                     } => {
+                        // Held by another meanwhile: refused still.
+                        if let Err(why) = self.mcp_task_linked(&agent, &waiting.call) {
+                            self.mcp_answer(waiting.session, waiting.id, Err(why));
+                            self.mcp_after(&agent);
+                            self.mcp_next();
+                            return;
+                        }
                         if matches!(waiting.call, Call::AddTask(_)) {
                             let now = Instant::now();
                             let times = self.mcp.added.entry(agent.clone()).or_default();
@@ -319,6 +390,8 @@ impl State {
                                 + s.tasks_unticked
                                 + s.tasks_moved
                                 + s.tasks_edited
+                                + s.tasks_claimed
+                                + s.tasks_released
                                 == 0;
                             // One project for the whole request, else none
                             // said; a title only for a request of one task.
@@ -335,6 +408,8 @@ impl State {
                                 Call::TickTask(_) => s.tasks_ticked += count,
                                 Call::UntickTask(_) => s.tasks_unticked += count,
                                 Call::MoveTask(_) => s.tasks_moved += count,
+                                Call::ClaimTask(_) => s.tasks_claimed += count,
+                                Call::ReleaseTask(_) => s.tasks_released += count,
                                 _ => s.tasks_edited += count,
                             }
                             request.before.tasks.extend(before);

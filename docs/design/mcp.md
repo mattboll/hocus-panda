@@ -352,6 +352,7 @@ deleting is the user's.
 | `tick_task` / `untick_task` | `id`, `intent` | `ticked` / `unticked` (back where it was) |
 | `move_task` | `id`, `after` (a task's id) or `at` (`top`, `bottom`), `intent` | its new `position` |
 | `edit_task` | `id`, any of `title`, `description`, `due` (`null` takes it off), `project` (`""`: none), `intent` | `before`, `after` |
+| `claim_task` / `release_task` (#1016) | `id`, `intent` | `task`; refused when another agent holds it, naming it / when the caller does not |
 
 - **The right**: `tasks`, a check box of the agent's card (Settings ›
   Act on the desktop, "Tasks"), off by default. Without it every one of
@@ -388,6 +389,17 @@ deleting is the user's.
   tasks' popover on the task's detail.
 - **The journal** says "ajouté 2 tâches · hocus-site", "coché 1 tâche",
   "lu les tâches": counts and the project, never a title.
+- **Claims (#1016, as built)**: the link task ↔ agent is the
+  compositor's, kept in `$XDG_STATE_HOME/hocuspanda/task-agents.json`
+  (written by the projects' thread). The caller's session is the agent
+  `hocus mcp` runs under (its pids, as for `add_task`): its tool's session
+  id, so that it holds across a restart and a project's reopening; an MCP
+  agent no hook follows is its own session. One task a session: taking
+  another lets the first go. The shell is told each agent's task
+  (`agents-on-tasks`, after the agents' line); the agent's row names the
+  task instead of its folder. The toast says "a pris « … »". Not built
+  yet: undoing a claim, "En cours", `note_task`, the panda on the line,
+  "Lancer un agent" and "Donner à ▸".
 
 ## The journal
 

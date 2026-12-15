@@ -62,9 +62,10 @@ const INSTRUCTIONS: &str = "The windows, desktops, screens and settings of a Hoc
     every agent at once; a refusal says why. Good news for the user (a pull request merged, a \
     deployment, a bug finally fixed): celebrate, with why.";
 
-/// An addition's arguments with the pids this server runs under (itself,
-/// then its parents): the compositor finds the window it runs in, whose
-/// desktop's project the task goes to when the agent names none.
+/// An addition's, a claim's or a release's arguments with the pids this
+/// server runs under (itself, then its parents): the compositor finds the
+/// window it runs in, whose desktop's project the task goes to when the
+/// agent names none, and the agent's session a claim links (#1016).
 fn with_ancestry(mut args: Value) -> Value {
     let mut pids = vec![std::process::id()];
     let mut last = std::process::id();
@@ -261,7 +262,7 @@ impl Bridge {
         };
         let done = match name {
             "launch" => self.launch(&args),
-            "add_task" => self.ask(name, with_ancestry(args)),
+            "add_task" | "claim_task" | "release_task" => self.ask(name, with_ancestry(args)),
             _ => self.ask(name, args),
         };
         let mut content = vec![json!({ "type": "text", "text": done.text })];
@@ -1047,6 +1048,32 @@ fn tools() -> Vec<Value> {
                     "project": { "type": "string" },
                     "intent": intent,
                 },
+                "required": ["id", "intent"],
+                "additionalProperties": false,
+            },
+            "annotations": act,
+        }),
+        json!({
+            "name": "claim_task",
+            "title": "Take a task",
+            "description": "Takes one of the user's tasks as yours: the user sees your panda on \
+                it, and the bar names it on your row. Refused when another agent holds it, \
+                naming that agent. Take the task you work on before you start.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "id": task, "intent": intent },
+                "required": ["id", "intent"],
+                "additionalProperties": false,
+            },
+            "annotations": act,
+        }),
+        json!({
+            "name": "release_task",
+            "title": "Let a task go",
+            "description": "Lets go of a task you took, without ticking it: it is nobody's again.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "id": task, "intent": intent },
                 "required": ["id", "intent"],
                 "additionalProperties": false,
             },
