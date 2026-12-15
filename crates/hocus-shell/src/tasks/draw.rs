@@ -1333,6 +1333,11 @@ impl Group {
         at: Option<Point>,
     ) -> Option<canvas::Action<Message>> {
         if self.alone() != Some(Form::Full) {
+            // The form switched under the hand: what it held is let go,
+            // the lines no longer held.
+            if matches!(std::mem::take(&mut state.grip), Grip::Lifted(_)) {
+                super::hold(false);
+            }
             return None;
         }
         let o = self.origin(size);
