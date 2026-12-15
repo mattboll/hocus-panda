@@ -1407,6 +1407,26 @@ impl Group {
         let motion = popover::with(|c| c.motion);
         let now = Instant::now();
         match event {
+            // A right click on a line: the tasks' popover opens from it,
+            // that line's menu open (spec §3.1).
+            iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)) => {
+                let g = g?;
+                let row = state.laid.rows.iter().find(|r| {
+                    g.y >= r.top && g.y < r.top + r.height && g.x >= 0.0 && g.x <= WIDTH && takes(r)
+                })?;
+                let line = Rectangle::new(
+                    Point::new(o.x, o.y + row.top) + self.to_bar(size),
+                    Size::new(WIDTH, row.height),
+                );
+                tracing::debug!(bar = %self.bar, task = ?row.key, "a right click on a task in the bar");
+                popover::tasks::menu_on_open(row.key.clone());
+                popover::event(popover::Event::Open {
+                    bar: self.bar.clone(),
+                    item: Item::TasksMore,
+                    rect: line,
+                });
+                Some(canvas::Action::request_redraw().and_capture())
+            }
             iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                 let g = g?;
                 let row = state.laid.rows.iter().find(|r| {
