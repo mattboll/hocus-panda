@@ -848,50 +848,9 @@ fn the_window_s_tiles_write_the_effects_and_the_frames_follow() -> anyhow::Resul
 }
 
 impl WindowBed {
-    /// Desktop 1 made project `name`, its folder the test's own, as the
-    /// Settings' line makes one (`project-make`).
+    /// Desktop 1 made project `name`, its folder the test's own.
     fn project(&mut self, name: &str) -> anyhow::Result<()> {
-        use std::io::{BufRead, Write};
-        let folder = self.root.path().join(name);
-        std::fs::create_dir_all(&folder)?;
-        let path = self
-            .hp
-            .control_socket()
-            .ok_or_else(|| anyhow::anyhow!("no control socket"))?
-            .to_owned();
-        let mut stream = std::os::unix::net::UnixStream::connect(path)?;
-        stream.write_all(b"msg screens\n")?;
-        let reader = stream.try_clone()?;
-        let (said, heard) = mpsc::channel();
-        std::thread::spawn(move || {
-            for line in std::io::BufReader::new(reader)
-                .lines()
-                .map_while(Result::ok)
-            {
-                if said.send(line).is_err() {
-                    return;
-                }
-            }
-        });
-        let mut lines = 0;
-        self.hp.dispatch_until(WAIT, |_| {
-            lines += heard.try_iter().count();
-            lines > 0
-        })?;
-        stream.write_all(
-            format!(
-                "project-make\tHEADLESS-1\t1\t{name}\t{}\n",
-                folder.display()
-            )
-            .as_bytes(),
-        )?;
-        let mut made = false;
-        self.hp.dispatch_until(WAIT, |_| {
-            made |= heard.try_iter().any(|l| l.contains("project-made"));
-            made
-        })?;
-        anyhow::ensure!(made, "project {name} not made");
-        Ok(())
+        common::make_project(&mut self.hp, &self.root.path().join(name), name)
     }
 
     /// What the first screen shows around `rect` (logical pixels, `more`

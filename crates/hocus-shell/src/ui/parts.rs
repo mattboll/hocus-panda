@@ -796,3 +796,71 @@ impl<M> canvas::Program<M> for Knob {
         vec![f.into_geometry()]
     }
 }
+
+/// A segmented control's height, its padding and its segments' gap.
+const SEGMENTED: f32 = 22.0;
+const SEGMENTED_PAD: f32 = 2.0;
+const SEGMENTED_RADIUS: f32 = 7.0;
+const SEGMENT_RADIUS: f32 = 5.0;
+const SEGMENT_PAD: f32 = 8.0;
+const SEGMENT_TEXT: f32 = 11.5;
+const SEGMENTED_FILL: Ink = Ink::Dark(Color::from_rgba8(255, 255, 255, 0.06));
+const SEGMENT_ON: Ink = Ink::Dark(Color::from_rgba8(255, 255, 255, 0.12));
+
+/// A segment of [`segmented`]: its words, whether it is the one chosen,
+/// its control's id, what a press sends, and the keyboard's ring on it.
+pub struct Segment<M> {
+    pub words: String,
+    pub on: bool,
+    pub id: String,
+    pub press: M,
+    pub focused: bool,
+    pub focus: M,
+}
+
+/// The kit's segmented control (bar.md's tokens: "segmented; chosen
+/// segment"): a choice among a few, 22 px, the chosen segment lit; each
+/// segment a radio button and a stop of the ring.
+pub fn segmented<'a, M: Clone + 'static>(segments: Vec<Segment<M>>) -> El<'a, M> {
+    let mut all = row![].spacing(SEGMENTED_PAD).height(Length::Fill);
+    for segment in segments {
+        let on = segment.on;
+        let ink = if on { TEXT.get() } else { DIM.get() };
+        let words = container(said(
+            segment.words.clone(),
+            SEGMENT_TEXT,
+            kit::MANROPE_SEMIBOLD,
+            ink,
+        ))
+        .center_y(Length::Fill);
+        let pressed = button(words)
+            .padding([0.0, SEGMENT_PAD])
+            .height(Length::Fill)
+            .style(move |_, status| {
+                if on {
+                    filled(SEGMENT_ON.get(), SEGMENT_RADIUS, TEXT.get())
+                } else if lit(status) {
+                    hovered(SEGMENTED_FILL.get(), SEGMENT_RADIUS)
+                } else {
+                    clear()
+                }
+            })
+            .on_press(segment.press.clone());
+        all = all.push(
+            control(
+                pressed,
+                segment.id,
+                hocus_a11y::Role::RadioButton,
+                segment.words,
+            )
+            .node(|n| n.checked(on))
+            .focus(segment.focused, segment.focus, SEGMENT_RADIUS)
+            .activate(segment.press),
+        );
+    }
+    container(all)
+        .padding(SEGMENTED_PAD)
+        .height(SEGMENTED)
+        .style(|_| boxed(SEGMENTED_FILL.get(), SEGMENTED_RADIUS))
+        .into()
+}

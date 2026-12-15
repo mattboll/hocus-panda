@@ -1060,3 +1060,14 @@ log out. The maintainer's choice replaces §13 E for this case.
   `restore::tests::a_herdr_sessions_terminal_reads_back_and_starts_once`.
 - **Not built**: the confirmation and the card name herdr's agents as
   before ("Claude Code, qui reprendra sa conversation"), not the session.
+
+### Tasks on a project's desktop (#1015, 2026-12-15)
+
+A task's project is its tasks' source's label named as the project. On a
+project's desktop, the bar's tasks group and the tasks' popover show that
+project's tasks ("Ici · Tout" in the popover), and a task added there
+gets its label (docs/design/bar.md, "Projects" in the tasks' group). The
+shell reads the project shown from the `desktops` line
+(`desktops::project` of the screen's current desktop) and the projects
+to offer from the compositor's `Projects` rows, the open ones first.
+

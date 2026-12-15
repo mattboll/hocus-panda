@@ -741,6 +741,9 @@ impl Controller {
         let Some(place) = self.bars.get(bar).copied() else {
             return;
         };
+        if matches!(item, Item::Tasks | Item::TasksMore) {
+            crate::tasks::popover_opens(bar);
+        }
         item.opening();
         let size = (item.width(bar), item.height(bar, place.form, true));
         let rect = placed(

@@ -1,10 +1,11 @@
 //! A task's menu in the tasks' popover (#1015, spec §3.1): a right click
 //! on a line, or `Menu` / `Shift+F10` on its box, opens it under the
 //! line's first row, over the list. "Renommer" (`F2`), "Échéance ▸",
-//! "Monter en haut", —, "Supprimer" (`Suppr`), each listed only when the
-//! source can do it; "Échéance ▸" opens its own beside it: today,
-//! tomorrow, the next working day when it is not tomorrow, and "Retirer"
-//! when the task has one.
+//! "Projet ▸", "Monter en haut", —, "Supprimer" (`Suppr`), each listed
+//! only when the source can do it; "Échéance ▸" opens its own beside it:
+//! today, tomorrow, the next working day when it is not tomorrow, and
+//! "Retirer" when the task has one; "Projet ▸" the open projects, then
+//! the others, each with its monogram, —, "Aucun" (spec §3.8).
 //!
 //! The look is the window's menu's (its 30 px rows, 13 px words, keys in
 //! Martian Mono), on a panel of its own since it lies over the popover.
@@ -45,12 +46,15 @@ const OVERLAP: f32 = 16.0;
 const PANEL: Ink = Ink::Dark(Color::from_rgba8(22, 27, 40, 0.97));
 const EDGE: Ink = Ink::Dark(Color::from_rgba8(255, 255, 255, 0.10));
 const LIT: Ink = Ink::Dark(Color::from_rgba8(255, 255, 255, 0.08));
+/// A project's monogram before its name.
+const MONO_GAP: f32 = 8.0;
 
 /// What the menu offers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Entry {
     Rename,
     Due,
+    Project,
     Top,
     /// The card in Planka's own page (Planka only).
     Planka,
@@ -81,6 +85,23 @@ impl Due {
     }
 }
 
+/// What a submenu offers: "Échéance ▸"'s dates, "Projet ▸"'s projects
+/// (`None`: "Aucun").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Pick {
+    Due(Due),
+    Project(Option<String>),
+}
+
+/// A submenu open beside its entry.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Sub {
+    pub of: Entry,
+    pub picks: Vec<Pick>,
+    /// The keyboard's ring, by its place in `picks`.
+    pub ring: Option<usize>,
+}
+
 /// The menu open on a line.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Menu {
@@ -90,8 +111,8 @@ pub struct Menu {
     pub entries: Vec<Entry>,
     /// The keyboard's ring, by its place in `entries`.
     pub ring: Option<usize>,
-    /// "Échéance ▸"'s, open, and its ring.
-    pub dues: Option<(Vec<Due>, Option<usize>)>,
+    /// "Échéance ▸"'s or "Projet ▸"'s, open.
+    pub sub: Option<Sub>,
 }
 
 /// What a source that can do `caps` offers (spec §3.1); a Planka board
@@ -100,6 +121,7 @@ pub fn entries(caps: Caps, planka: bool) -> Vec<Entry> {
     [
         (caps.rename, Entry::Rename),
         (caps.due, Entry::Due),
+        (caps.project, Entry::Project),
         (caps.order, Entry::Top),
         (planka, Entry::Planka),
         (caps.delete, Entry::Delete),
@@ -123,10 +145,24 @@ pub fn dues(now: &Zoned, has_due: bool) -> Vec<Due> {
     dues
 }
 
+/// What "Projet ▸" offers: `projects` (the open first), then "Aucun".
+pub fn projects(projects: Vec<String>) -> Vec<Pick> {
+    projects
+        .into_iter()
+        .map(|p| Pick::Project(Some(p)))
+        .chain([Pick::Project(None)])
+        .collect()
+}
+
 /// A menu's height for `rows` rows, a rule before "Supprimer" if others
 /// are above it.
 fn height(rows: usize, rule: bool) -> f32 {
     2.0 * PAD + rows as f32 * ROW + if rule { RULE } else { 0.0 }
+}
+
+/// A submenu's rule: before "Aucun", when projects are above it.
+fn sub_ruled(picks: &[Pick]) -> bool {
+    picks.len() > 1 && picks.last() == Some(&Pick::Project(None))
 }
 
 /// The rule's place: before "Ouvrir dans Planka" and "Supprimer", when
@@ -147,22 +183,21 @@ impl Menu {
         Size::new(WIDTH, height(self.entries.len(), ruled(&self.entries)))
     }
 
-    /// "Échéance ▸"'s top left, beside its row, kept inside `width`.
-    pub fn dues_at(&self, width: f32) -> Point {
-        let row = self
-            .entries
-            .iter()
-            .position(|e| *e == Entry::Due)
-            .unwrap_or(0);
+    /// Its submenu's top left, beside its entry's row, kept inside
+    /// `width`.
+    pub fn sub_at(&self, sub: &Sub, width: f32) -> Point {
+        let row = self.entries.iter().position(|e| *e == sub.of).unwrap_or(0);
         let x = (self.at.x + WIDTH - OVERLAP).min(width - WIDTH - PAD);
         Point::new(x, self.at.y + row as f32 * ROW)
     }
 
-    /// The lowest it reaches, "Échéance ▸"'s counted.
+    /// The lowest it reaches, its submenu's counted.
     pub fn bottom(&self, width: f32) -> f32 {
         let own = self.at.y + self.size().height;
-        match &self.dues {
-            Some((dues, _)) => own.max(self.dues_at(width).y + height(dues.len(), false)),
+        match &self.sub {
+            Some(sub) => {
+                own.max(self.sub_at(sub, width).y + height(sub.picks.len(), sub_ruled(&sub.picks)))
+            }
             None => own,
         }
     }
@@ -174,9 +209,18 @@ fn named(words: Words, entry: Entry) -> (&'static str, &'static str) {
     match entry {
         Entry::Rename => (txt::MENU_RENAME.get(lang), "F2"),
         Entry::Due => (txt::MENU_DUE.get(lang), "›"),
+        Entry::Project => (txt::MENU_PROJECT.get(lang), "›"),
         Entry::Top => (txt::MENU_TO_TOP.get(lang), ""),
         Entry::Planka => (txt::MENU_OPEN_IN_PLANKA.get(lang), ""),
         Entry::Delete => (txt::MENU_DELETE.get(lang), "Suppr"),
+    }
+}
+
+fn pick_named(words: Words, pick: &Pick) -> String {
+    match pick {
+        Pick::Due(due) => due_named(words, *due),
+        Pick::Project(Some(name)) => name.clone(),
+        Pick::Project(None) => txt::PROJECT_NONE.get(words.lang).to_owned(),
     }
 }
 
@@ -209,15 +253,19 @@ fn entry_row<'a>(
     ringed: bool,
     id: String,
     message: Msg,
+    mono: Option<El<'a>>,
 ) -> El<'a> {
-    let words = row![
-        said(name.clone(), TEXT_SIZE, MANROPE, ink),
-        space::horizontal(),
-        said(key, KEY_SIZE, MONO, FAINT.get()),
-    ]
-    .align_y(Vertical::Center)
-    .height(ROW)
-    .padding(Padding::from([0.0, 10.0]));
+    let mut words = row![].spacing(MONO_GAP);
+    if let Some(mono) = mono {
+        words = words.push(mono);
+    }
+    let words = words
+        .push(said(name.clone(), TEXT_SIZE, MANROPE, ink))
+        .push(space::horizontal())
+        .push(said(key, KEY_SIZE, MONO, FAINT.get()))
+        .align_y(Vertical::Center)
+        .height(ROW)
+        .padding(Padding::from([0.0, 10.0]));
     let pressed = button(words)
         .padding(0)
         .width(Length::Fill)
@@ -255,21 +303,27 @@ fn panel<'a>(rows: El<'a>) -> El<'a> {
         .into()
 }
 
-/// The menu, and "Échéance ▸"'s when open, pinned over a popover `width`
-/// across.
-pub fn view<'a>(menu: &Menu, words: Words, width: f32) -> El<'a> {
+fn rule<'a>() -> El<'a> {
+    container(
+        container(space())
+            .width(Length::Fill)
+            .height(1)
+            .style(|_| container::Style {
+                background: Some(Background::Color(LIT.get())),
+                ..container::Style::default()
+            }),
+    )
+    .padding(Padding::from([4.0, 6.0]))
+    .into()
+}
+
+/// The menu, and its submenu when open, pinned over a popover `width`
+/// across; a project's monogram drawn by `mono`.
+pub fn view<'a>(menu: &Menu, words: Words, width: f32, mono: impl Fn(&str) -> El<'a>) -> El<'a> {
     let mut rows = column![];
     for (i, entry) in menu.entries.iter().enumerate() {
         if rule_at(&menu.entries) == Some(i) {
-            rows = rows.push(
-                container(container(space()).width(Length::Fill).height(1).style(|_| {
-                    container::Style {
-                        background: Some(Background::Color(LIT.get())),
-                        ..container::Style::default()
-                    }
-                }))
-                .padding(Padding::from([4.0, 6.0])),
-            );
+            rows = rows.push(rule());
         }
         let (name, key) = named(words, *entry);
         let ink = if *entry == Entry::Delete {
@@ -278,7 +332,7 @@ pub fn view<'a>(menu: &Menu, words: Words, width: f32) -> El<'a> {
             TEXT.get()
         };
         let ringed = menu.ring == Some(i)
-            || (*entry == Entry::Due && menu.dues.is_some() && menu.ring.is_none());
+            || (menu.sub.as_ref().is_some_and(|s| s.of == *entry) && menu.ring.is_none());
         rows = rows.push(entry_row(
             name.to_owned(),
             key,
@@ -286,25 +340,38 @@ pub fn view<'a>(menu: &Menu, words: Words, width: f32) -> El<'a> {
             ringed,
             Target::Entry(*entry).id(),
             Msg::Entry(*entry),
+            None,
         ));
     }
     let mut layers = iced::widget::Stack::new()
         .width(Length::Fill)
         .height(Length::Fill)
         .push(pin(panel(rows.into())).x(menu.at.x).y(menu.at.y));
-    if let Some((dues, ring)) = &menu.dues {
+    if let Some(sub) = &menu.sub {
         let mut rows = column![];
-        for (i, due) in dues.iter().enumerate() {
+        for (i, pick) in sub.picks.iter().enumerate() {
+            if *pick == Pick::Project(None) && sub_ruled(&sub.picks) {
+                rows = rows.push(rule());
+            }
+            let (target, message, chip) = match pick {
+                Pick::Due(due) => (Target::Due(*due), Msg::Due(*due), None),
+                Pick::Project(name) => (
+                    Target::Project(i),
+                    Msg::Project(name.clone()),
+                    name.as_deref().map(&mono),
+                ),
+            };
             rows = rows.push(entry_row(
-                due_named(words, *due),
+                pick_named(words, pick),
                 "",
                 TEXT.get(),
-                *ring == Some(i),
-                Target::Due(*due).id(),
-                Msg::Due(*due),
+                sub.ring == Some(i),
+                target.id(),
+                message,
+                chip,
             ));
         }
-        let at = menu.dues_at(width);
+        let at = menu.sub_at(sub, width);
         layers = layers.push(pin(panel(rows.into())).x(at.x).y(at.y));
     }
     layers.into()
@@ -317,9 +384,9 @@ pub fn said_of(menu: &Menu, words: Words) -> String {
         .iter()
         .map(|e| named(words, *e).0.to_owned())
         .collect();
-    if let Some((dues, _)) = &menu.dues {
-        let dues: Vec<String> = dues.iter().map(|d| due_named(words, *d)).collect();
-        said.push(format!("[{}]", dues.join(", ")));
+    if let Some(sub) = &menu.sub {
+        let picks: Vec<String> = sub.picks.iter().map(|p| pick_named(words, p)).collect();
+        said.push(format!("[{}]", picks.join(", ")));
     }
     said.join(", ")
 }
@@ -332,7 +399,13 @@ mod tests {
     fn what_the_source_cannot_do_is_not_offered() {
         assert_eq!(
             entries(Caps::ALL, false),
-            vec![Entry::Rename, Entry::Due, Entry::Top, Entry::Delete]
+            vec![
+                Entry::Rename,
+                Entry::Due,
+                Entry::Project,
+                Entry::Top,
+                Entry::Delete
+            ]
         );
         // A read-only Planka board: its card's page only, unruled.
         assert_eq!(entries(Caps::NONE, true), vec![Entry::Planka]);
@@ -343,6 +416,20 @@ mod tests {
         };
         assert!(!entries(no_delete, true).contains(&Entry::Delete));
         assert!(entries(Caps::NONE, false).is_empty());
+    }
+
+    #[test]
+    fn projects_end_with_none_ruled_off() {
+        let picks = projects(vec!["hocus-site".to_owned()]);
+        assert_eq!(
+            picks,
+            vec![
+                Pick::Project(Some("hocus-site".to_owned())),
+                Pick::Project(None)
+            ]
+        );
+        assert!(sub_ruled(&picks));
+        assert!(!sub_ruled(&projects(Vec::new())));
     }
 
     #[test]
