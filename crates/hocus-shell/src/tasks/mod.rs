@@ -519,13 +519,17 @@ pub fn hold(on: bool) {
     if changed {
         wake();
         // An agent's change waited for the drop (spec §6.3).
-        agents::let_go();
+        agents::let_go_if_free();
     }
 }
 
-/// Whether the user holds the list (a drag): another hand's change waits.
+/// Whether the user holds the list: a drag, a title being renamed, or a
+/// task's menu open (spec §6.3). Another hand's change waits: the user
+/// wins.
 pub fn held() -> bool {
-    ui(|ui| ui.held.is_some())
+    ui(|ui| {
+        ui.held.is_some() || ui.field.as_ref().is_some_and(|f| f.renaming.is_some())
+    }) || popover::tasks::menu_open()
 }
 
 /// The group comes or goes (`[panel] tasks`, 6.4): its surfaces lay out
@@ -1823,9 +1827,15 @@ pub fn card_address(key: &Key) -> Option<String> {
     let Key::Task(id) = key else {
         return None;
     };
+    card_server().map(|server| card_page(&server, id))
+}
+
+/// The Planka server the tasks come from, if they do: their cards'
+/// pages are there.
+pub fn card_server() -> Option<String> {
     let day = crate::day::snapshot();
     let tasks = tasks_of(&day)?;
-    (tasks.account.kind == Kind::Planka).then(|| card_page(&tasks.account.name, id))
+    (tasks.account.kind == Kind::Planka).then(|| tasks.account.name.clone())
 }
 
 /// Card `id`'s page on the Planka server at `server`.

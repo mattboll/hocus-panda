@@ -205,7 +205,10 @@ fn due_of(line: &tasks::Line) -> Option<(String, f32, hocus_day::due::Said)> {
 /// A line's title's rows: whole, wrapped before its due date.
 fn rows_of(line: &tasks::Line) -> Vec<String> {
     // Only the first row makes room for the date (spec §3.3).
-    let first = title_room() - due_of(line).map_or(0.0, |(_, width, _)| width + DUE_GAP);
+    // So does an agent's mark (spec §6.6).
+    let first = title_room()
+        - due_of(line).map_or(0.0, |(_, width, _)| width + DUE_GAP)
+        - crate::tasks::draw::mark_room(&line.key);
     title_rows(&line.title, title_room(), first, None, |t| {
         kit::measure(t, LINE_TEXT, MANROPE)
     })
@@ -563,9 +566,17 @@ pub fn opening() {
 /// It closes: its field with it, and a line held goes back.
 pub fn closing() {
     tasks::drop_field_at(&At::Popover);
+    ui(|ui| ui.menu = None);
     if ui(|ui| matches!(std::mem::take(&mut ui.grip), Grip::Lifted(_))) {
         tasks::hold(false);
     }
+    tasks::agents::let_go_if_free();
+}
+
+/// Whether a task's menu is open: another hand's change waits (spec
+/// §6.3).
+pub fn menu_open() -> bool {
+    ui(|ui| ui.menu.is_some())
 }
 
 /// The popover on its surface.
@@ -740,7 +751,7 @@ fn box_key(pressed: &Pressed, key: Key) -> Option<Msg> {
 /// The popover on its surface.
 pub fn view<'a>(panel: &Panel) -> Element<'a, crate::Message> {
     let words = panel.words;
-    Around::new(panel.id, build(words), handle, Msg::Stale)
+    Around::new(panel.id, build(words), handled, Msg::Stale)
         .rebuild(move || build(words))
         .stale_when(|| tasks::peek_at(&At::Popover).moving())
         .keys(|pressed: &Pressed| {
@@ -1070,6 +1081,8 @@ fn content<'a>(
                 mono: mono_of(line, shown.projects),
                 height: *height,
             };
+            // A fading tint asks for frames as it fades (spec §6.3).
+            let tint = tasks::agents::tint(&line.key);
             let mut shown = line_of(words, line, focus, slid, extra);
             if let Some(raised) = raised {
                 shown = stack![shown, raised_of(line, raised, *height)].into();
@@ -1080,6 +1093,7 @@ fn content<'a>(
                 move |now| {
                     slid.is_some_and(|s| !s.rests(now))
                         || raised.is_some_and(|r| !r.0.rests(now))
+                        || tint.is_some_and(|t| t.goes(now))
                 },
             ));
         }
@@ -1184,7 +1198,7 @@ impl Carried {
             at.x += m + 4.0;
         }
         for (i, row) in self.said.iter().enumerate() {
-            let at = at + Vector::new(0.0, i as f32 * TITLE_ROW);
+            let at = crate::tasks::draw::row_at(at, BUTTON + TITLE_GAP, i);
             title(f, row, at, LINE_TEXT, self.ticked, 1.0);
         }
         if let Some((text, when)) = &self.due {
@@ -1251,7 +1265,7 @@ fn line_of<'a>(
     // tint where it changed, the line ringed before it does.
     let violet = ticked && tasks::agents::violet(&line.key);
     let mark = tasks::agents::mark(&line.key);
-    let tinted = tasks::agents::tinted(&line.key);
+    let tint = tasks::agents::tint(&line.key);
     let ringed = crate::mcp::tasks_ringed()
         .flatten()
         .is_some_and(|id| line.key == tasks::Key::Task(hocus_day::model::TaskId::new(id)));
@@ -1315,10 +1329,13 @@ fn line_of<'a>(
             return;
         }
         let mut at = Point::new(0.0, LINE / 2.0);
-        if tinted {
+        if let Some(tint) = tint {
             f.fill(
                 &kit::rounded(Rectangle::new(Point::ORIGIN, size), 6.0),
-                faded(iced::Color::from_rgba8(0xB6, 0x9C, 0xFF, 0.20), alpha),
+                faded(
+                    iced::Color::from_rgba8(0xB6, 0x9C, 0xFF, 0.20),
+                    alpha * tint.value(Instant::now()),
+                ),
             );
         }
         if ringed {
@@ -1344,7 +1361,7 @@ fn line_of<'a>(
             Look::Unsaved { .. } => unsaved(f, words, at, alpha),
             look => {
                 for (i, said) in said.iter().enumerate() {
-                    let at = at + iced::Vector::new(0.0, i as f32 * TITLE_ROW);
+                    let at = crate::tasks::draw::row_at(at, 0.0, i);
                     title(f, said, at, LINE_TEXT, look.ticked(), alpha);
                 }
                 if let Some((text, _, when)) = &due {
@@ -1695,6 +1712,13 @@ fn acts(look: Look, key: &Key) -> bool {
 }
 
 // --- What a message does -------------------------------------------------------
+
+/// `message` handled; then what another hand asked meanwhile is done if
+/// the user let go (a menu closed, a rename ended).
+fn handled(message: Msg) {
+    handle(message);
+    tasks::agents::let_go_if_free();
+}
 
 fn handle(message: Msg) {
     match message {

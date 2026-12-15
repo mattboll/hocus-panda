@@ -346,7 +346,7 @@ deleting is the user's.
 
 | Tool | Arguments | Result |
 |---|---|---|
-| `list_tasks` | `project` (a name; `""`: those of none; left out: all), `column` (`todo`, the default, `doing`, `done`), `due_before` (a date or RFC 3339), `limit` (50, at most 200) | `tasks`, in the user's order: `id`, `title`, `due` (RFC 3339), `project`, `position` (from 1) |
+| `list_tasks` | `project` (a name; `""`: those of none; left out: all), `column` (`todo`, the default, `doing`, `done`), `due_before` (a date or RFC 3339), `limit` (50, at most 200) | `tasks`, in the user's order: `id`, `title`, `due` (RFC 3339), `project`, `position` (from 1), `url` (its card's page, when the source has one: Planka's) |
 | `get_task` | `id` | `task`, its `description` whole |
 | `add_task` | `title` (200), `description` (4,000), `due`, `project` (left out: the project of the desktop of the window `hocus mcp` runs in; `""`: none), `at` (`bottom`, the default, or `top`), `intent` | `task`, once its card is made |
 | `tick_task` / `untick_task` | `id`, `intent` | `ticked` / `unticked` (back where it was) |
@@ -373,11 +373,13 @@ deleting is the user's.
   group ringed in violet 2 px outside, and the task's line when it names
   one; the tag at the top of the focused screen. Its row says "range tes
   tâches…" ("ajoute une tâche…" for an addition). The lines it touched
-  wear a violet tint (`rgba(182,156,255,0.20)`) for 2 s, as a step; a
+  wear a violet tint (`rgba(182,156,255,0.20)`) fading over 2 s (a step
+  with reduced motion); a
   task it added carries its mark (its initial on violet, 14 px) before
   the title for the session; a task it ticked shows its box filled in
   violet, then goes as the user's tick. Nothing of this is written to the
-  card. While the user drags a line, a change waits for the drop.
+  card. While the user holds the tasks (drags a line, renames a title,
+  has a task's menu open), a change waits until they let go.
 - **The toast**: "Claude a ajouté « Test givre flaky sur la CI » à
   hocus-site", "a déplacé 3 tâches", "a coché « … »", its first intent
   quoted; « Annuler » removes the card an addition made (not when the

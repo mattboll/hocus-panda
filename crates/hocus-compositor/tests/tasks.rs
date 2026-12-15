@@ -245,20 +245,8 @@ impl Bed {
     /// Where the group's `item` is on the screen (its middle), as last
     /// logged, once the surface the compositor has reaches there.
     fn item(&mut self, item: &str) -> anyhow::Result<(f64, f64)> {
-        let wanted = format!(" {item}@");
         let log = self.log.clone();
-        let found = |text: &str| {
-            text.lines()
-                .rev()
-                .find(|l| l.contains("the tasks' items"))
-                .and_then(|l| {
-                    let l = l.replace("items=", "items= ");
-                    let at = l.split(&wanted).nth(1)?;
-                    let at = at.split_whitespace().next()?;
-                    let (x, y) = at.split_once(',')?;
-                    Some((x.parse::<f64>().ok()?, y.parse::<f64>().ok()?))
-                })
-        };
+        let found = |text: &str| logged_item(text, item);
         let done = self
             .hp
             .dispatch_until(WAIT, |_| found(&plain(&log)).is_some())?;
@@ -454,8 +442,24 @@ impl Bed {
     }
 }
 
+/// Where the group's `item` is, from its surface's top right, as the
+/// shell's log `text` last said.
+pub(crate) fn logged_item(text: &str, item: &str) -> Option<(f64, f64)> {
+    let wanted = format!(" {item}@");
+    text.lines()
+        .rev()
+        .find(|l| l.contains("the tasks' items"))
+        .and_then(|l| {
+            let l = l.replace("items=", "items= ");
+            let at = l.split(&wanted).nth(1)?;
+            let at = at.split_whitespace().next()?;
+            let (x, y) = at.split_once(',')?;
+            Some((x.parse::<f64>().ok()?, y.parse::<f64>().ok()?))
+        })
+}
+
 /// The shell's log, without its colours' escape sequences.
-fn plain(log: &Path) -> String {
+pub(crate) fn plain(log: &Path) -> String {
     let text = String::from_utf8_lossy(&std::fs::read(log).unwrap_or_default()).into_owned();
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars();

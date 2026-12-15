@@ -357,7 +357,7 @@ fn lay_out(
             continue;
         }
         let due = bar_due(line);
-        let first = room - due.map_or(0.0, |d| due_width(d) + DUE_GAP);
+        let first = room - due.map_or(0.0, |d| due_width(d) + DUE_GAP) - mark_room(&line.key);
         let (shown, cut) = title_rows(&line.title, room, first, Some(TITLE_ROWS), |t| {
             width(t, TITLE)
         });
@@ -721,7 +721,9 @@ fn most_for(bar: &str, lines: &Lines) -> usize {
         .filter(|l| l.going.is_none() && l.look != Look::Deleted)
         .take(GROUP_LINES + 1)
         .map(|l| {
-            let first = title_room() - bar_due(l).map_or(0.0, |d| due_width(d) + DUE_GAP);
+            let first = title_room()
+                - bar_due(l).map_or(0.0, |d| due_width(d) + DUE_GAP)
+                - mark_room(&l.key);
             let (rows, _) = title_rows(&l.title, title_room(), first, Some(TITLE_ROWS), |t| {
                 kit::measure(t, TITLE, MANROPE)
             });
@@ -846,6 +848,23 @@ pub const AGENT: Color = Color::from_rgb8(0xB6, 0x9C, 0xFF);
 const TINTED: Color = Color::from_rgba8(0xB6, 0x9C, 0xFF, 0.20);
 /// An agent's mark: its initial on violet, round.
 pub const MARK: f32 = 14.0;
+
+/// The room an agent's mark takes on its line's first row: the title
+/// wraps after it (spec §6.6).
+pub fn mark_room(key: &Key) -> f32 {
+    if super::agents::mark(key).is_some() {
+        MARK + 4.0
+    } else {
+        0.0
+    }
+}
+
+/// Row `i` of a title whose first row starts `first` px in from `left`:
+/// the others start at `left`, under the mark.
+pub fn row_at(first: Point, left: f32, i: usize) -> Point {
+    let x = if i == 0 { first.x } else { left };
+    Point::new(x, first.y + i as f32 * TITLE_ROW)
+}
 
 /// A box ticked by an agent: filled in violet.
 pub fn agent_tick(f: &mut Frame, button: Rectangle, alpha: f32) {
@@ -1446,6 +1465,8 @@ impl Group {
             || state.slides.values().any(|s| !s.rests(now))
             || matches!(&state.grip, Grip::Lifted(l) if !l.lift.rests(now))
             || state.raised.values().any(|(r, _)| !r.rests(now))
+            || (state.lines.lines.iter())
+                .any(|l| super::agents::tint(&l.key).is_some_and(|t| t.goes(now)))
             || state.sent.is_some()
     }
 
@@ -1839,12 +1860,17 @@ impl Group {
             let lit = row.acts() && hover == Some(item);
             f.with_clip(clip, |f| {
                 // Another hand's change lands with a violet tint (§6.3).
-                if super::agents::tinted(&row.key) {
+                if let Some(tint) = super::agents::tint(&row.key)
+                    && tint.value(now) > 0.0
+                {
                     let band = Rectangle::new(
                         Point::new(o.x - BUTTON_OUT, o.y + top),
                         Size::new(WIDTH + BUTTON_OUT, row.height),
                     );
-                    f.fill(&kit::rounded(band, BUTTON_RADIUS), faded(TINTED, a));
+                    f.fill(
+                        &kit::rounded(band, BUTTON_RADIUS),
+                        faded(TINTED, a * tint.value(now)),
+                    );
                 }
                 self.row(f, row, Point::new(o.x, o.y + top), lit, a);
                 // Motion first, words after: once it is back.
@@ -1975,6 +2001,7 @@ impl Group {
         // The first row beside the box, the others under it; an agent's
         // mark before it for the session (§6.6).
         let mut middle = Point::new(o.x + title_x(), o.y + LINE / 2.0);
+        let left = middle.x;
         if let Some(mark) = super::agents::mark(&row.key) {
             agent_mark(f, &mark, Point::new(middle.x + MARK / 2.0, middle.y), a);
             middle.x += MARK + 4.0;
@@ -1983,8 +2010,7 @@ impl Group {
             Look::Unsaved { .. } => unsaved(f, self.words, middle, a),
             look => {
                 for (i, said) in row.shown.iter().enumerate() {
-                    let at = middle + Vector::new(0.0, i as f32 * TITLE_ROW);
-                    title(f, said, at, TITLE, look.ticked(), a);
+                    title(f, said, row_at(middle, left, i), TITLE, look.ticked(), a);
                 }
                 if let Some(due) = row.due {
                     let ink = if due.late() {
