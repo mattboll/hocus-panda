@@ -38,8 +38,6 @@ pub enum Hold {
 /// How the pointer looks over it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Look {
-    /// As its content says.
-    Plain,
     /// `grab` over what it does not take.
     Grab,
     /// `grabbing` everywhere: a line is held.
@@ -254,7 +252,7 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for Held<'_, M> {
             {
                 mouse::Interaction::Grab
             }
-            Look::Grab | Look::Plain => inner,
+            Look::Grab => inner,
         }
     }
 }

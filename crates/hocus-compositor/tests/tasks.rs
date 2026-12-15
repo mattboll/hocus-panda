@@ -1316,7 +1316,8 @@ fn alt_arrows_move_a_task_said_and_quick_moves_are_one_write() -> anyhow::Result
     let from = bed.mark();
     bed.alt(KEY_HOME);
     bed.logged_after(from, &["a task is not moved", "Déjà en tête"])?;
-    // To the bottom: out of the group, the ring staying on the first box.
+    // To the bottom: out of the group, the ring going with it into
+    // "+ 4 autres".
     let from = bed.mark();
     bed.alt(KEY_END);
     bed.logged_after(from, &["a task moved by the keys", "en 7e position sur 7"])?;
@@ -1328,14 +1329,10 @@ fn alt_arrows_move_a_task_said_and_quick_moves_are_one_write() -> anyhow::Result
         ],
     )?;
     bed.group_after(from, &["rows=[Cocher « Relire la spec »"])?;
+    bed.logged_after(from, &["the keyboard on an item", "item=TasksMore"])?;
     // In the popover, opened by the keyboard from "+ 4 autres", where the
     // ring rides with its line all the way: five `Alt+↓` at once on the
     // first, one move, after the 6th.
-    for item in ["Task(1)", "Task(2)", "TasksMore"] {
-        let from = bed.mark();
-        bed.press(KEY_TAB);
-        bed.logged_after(from, &["the keyboard on an item", &format!("item={item}")])?;
-    }
     let from = bed.mark();
     bed.press(KEY_ENTER);
     bed.popover()?;
@@ -1588,6 +1585,50 @@ fn dragging_the_5th_above_the_1st_in_the_popover_makes_it_first() -> anyhow::Res
     bed.logged_after(
         dropped,
         &["the day holds", "tasks=7=[t5 «Réserver la salle»; t1 «"],
+    )?;
+    let moves = bed.moves_since(from);
+    assert_eq!(moves.len(), 1, "{moves:?}");
+    bed.draws_nothing()
+}
+
+/// Spec §11 T1: in the bar, the third line dropped on "+ N autres" makes
+/// it fourth, written once, said; the fourth rises into the three. At rest
+/// after, nothing draws.
+#[test]
+fn in_the_bar_the_third_line_dropped_on_more_makes_it_fourth() -> anyhow::Result<()> {
+    let Some(mut bed) = Bed::start("drag-bar", "1920x1080", WITH_TASKS, SEVEN)? else {
+        return Ok(());
+    };
+    bed.group_after(0, &["more=+ 4 autres"])?;
+    let third = bed.item("Task(2)")?;
+    let more = bed.item("TasksMore")?;
+    let from = bed.mark();
+    bed.drag((third.0 + 40.0, third.1), (third.0 + 40.0, more.1), false)?;
+    bed.logged_after(from, &["a task is lifted by the hand in the bar"])?;
+    bed.logged_after(from, &["a task held over \"+ N autres\"", "over=true"])?;
+    bed.hp.button(BTN_LEFT, false);
+    bed.logged_after(
+        from,
+        &[
+            "a task dropped by the hand",
+            "« Mettre à jour le changelog et la documentation du paiement » déplacée en 4e \
+             position sur 7",
+        ],
+    )?;
+    bed.group_after(
+        from,
+        &[
+            "rows=[Cocher « Relire la spec »; Cocher « Écrire le ticket »; Cocher « Préparer la \
+             démo »]",
+            "more=+ 4 autres",
+        ],
+    )?;
+    bed.logged_after(
+        from,
+        &[
+            "the day holds",
+            "t2 «Écrire le ticket»; t4 «Préparer la démo»; t3 «Mettre",
+        ],
     )?;
     let moves = bed.moves_since(from);
     assert_eq!(moves.len(), 1, "{moves:?}");

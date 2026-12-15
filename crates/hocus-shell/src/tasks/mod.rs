@@ -968,6 +968,55 @@ fn place(ui: &mut Ui, id: &TaskId, after: Option<TaskId>, at: &At, by: By, now: 
     slid(ui, id, at, by);
 }
 
+/// The hand lifts a line past 4 px (the Settings' screens' threshold); a
+/// neighbour makes room once the line's middle passed its own by 4 px.
+pub const LIFT_FROM: f32 = 4.0;
+const HYSTERESIS: f32 = 4.0;
+/// Past the first or last slot, a line follows the hand 18 px at most.
+const BAND: f32 = 18.0;
+
+/// A line's top `top` in the list, `most` its lowest: past the ends, it
+/// follows the hand less and less, 18 px at most (spec §2.2).
+pub fn banded(top: f32, most: f32) -> f32 {
+    let band = |d: f32| BAND * (1.0 - (-0.3 * d / BAND).exp());
+    if top < 0.0 {
+        -band(-top)
+    } else if top > most {
+        most + band(top - most)
+    } else {
+        top
+    }
+}
+
+/// Where a line `height` tall, its middle at `middle`, lands among lines
+/// `others` tall, its room at `slot` now: a neighbour makes room once the
+/// middle passed its own by 4 px, so a hesitant hand does not make them
+/// flicker.
+pub fn slot_of(others: &[f32], height: f32, slot: usize, middle: f32) -> usize {
+    let mut slot = slot.min(others.len());
+    let top_of = |slot: usize, j: usize| {
+        others[..j].iter().sum::<f32>() + if j >= slot { height } else { 0.0 }
+    };
+    for _ in 0..=others.len() {
+        if slot > 0 {
+            let j = slot - 1;
+            if middle < top_of(slot, j) + others[j] / 2.0 - HYSTERESIS {
+                slot -= 1;
+                continue;
+            }
+        }
+        if slot < others.len() {
+            let j = slot;
+            if middle > top_of(slot, j) + others[j] / 2.0 + HYSTERESIS {
+                slot += 1;
+                continue;
+            }
+        }
+        break;
+    }
+    slot
+}
+
 /// The tasks that move, in their order, with their titles: open, staying.
 fn movable(lines: &Lines) -> Vec<(TaskId, String)> {
     lines
@@ -1478,6 +1527,24 @@ impl Words {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_neighbour_makes_room_past_its_middle_by_4_px_and_the_ends_band() {
+        // Five others of 30 px, the held line 30 px, its room 4th (90).
+        let others = [30.0; 5];
+        // Its middle at 105 (its room's): it stays.
+        assert_eq!(slot_of(&others, 30.0, 3, 105.0), 3);
+        // Over the 3rd's middle (75) by 3 px: not yet; by 5: it makes room.
+        assert_eq!(slot_of(&others, 30.0, 3, 72.0), 3);
+        assert_eq!(slot_of(&others, 30.0, 3, 70.0), 2);
+        // Thrown to the top in one move: first.
+        assert_eq!(slot_of(&others, 30.0, 3, -10.0), 0);
+        assert_eq!(slot_of(&others, 30.0, 0, 200.0), 5);
+        // Past the ends, 18 px at most.
+        assert_eq!(banded(40.0, 120.0), 40.0);
+        assert!(banded(-1000.0, 120.0) >= -18.0 && banded(-10.0, 120.0) < 0.0);
+        assert!(banded(1000.0, 120.0) <= 138.0);
+    }
 
     #[test]
     fn its_words_in_french_and_english() {

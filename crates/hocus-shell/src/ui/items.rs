@@ -192,6 +192,17 @@ pub trait Items {
         None
     }
 
+    /// How the pointer looks at `at` on a surface at `bounds`, if not as
+    /// the kit has it (a line held by the hand: `grabbing`).
+    fn look(
+        &self,
+        _state: &Self::State,
+        _bounds: Rectangle,
+        _at: Option<Point>,
+    ) -> Option<mouse::Interaction> {
+        None
+    }
+
     /// The pointer onto `on` (the bar's frame), off every control with
     /// none: what the surface shows besides (a tooltip).
     fn hovered(&self, _state: &mut Self::State, _on: Option<(Item, Rectangle)>) {}
@@ -417,9 +428,12 @@ impl<P: Items> canvas::Program<Message> for Surface<P> {
     fn mouse_interaction(
         &self,
         state: &Self::State,
-        _bounds: Rectangle,
+        bounds: Rectangle,
         _cursor: mouse::Cursor,
     ) -> mouse::Interaction {
+        if let Some(look) = self.0.look(&state.inner, bounds, state.pointer) {
+            return look;
+        }
         if state.hover.is_some() {
             mouse::Interaction::Pointer
         } else {

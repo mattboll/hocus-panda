@@ -52,7 +52,7 @@ use crate::{
     field::view::{Look as FieldLook, Style},
     levels::draw::{DIM, FAINT, HOVER, MANROPE, MANROPE_BOLD, TEXT},
     tasks::{
-        self, At, FIELD_ROWS, Key, Lines, Look, POPOVER_LINES, Words,
+        self, At, FIELD_ROWS, Key, LIFT_FROM, Lines, Look, POPOVER_LINES, Words, banded,
         draw::{
             FIELD_BORDER, FIELD_FILL, POPOVER_LIFT, TITLE_ROW, lifted, plus, tick_box, title,
             title_rows, unmoved, unsaved,
@@ -102,12 +102,6 @@ const MORE: f32 = 24.0;
 const MORE_TEXT: f32 = 12.5;
 /// A refused move's label: 12 px.
 const UNMOVED: f32 = 12.0;
-/// The hand lifts a line past 4 px (the Settings' screens' threshold); a
-/// neighbour makes room once the line's middle passed its own by 4 px.
-const LIFT_FROM: f32 = 4.0;
-const HYSTERESIS: f32 = 4.0;
-/// Past the first or last slot, a line follows the hand 18 px at most.
-const BAND: f32 = 18.0;
 /// The list scrolls itself up to 600 px/s, the deeper the faster.
 const SCROLL: f32 = 600.0;
 /// What the lifted line's shadow may draw past it.
@@ -652,48 +646,6 @@ fn lifted_of<'a>(
     )
 }
 
-/// A line's top `top` in the list, `most` its lowest: past the ends, it
-/// follows the hand less and less, 18 px at most (spec §2.2).
-fn banded(top: f32, most: f32) -> f32 {
-    let band = |d: f32| BAND * (1.0 - (-0.3 * d / BAND).exp());
-    if top < 0.0 {
-        -band(-top)
-    } else if top > most {
-        most + band(top - most)
-    } else {
-        top
-    }
-}
-
-/// Where a line `height` tall, its middle at `middle`, lands among lines
-/// `others` tall, its room at `slot` now: a neighbour makes room once the
-/// middle passed its own by 4 px, so a hesitant hand does not make them
-/// flicker.
-fn slot_of(others: &[f32], height: f32, slot: usize, middle: f32) -> usize {
-    let mut slot = slot.min(others.len());
-    let top_of = |slot: usize, j: usize| {
-        others[..j].iter().sum::<f32>() + if j >= slot { height } else { 0.0 }
-    };
-    for _ in 0..=others.len() {
-        if slot > 0 {
-            let j = slot - 1;
-            if middle < top_of(slot, j) + others[j] / 2.0 - HYSTERESIS {
-                slot -= 1;
-                continue;
-            }
-        }
-        if slot < others.len() {
-            let j = slot;
-            if middle > top_of(slot, j) + others[j] / 2.0 + HYSTERESIS {
-                slot += 1;
-                continue;
-            }
-        }
-        break;
-    }
-    slot
-}
-
 /// A task's line: its box, a button, and its title (struck through when
 /// ticked, "Pas enregistré" in its place when a change was refused, over
 /// it once the line is back when a move was), `slid` its slide if it
@@ -946,7 +898,7 @@ fn hold(hold: Hold) {
                 // Where the hand has it, not where it is drawn past the
                 // ends: the first slot is the hand's above the first line.
                 let top = at.y - lift.grab.y;
-                let slot = slot_of(&others, lift.height, lift.slot, top + lift.height / 2.0);
+                let slot = tasks::slot_of(&others, lift.height, lift.slot, top + lift.height / 2.0);
                 if slot != lift.slot {
                     tracing::debug!(task = ?lift.key, slot, "a task held makes room");
                     lift.slot = slot;
@@ -1077,24 +1029,6 @@ mod tests {
         assert_eq!(field.list.map(|l| l.0.y), Some(HEADER_TOP + HEADER + 38.0));
         let none = lay_out(&lines(0), false, words);
         assert!(none.empty.is_some() && none.list.is_none());
-    }
-
-    #[test]
-    fn a_neighbour_makes_room_past_its_middle_by_4_px_and_the_ends_band() {
-        // Five others of 30 px, the held line 30 px, its room 4th (90).
-        let others = [30.0; 5];
-        // Its middle at 105 (its room's): it stays.
-        assert_eq!(slot_of(&others, 30.0, 3, 105.0), 3);
-        // Over the 3rd's middle (75) by 3 px: not yet; by 5: it makes room.
-        assert_eq!(slot_of(&others, 30.0, 3, 72.0), 3);
-        assert_eq!(slot_of(&others, 30.0, 3, 70.0), 2);
-        // Thrown to the top in one move: first.
-        assert_eq!(slot_of(&others, 30.0, 3, -10.0), 0);
-        assert_eq!(slot_of(&others, 30.0, 0, 200.0), 5);
-        // Past the ends, 18 px at most.
-        assert_eq!(banded(40.0, 120.0), 40.0);
-        assert!(banded(-1000.0, 120.0) >= -18.0 && banded(-10.0, 120.0) < 0.0);
-        assert!(banded(1000.0, 120.0) <= 138.0);
     }
 
     #[test]

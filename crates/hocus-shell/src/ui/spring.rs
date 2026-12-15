@@ -75,11 +75,6 @@ impl Spring {
         }
     }
 
-    /// Its target.
-    pub fn target(&self) -> f32 {
-        self.target
-    }
-
     /// Its value at `now`.
     pub fn value(&self, now: Instant) -> f32 {
         self.target + self.solve(now).0
@@ -94,19 +89,6 @@ impl Spring {
     pub fn rests(&self, now: Instant) -> bool {
         let (d, v) = self.solve(now);
         d.abs() < self.eps && v.abs() < self.eps
-    }
-
-    /// Sent to `target` from where it is at `now`, as fast as it goes:
-    /// a key held retargets it, nothing queued.
-    pub fn to(&mut self, target: f32, kind: Kind, now: Instant) {
-        let (x, v) = (self.value(now), self.velocity(now));
-        *self = Self::from(x, v, target, kind, self.eps, now);
-    }
-
-    /// At `x` at once, at rest: a cut (reduced motion, a shell on the
-    /// CPU).
-    pub fn cut(&mut self, x: f32, now: Instant) {
-        *self = Self::at(x, self.eps, now);
     }
 
     /// Its distance from its target and its velocity at `now`, solved.
@@ -165,19 +147,5 @@ mod tests {
             .fold(f32::MAX, f32::min);
         assert!(least < 0.0 && least > -2.0, "{least}");
         assert!(s.rests(after(now, 500)));
-    }
-
-    #[test]
-    fn a_retarget_keeps_where_it_is_and_how_fast() {
-        let now = Instant::now();
-        let mut s = Spring::from(0.0, 0.0, 30.0, LAND, PX, now);
-        let mid = after(now, 50);
-        let (x, v) = (s.value(mid), s.velocity(mid));
-        s.to(60.0, LAND, mid);
-        assert!((s.value(mid) - x).abs() < 1e-3);
-        assert!((s.velocity(mid) - v).abs() < 1e-2);
-        assert_eq!(s.target(), 60.0);
-        s.cut(10.0, mid);
-        assert!(s.rests(mid) && s.value(mid) == 10.0);
     }
 }
