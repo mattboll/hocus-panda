@@ -238,3 +238,49 @@ fn a_slide_swings_the_ears_then_they_settle() {
     assert!(actor.body.ear_l.x.abs() > 0.5, "{:?}", actor.body.ear_l);
     assert!(moves_for(&mut actor) < Duration::from_secs(4));
 }
+
+#[test]
+fn a_leave_waves_bows_falls_out_and_is_gone() {
+    let mut actor = Actor::still(Mood::Working);
+    actor.leave();
+    // It waves in the wink pose, still in its place.
+    // A step is at most 0.1 s: stepped by frames.
+    let at = |actor: &mut Actor, secs: f32| {
+        for _ in 0..(secs / FRAME.as_secs_f32()).round() as u32 {
+            actor.step(FRAME);
+        }
+        actor.frame(Dress::Plain)
+    };
+    let waving = at(&mut actor, 1.0).expect("it waves");
+    assert_eq!(actor.mood(), Mood::Wink);
+    assert!(waving.lift.abs() < 1.0 && waving.alpha > 0.99, "{waving:?}");
+    // Out of its row by 2.3 s, faded: the row then folds.
+    let falling = at(&mut actor, 1.3).expect("it falls");
+    assert!(falling.lift > FALL_FADE * 0.8, "{}", falling.lift);
+    assert!(falling.alpha < 0.2, "{}", falling.alpha);
+    let lasts = 2.3 + moves_for(&mut actor).as_secs_f32();
+    assert!((lasts - 2.4).abs() < 0.05, "a leave {lasts}");
+    assert!(actor.gone());
+    assert_eq!(actor.frame(Dress::Plain), None);
+    // Gone, the wave lifts it no more.
+    actor.lift(10.5);
+    assert!(!actor.moves());
+}
+
+#[test]
+fn the_wave_lifts_it_once_then_it_rests() {
+    let mut actor = Actor::still(Mood::Working);
+    // 3.5 px at a 42 px panda.
+    actor.lift(3.5 * 3.0);
+    let mut top: f32 = 0.0;
+    for _ in 0..30 {
+        actor.step(Duration::from_millis(10));
+        if let Some(f) = actor.frame(Dress::Plain) {
+            top = top.min(f.lift);
+        }
+    }
+    assert!((top + 10.5).abs() < 0.6, "lifted {top}");
+    let lasts = moves_for(&mut actor).as_secs_f32();
+    assert!(lasts < 2.0, "a lift {lasts}");
+    assert_eq!(actor.frame(Dress::Plain), None);
+}

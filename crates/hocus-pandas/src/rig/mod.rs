@@ -411,7 +411,23 @@ enum Act {
     Pump,
     /// Its burst, after an arrival has looked round.
     Burst,
+    /// Leaving: it bows, then hops out of its row and falls, then is gone.
+    Bow,
+    FallOut,
+    Gone,
 }
+
+/// Whether it is in its row, falling out of it (leaving), or gone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Exit {
+    Here,
+    Falling,
+    Gone,
+}
+
+/// How far below its place a panda falling out of its row is gone
+/// (drawing units): it fades over that.
+const FALL_FADE: f32 = 30.0;
 
 /// The props' own motion (the pass 1 burst's, kept for the drawing's
 /// props only): since when, for how long.
@@ -483,6 +499,7 @@ pub struct Actor {
     /// its gravity is then.
     landed: Option<u32>,
     gravity: f32,
+    exit: Exit,
 }
 
 /// What [`Actor::base`] gives: the arms' targets, their layers, the hat's
@@ -534,6 +551,7 @@ impl Actor {
             push: 0.0,
             landed: None,
             gravity: 1.0,
+            exit: Exit::Here,
         };
         actor.rest();
         actor
@@ -551,11 +569,17 @@ impl Actor {
     /// Its mood becomes `to`: the change's choreography, tuned for it;
     /// the same mood replays it ([`Actor::replay`]).
     pub fn change(&mut self, to: Mood) {
-        let from = self.mood;
-        if from == to {
+        if self.mood == to {
             self.replay();
             return;
         }
+        self.become_(to, true);
+    }
+
+    /// Its mood becomes `to` (another), hopping if `hop` and the mood
+    /// hops.
+    fn become_(&mut self, to: Mood, hop: bool) {
+        let from = self.mood;
         let timing = if to == Mood::Resting {
             &TO_REST
         } else if from == Mood::Resting {
@@ -594,7 +618,9 @@ impl Actor {
             }
             _ => {
                 let apex = if to == Mood::Done { HOP * 1.6 } else { HOP };
-                self.jump(apex, timing.antic);
+                if hop {
+                    self.jump(apex, timing.antic);
+                }
                 match to {
                     Mood::Waiting => {
                         self.hold(Key::LookY, -0.55, 0.2, 2.4, 0.25);
@@ -642,6 +668,39 @@ impl Actor {
         if acc.abs() > 60.0 {
             self.moving = true;
         }
+    }
+
+    /// Its agent left: it takes the wink pose and waves its hat (1.35 s),
+    /// bows (0.25 s), hops and falls out of its place, fading over its
+    /// height, gone by 2.4 s; it does not come back ([`Actor::gone`]).
+    pub fn leave(&mut self) {
+        if self.mood == Mood::Wink {
+            self.start_burst(0.1);
+        } else {
+            self.become_(Mood::Wink, false);
+        }
+        self.hold(Key::LookX, -0.3, 0.3, 1.3, 0.2);
+        self.after(1.35, Act::Bow);
+        self.after(1.65, Act::FallOut);
+        self.after(2.4, Act::Gone);
+        self.moving = true;
+    }
+
+    /// Whether it left (fell out of its place): nothing of it is drawn.
+    pub fn gone(&self) -> bool {
+        self.exit == Exit::Gone
+    }
+
+    /// The halo's wave lifts it `height` drawing units (§6): it hops
+    /// that high, its ears flapping.
+    pub fn lift(&mut self, height: f32) {
+        if self.exit != Exit::Here {
+            return;
+        }
+        self.vy = -(2.0 * GRAVITY * self.gravity * height).sqrt();
+        self.air = true;
+        self.kick_ears(-140.0);
+        self.moving = true;
     }
 
     /// It arrives: it drops into its place from `height` units above
@@ -728,6 +787,20 @@ impl Actor {
             Act::Pump => {
                 self.body.arm_l.v += 120.0;
                 self.body.arm_r.v -= 120.0;
+            }
+            Act::Bow => {
+                self.hold(Key::Neck, 3.0, 0.0, 0.25, 0.12);
+                self.hold(Key::Squash, -0.06, 0.0, 0.25, 0.12);
+            }
+            Act::FallOut => {
+                self.vy = -(2.0 * GRAVITY * HOP * 1.4).sqrt();
+                self.air = true;
+                self.exit = Exit::Falling;
+            }
+            // Nothing of it is seen any more: nothing moves.
+            Act::Gone => {
+                self.exit = Exit::Gone;
+                self.rest();
             }
         }
     }
@@ -963,7 +1036,7 @@ impl Actor {
         if self.air {
             self.vy += GRAVITY * self.gravity * h;
             self.y += self.vy * h;
-            if self.y >= 0.0 && self.vy > 0.0 {
+            if self.y >= 0.0 && self.vy > 0.0 && self.exit == Exit::Here {
                 self.y = 0.0;
                 self.body.squash.v -= self.vy * 0.016;
                 self.body.neck.v += self.vy * 0.05;
@@ -1045,6 +1118,9 @@ impl Actor {
         self.later.clear();
         (self.y, self.vy, self.air, self.vy_before) = (0.0, 0.0, false, 0.0);
         (self.push, self.landed, self.gravity) = (0.0, None, 1.0);
+        if self.exit == Exit::Falling {
+            self.exit = Exit::Gone;
+        }
         self.body = Body::new();
         for (i, (arm, raw)) in self.arms.iter_mut().zip(c.arms).enumerate() {
             let p = polar(i, raw);
@@ -1064,7 +1140,7 @@ impl Actor {
     /// Its frame while it moves, in `dress`; none at rest (its still
     /// drawing, [`Mood::still`], is drawn).
     pub fn frame(&self, dress: Dress) -> Option<Drawn> {
-        self.moving.then(|| self.draw(dress))
+        (self.moving && self.exit != Exit::Gone).then(|| self.draw(dress))
     }
 
     /// Its drawing now, at rest or not.
@@ -1341,9 +1417,15 @@ impl Actor {
         }
         w.push("</svg>");
         let dim = |m: Mood| if m == Mood::Resting { ASLEEP } else { 1.0 };
+        // Falling out of its row, it fades over its height.
+        let out = match self.exit {
+            Exit::Here => 1.0,
+            Exit::Falling => (1.0 - self.y.max(0.0) / FALL_FADE).clamp(0.0, 1.0),
+            Exit::Gone => 0.0,
+        };
         Drawn {
             svg: dress.tint(&w.0),
-            alpha: lerp(dim(base.from), dim(base.to), self.share(|t| t.dim)),
+            alpha: lerp(dim(base.from), dim(base.to), self.share(|t| t.dim)) * out,
             lift: self.y,
         }
     }

@@ -112,6 +112,23 @@ const DOT_BACKGROUND: Ink = Ink::Dark(rgb(0x4C9AFF));
 const DOT_RESTING: Ink = Ink::Dark(rgb(0x5E5E5E));
 /// Resting on a row this long shows its tooltip (as Today's lines).
 const TIP: Duration = Duration::from_millis(600);
+/// The halo's wave (§6): its band runs down the bar in 600 ms on this
+/// curve, from 20 % of the bar's height above it to 20 % under it (its
+/// middle's way); it lifts each row's panda as it passes (#946), the
+/// waiting agent's higher.
+const WAVE: Duration = Duration::from_millis(600);
+const WAVE_CURVE: (f32, f32, f32, f32) = (0.3, 0.6, 0.3, 1.0);
+const LIFT: f32 = 3.5;
+const LIFT_WAITING: f32 = 6.0;
+/// The mini form (#946): its badge pops on a spring (4 Hz, damped 0.35,
+/// pushed at 9 a second: 8 % of its size a unit) when its count changes,
+/// still by 750 ms; the waiting square opens in 320 ms on the bar's width
+/// curve, its panda dropping in from 40 px.
+const POP: Duration = Duration::from_millis(750);
+const POP_SCALE: f32 = 0.08;
+const SQUARE: Duration = Duration::from_millis(320);
+const WIDTH_CURVE: (f32, f32, f32, f32) = (0.2, 0.9, 0.25, 1.08);
+const SQUARE_DROP: f32 = 40.0;
 /// The rows' motion: the slide, the fades and the tint, the hop.
 const SLIDE: Duration = Duration::from_millis(450);
 const SLIDE_CURVE: (f32, f32, f32, f32) = (0.2, 0.9, 0.25, 1.0);
@@ -497,6 +514,50 @@ pub struct State {
     /// The mini item's waiting agent as last drawn, once it drew.
     mini_waiting: Option<u64>,
     primed_mini: bool,
+    /// The rows kept for agents that left, their pandas leaving (#946).
+    left: HashSet<u64>,
+    /// The halo's wave over the group while it runs, and the reminders
+    /// seen (none before the first draw).
+    wave: Option<Wave>,
+    reminders: Option<u64>,
+    /// The mini item's badge as last drawn, since when it pops, and since
+    /// when its waiting square opens (#946).
+    badge: Option<String>,
+    popped: Option<Instant>,
+    square: Option<Instant>,
+}
+
+/// The badge's pop `t` s after its count changed: how much bigger it is
+/// (a unit is [`POP_SCALE`] of its size), a spring pushed from rest.
+fn pop(t: f32) -> f32 {
+    let (omega, zeta, push) = (std::f32::consts::TAU * 4.0, 0.35_f32, 9.0);
+    let damped = omega * (1.0 - zeta * zeta).sqrt();
+    push / damped * (-zeta * omega * t).exp() * (damped * t).sin()
+}
+
+/// The halo's wave running over the group (§6, #946).
+#[derive(Debug, Clone)]
+struct Wave {
+    since: Instant,
+    /// The waiting agent it runs for: lifted higher, its burst replayed.
+    of: u64,
+    /// The bar's height, and the group's top in it.
+    bar: f32,
+    top: f32,
+    /// The rows it lifted.
+    lifted: HashSet<u64>,
+    /// The secretary rings and hops as it passes her: for an agent that
+    /// started waiting, not for a reminder.
+    rings: bool,
+}
+
+impl Wave {
+    /// Its band's middle at `now`, from the group's top.
+    fn middle(&self, now: Instant) -> f32 {
+        let t = now.saturating_duration_since(self.since).as_secs_f32() / WAVE.as_secs_f32();
+        let k = bezier(WAVE_CURVE, t.min(1.0));
+        -0.2 * self.bar + 1.4 * self.bar * k - self.top
+    }
 }
 
 /// The secretary's motion at `t` since someone started waiting: her hop
@@ -783,13 +844,23 @@ impl State {
         // Those going under the "+ N" line (still running) fade out there.
         self.leaving
             .retain(|(row, _)| !layout.rows.iter().any(|r| r.id == row.id));
+        let mut folded = HashSet::new();
         for was in &before {
-            if layout.rows.iter().any(|r| r.id == was.id) || !self.agents.contains(&was.id) {
+            if layout.rows.iter().any(|r| r.id == was.id) {
+                continue;
+            }
+            // A row kept for an agent that left folds where it is.
+            let folds = self.left.remove(&was.id);
+            if !folds && !self.agents.contains(&was.id) {
                 continue;
             }
             let (y, tint, alpha) = drawn(was, self.moving.get(&was.id));
             let mut gone = was.clone();
-            gone.rect.y = hidden_y(layout);
+            if folds {
+                folded.insert(was.id);
+            } else {
+                gone.rect.y = hidden_y(layout);
+            }
             self.leaving.push((
                 gone,
                 Moving {
@@ -803,7 +874,10 @@ impl State {
             ));
         }
         self.leaving
-            .retain(|(row, _)| self.agents.contains(&row.id));
+            .retain(|(row, _)| self.agents.contains(&row.id) || folded.contains(&row.id));
+        // One that came back is no longer leaving.
+        self.left
+            .retain(|id| !self.agents.contains(id) && layout.rows.iter().any(|r| r.id == *id));
         self.moving = moving;
         if !changed.is_empty() || !self.leaving.is_empty() {
             tracing::debug!(rows = ?changed, leaving = self.leaving.len(), "the agents' rows move");
@@ -812,16 +886,101 @@ impl State {
 
     /// The agents waiting are `waiting` at `now`: when one started (not
     /// as the group first draws), the secretary radiates, if `motion`.
-    fn saw_waiting(&mut self, waiting: HashSet<u64>, now: Instant, motion: bool) {
-        let started = self
-            .waiting
-            .as_ref()
-            .is_some_and(|before| waiting.iter().any(|id| !before.contains(id)));
-        if started && motion {
-            tracing::debug!(waiting = waiting.len(), "the secretary radiates");
-            self.radiating = Some(now);
+    /// The halo's wave runs over it then (§6): it lifts the pandas, and
+    /// she radiates as it passes her (#946).
+    fn saw_waiting(
+        &mut self,
+        waiting: HashSet<u64>,
+        now: Instant,
+        motion: bool,
+        (bar, top): (f32, f32),
+    ) {
+        let started = self.waiting.as_ref().and_then(|before| {
+            waiting
+                .iter()
+                .filter(|id| !before.contains(id))
+                .min()
+                .copied()
+        });
+        if let Some(of) = started
+            && motion
+        {
+            tracing::debug!(
+                waiting = waiting.len(),
+                "the halo's wave runs over the pandas"
+            );
+            self.wave(of, now, (bar, top), true);
         }
         self.waiting = Some(waiting);
+    }
+
+    /// In the mini form, agent `id` is the first to wait at `now`: the
+    /// square opens and its panda drops into it from 40 px (#946).
+    fn drop_in(&mut self, id: u64, now: Instant) {
+        tracing::debug!(id, "the mini item's waiting square opens");
+        self.square = Some(now);
+        let mut actor = Actor::still(pandas::mood(Look::Waiting));
+        actor.arrive(SQUARE_DROP * PANDA_BOX.0 / MINI_PANDA);
+        self.pandas.insert(id, Rigged { actor, at: now });
+    }
+
+    /// The halo's wave runs from `now` for waiting agent `of` over a bar
+    /// `bar` px tall, the group `top` px under its top; `rings`: the
+    /// secretary radiates as it passes her.
+    fn wave(&mut self, of: u64, now: Instant, (bar, top): (f32, f32), rings: bool) {
+        self.wave = Some(Wave {
+            since: now,
+            of,
+            bar,
+            top,
+            lifted: HashSet::new(),
+            rings,
+        });
+    }
+
+    /// The wave at `now`: the pandas whose row's middle it passed are
+    /// lifted, the secretary radiates as it passes her.
+    fn waved(&mut self, now: Instant, lively: bool) {
+        let Some(wave) = self.wave.as_mut() else {
+            return;
+        };
+        let middle = wave.middle(now);
+        if wave.rings && middle >= HEADER / 2.0 {
+            wave.rings = false;
+            tracing::debug!("the secretary radiates");
+            self.radiating = Some(now);
+        }
+        for row in &self.rows {
+            // In the background it stays calm (#831).
+            if wave.lifted.contains(&row.id)
+                || middle < row.rect.center_y()
+                || row.look == Look::Background
+                || !lively
+            {
+                continue;
+            }
+            wave.lifted.insert(row.id);
+            let size = if row.card() { CARD_PANDA } else { PANDA };
+            let px = if row.id == wave.of {
+                LIFT_WAITING
+            } else {
+                LIFT
+            };
+            let rigged = self.pandas.entry(row.id).or_insert_with(|| Rigged {
+                actor: Actor::still(pandas::mood(row.look)),
+                at: now,
+            });
+            rigged.actor.lift(px * PANDA_BOX.0 / size);
+            if row.id == wave.of {
+                rigged.actor.replay();
+            }
+        }
+        if now.saturating_duration_since(wave.since) >= WAVE {
+            if wave.rings {
+                self.radiating = Some(now);
+            }
+            self.wave = None;
+        }
     }
 
     /// Agent `id`'s panda plays its mood again from `now` (the pointer
@@ -851,6 +1010,17 @@ impl State {
         actor.arrive(ARRIVAL * PANDA_BOX.0 / size);
         tracing::debug!(id, "a panda arrives");
         self.pandas.insert(id, Rigged { actor, at: now });
+    }
+
+    /// Agent `id` left at `now`: its row stays, its panda waves, bows,
+    /// hops and falls out of it (#946).
+    fn leave(&mut self, id: u64, look: Look, now: Instant) {
+        self.left.insert(id);
+        let rigged = self.pandas.entry(id).or_insert_with(|| Rigged {
+            actor: Actor::still(pandas::mood(look)),
+            at: now,
+        });
+        rigged.actor.leave();
     }
 
     /// Every other panda of the group looks toward agent `id`'s row at
@@ -949,6 +1119,20 @@ impl State {
         if lively {
             self.slide(now);
         }
+        self.waved(now, lively);
+        let over = |since: &mut Option<Instant>, lasts: Duration| {
+            if since.is_some_and(|s| now.saturating_duration_since(s) >= lasts) {
+                *since = None;
+            }
+        };
+        over(&mut self.popped, POP);
+        over(&mut self.square, SQUARE);
+        // A row kept for an agent that left folds once its time is up.
+        if !self.left.is_empty()
+            && (super::left_due(now) || self.left.iter().any(|&id| !super::leaving(id)))
+        {
+            stale();
+        }
         if self
             .radiating
             .is_some_and(|since| !secretary_moves(since, now))
@@ -956,6 +1140,10 @@ impl State {
             self.radiating = None;
         }
         !self.moving.is_empty()
+            || self.wave.is_some()
+            || self.popped.is_some()
+            || self.square.is_some()
+            || !self.left.is_empty()
             || !self.leaving.is_empty()
             || self.radiating.is_some()
             || !self.pandas.is_empty()
@@ -1019,17 +1207,49 @@ impl<Message> canvas::Program<Message> for Group {
                                 }
                             }
                         }
+                        // A row whose agent left stays as its panda leaves.
+                        let gone: Vec<(u64, Look)> = layout
+                            .rows
+                            .iter()
+                            .filter(|r| {
+                                !state.agents.contains(&r.id)
+                                    && !crate::mcp::is_row(r.id)
+                                    && !state.left.contains(&r.id)
+                                    && super::leaving(r.id)
+                            })
+                            .map(|r| (r.id, r.look))
+                            .collect();
+                        for (id, look) in gone {
+                            state.leave(id, look, *now);
+                        }
                     }
                     // The mini item's waiting panda plays as it arrives.
                     let mini = layout.mini.as_ref().and_then(|m| m.waiting).map(|w| w.0);
+                    // The first drops into its square as it opens, the
+                    // next hops in (#946).
                     if let Some(id) = mini
                         && self.lively()
                         && state.primed_mini
                         && state.mini_waiting != Some(id)
                     {
-                        state.play(id, Look::Waiting, *now);
+                        if state.mini_waiting.is_none() && self.alone() == Some(Form::Mini) {
+                            state.drop_in(id, *now);
+                        } else {
+                            state.play(id, Look::Waiting, *now);
+                        }
                     }
                     state.mini_waiting = mini;
+                    // Its badge pops as its count changes.
+                    let badge = layout
+                        .mini
+                        .as_ref()
+                        .and_then(|m| m.badge.as_ref())
+                        .map(|b| b.text.clone());
+                    if state.primed_mini && badge.is_some() && badge != state.badge && self.lively()
+                    {
+                        state.popped = Some(*now);
+                    }
+                    state.badge = badge;
                     state.primed_mini = true;
                     let waiting: HashSet<u64> = said
                         .agents
@@ -1038,8 +1258,22 @@ impl<Message> canvas::Program<Message> for Group {
                         .map(|a| a.id)
                         .collect();
                     if state.waiting.as_ref() != Some(&waiting) {
-                        state.saw_waiting(waiting, *now, self.motion && layout.height > 0.0);
+                        state.saw_waiting(
+                            waiting,
+                            *now,
+                            self.motion && layout.height > 0.0,
+                            self.wave_room(),
+                        );
                     }
+                    // The halo's reminder runs its wave again.
+                    let (reminders, of) = super::reminders();
+                    if state.reminders.is_some_and(|seen| seen != reminders)
+                        && self.motion
+                        && layout.height > 0.0
+                    {
+                        state.wave(of, *now, self.wave_room(), false);
+                    }
+                    state.reminders = Some(reminders);
                 }
                 if state
                     .hover
@@ -1186,6 +1420,12 @@ fn said(text: &str, at: Point, size: f32, colour: Color, align: Alignment) -> ca
 impl Group {
     /// Whether its pandas play their moods (#649): with motion, and not
     /// in power saver.
+    /// The bar's height and the group's top in it, for the halo's wave.
+    fn wave_room(&self) -> (f32, f32) {
+        let bar = popover::with(|c| c.bar_height(&self.bar));
+        (bar, top(&self.bar, Form::Full))
+    }
+
     fn lively(&self) -> bool {
         self.motion && pandas::lively()
     }
@@ -1291,7 +1531,8 @@ impl Group {
             items.push((Item::AnotherTool, at(card.another)));
             items.push((Item::Decline, at(card.decline)));
         }
-        for row in &layout.rows {
+        // A row kept for an agent that left (#946) is no item.
+        for row in layout.rows.iter().filter(|r| !super::leaving(r.id)) {
             // An MCP agent's row opens its journal (docs/design/mcp.md).
             let item = if crate::mcp::is_row(row.id) {
                 Item::Journal
@@ -1349,6 +1590,16 @@ impl Group {
         // pointer.
         if let Some((id, square)) = mini.waiting {
             let square = at(square);
+            // Opening, it grows from its top and fades in.
+            let open = state.square.map_or(1.0, |since| {
+                let t = now.saturating_duration_since(since).as_secs_f32() / SQUARE.as_secs_f32();
+                bezier(WIDTH_CURVE, t.min(1.0))
+            });
+            let alpha = alpha * (open * 1.5).min(1.0);
+            let square = Rectangle::new(
+                square.position(),
+                Size::new(square.width, square.height * open.min(1.0)),
+            );
             f.fill(
                 &kit::rounded(square, MINI_RADIUS),
                 faded(WAITING.1, alpha * 0.14 / WAITING.1.a),
@@ -1367,7 +1618,17 @@ impl Group {
         }
         if let Some(badge) = &mini.badge {
             let rect = at(badge.rect);
-            let rect = Rectangle::new(Point::new(rect.x, rect.y + hop), rect.size());
+            let grown = state.popped.map_or(0.0, |since| {
+                POP_SCALE * pop(now.saturating_duration_since(since).as_secs_f32())
+            });
+            let size = Size::new(rect.width * (1.0 + grown), rect.height * (1.0 + grown));
+            let rect = Rectangle::new(
+                Point::new(
+                    rect.center_x() - size.width / 2.0,
+                    rect.center_y() - size.height / 2.0 + hop,
+                ),
+                size,
+            );
             let ringed = Rectangle::new(
                 Point::new(rect.x - BADGE_RING, rect.y - BADGE_RING),
                 Size::new(
@@ -1712,7 +1973,12 @@ impl Group {
                     Some(_) => Rectangle::new(Point::new(place.x, place.y - hop), place.size()),
                     None => place,
                 };
-                draw_rigged(f, place, row.look, rigged, asleep, shown);
+                // An agent that left: once its panda fell out, none.
+                let fell =
+                    !state.agents.contains(&row.id) && !rigged.is_some_and(|r| r.actor.moves());
+                if !fell {
+                    draw_rigged(f, place, row.look, rigged, asleep, shown);
+                }
             } else {
                 // Its dot in the panda's place, hopping as it would.
                 f.fill(
@@ -2208,6 +2474,104 @@ mod tests {
         state.tick(now + Duration::from_millis(16));
         assert!(state.pandas.get(&1).is_some_and(|r| r.actor.moves()));
         assert!(still_by(&mut state, now, 32) < 4000);
+    }
+
+    #[test]
+    fn a_row_whose_agent_left_stays_as_its_panda_leaves_then_folds_in_place() {
+        let now = Instant::now();
+        let both = laid(&[(1, Look::Working, 0.0), (2, Look::Working, 46.0)]);
+        let mut state = State::default();
+        state.follow(&both, HashSet::from([1, 2]), now, true);
+        // Agent 2 left: its row is still laid out, its panda leaves.
+        state.follow(&both, HashSet::from([1]), now, true);
+        state.leave(2, Look::Working, now);
+        let actor = &state.pandas.get(&2).expect("rigged").actor;
+        assert_eq!(actor.mood(), hocus_pandas::Mood::Wink);
+        assert!(state.tick(now + Duration::from_millis(16)));
+        // Its row folds where it was, fading; the one below it slides.
+        let later = now + super::super::LEAVE;
+        state.follow(
+            &laid(&[(1, Look::Working, 0.0)]),
+            HashSet::from([1]),
+            later,
+            true,
+        );
+        assert!(state.left.is_empty());
+        let folding: Vec<(u64, f32)> = state
+            .leaving
+            .iter()
+            .map(|(row, m)| (row.id, m.from_y))
+            .collect();
+        assert_eq!(folding, [(2, 46.0)]);
+        assert!(still_by(&mut state, later, 16) < 3000);
+        assert!(state.leaving.is_empty());
+    }
+
+    #[test]
+    fn the_halos_wave_lifts_each_row_once_the_waiting_one_higher() {
+        let now = Instant::now();
+        let mut state = State {
+            rows: laid(&[
+                (1, Look::Working, 50.0),
+                (2, Look::Working, 96.0),
+                (3, Look::Working, 142.0),
+                (4, Look::Background, 188.0),
+            ])
+            .rows,
+            ..State::default()
+        };
+        // A bar 760 px tall, the group 300 px under its top.
+        state.wave(2, now, (760.0, 300.0), true);
+        let mut top: HashMap<u64, f32> = HashMap::new();
+        let (mut t, mut radiated) = (0, false);
+        while state.tick(now + Duration::from_millis(t)) && t < 6000 {
+            radiated |= state.radiating.is_some();
+            for (id, r) in &state.pandas {
+                if let Some(f) = r.actor.frame(crate::pandas::Dress::Plain) {
+                    let low = top.entry(*id).or_insert(0.0);
+                    *low = low.min(f.lift);
+                }
+            }
+            t += 16;
+        }
+        assert!(t < 6000, "{t} ms");
+        // In drawing units: 3.5 px and 6 px at a 42 px panda, the waiting
+        // one's own burst's hop on top of it; not the one in the
+        // background (#831).
+        let lift = |id| top.get(&id).copied().unwrap_or(0.0);
+        assert!((lift(1) + 3.5 * 3.0).abs() < 1.0, "{}", lift(1));
+        assert!((lift(3) + 3.5 * 3.0).abs() < 1.0, "{}", lift(3));
+        assert!(lift(2) < lift(1) - 3.0, "{}", lift(2));
+        assert_eq!(lift(4), 0.0);
+        // She radiated as it passed her, and it is over.
+        assert!(radiated);
+        assert!(state.radiating.is_none() && state.wave.is_none());
+        assert!(state.pandas.is_empty());
+    }
+
+    #[test]
+    fn the_mini_items_square_opens_its_panda_drops_in_its_badge_pops() {
+        let now = Instant::now();
+        let mut state = State::default();
+        state.drop_in(7, now);
+        let lift = state
+            .pandas
+            .get(&7)
+            .and_then(|r| r.actor.frame(crate::pandas::Dress::Plain))
+            .map(|f| f.lift);
+        assert_eq!(lift, Some(-SQUARE_DROP * PANDA_BOX.0 / MINI_PANDA));
+        state.popped = Some(now);
+        state.tick(now + SQUARE);
+        assert!(state.square.is_none(), "open in 320 ms");
+        assert!(state.popped.is_some());
+        // The pop grows it at most 8 % of its size, and settles.
+        let most = (0..75)
+            .map(|i| pop(i as f32 / 100.0))
+            .fold(0.0_f32, f32::max);
+        assert!((0.1..1.0).contains(&most), "{most}");
+        assert!(pop(POP.as_secs_f32()).abs() < 0.005);
+        assert!(still_by(&mut state, now, 336) < 5000);
+        assert!(state.popped.is_none() && state.pandas.is_empty());
     }
 
     #[test]

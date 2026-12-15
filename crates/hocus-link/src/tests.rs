@@ -494,6 +494,7 @@ fn to_shell() -> Vec<ToShell> {
         ToShell::Mirror(None),
         ToShell::AgentPandas(true),
         ToShell::AgentPandas(false),
+        ToShell::AgentReminded(7),
         ToShell::SoundBoost(true),
         ToShell::SoundBoost(false),
         ToShell::Launcher {
