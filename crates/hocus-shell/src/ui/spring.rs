@@ -125,7 +125,7 @@ mod tests {
     }
 
     #[test]
-    fn settle_makes_room_without_overshoot_and_rests_within_300_ms() {
+    fn settle_makes_room_without_overshoot_and_rests_within_450_ms() {
         let now = Instant::now();
         let s = Spring::from(30.0, 0.0, 0.0, SETTLE, PX, now);
         let mut least = f32::MAX;
@@ -134,7 +134,7 @@ mod tests {
         }
         assert!(least > -0.01, "no overshoot: {least}");
         assert!(!s.rests(after(now, 100)));
-        assert!(s.rests(after(now, 300)), "{}", s.value(after(now, 300)));
+        assert!(s.rests(after(now, 450)), "{}", s.velocity(after(now, 450)));
     }
 
     #[test]

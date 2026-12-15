@@ -21,7 +21,10 @@
 //!   typed, the field growing 19 px a row up to 5, then scrolling.
 //! - A ticked box fills with `#6CC287` and shows a dark check (`#0b1020`),
 //!   its title `text.faint` and struck through; "Pas enregistré" (12 px,
-//!   `#F7A77A`) takes the title's place for 3 s when the source refused.
+//!   `#F7A77A`) takes the title's place for 3 s when the source refused a
+//!   tick; a refused move shows it amber over the title, once back.
+//! - **The hand** (#1003): a line taken by its title, lifted, dropped
+//!   among the three or on "+ N autres" (bar.md, "Reordering").
 //! - **The mini form's item**, 14 px under the meeting's mark (or the
 //!   sign of what is in use), over the agents' item: 44 × 34,
 //!   radius 10, a 16 px box (`text.dim`) and how many tasks are open

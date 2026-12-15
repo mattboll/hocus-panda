@@ -582,7 +582,7 @@ fn content<'a>(
         let list = list_by(list, LIST_ID, view.height, None, Some(LINE));
         // The line held, over the list (and past it as far as the band).
         let over: El<'a> = match &ui.grip {
-            Grip::Lifted(lift) => lifted_of(words, lines, lift, rows),
+            Grip::Lifted(lift) => lifted_of(lines, lift, rows),
             _ => space().into(),
         };
         all = all.push(stack![list, over]);
@@ -608,16 +608,10 @@ fn content<'a>(
 
 /// The line held by the hand, where the hand has it in the list's view:
 /// lifted, its box and title as its line's.
-fn lifted_of<'a>(
-    words: Words,
-    lines: &Lines,
-    lift: &Lift,
-    rows: &[(Option<usize>, f32)],
-) -> El<'a> {
+fn lifted_of<'a>(lines: &Lines, lift: &Lift, rows: &[(Option<usize>, f32)]) -> El<'a> {
     let Some(line) = lines.lines.iter().find(|l| l.key == lift.key) else {
         return space().into();
     };
-    let _ = words;
     let others: f32 = rows.iter().filter(|r| r.0.is_some()).map(|r| r.1).sum();
     let top = banded(lift.y - lift.grab.y, others) - lift.view.y;
     let said = rows_of(&line.title);
