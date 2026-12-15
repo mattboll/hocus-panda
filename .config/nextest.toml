@@ -55,7 +55,6 @@ not (
         | test(=memory::x11_windows_gone_leave_no_surface_behind)
         | test(=unplug_clients::kitty_keeps_running_on_an_unplugged_screen)
         | test(=unplug_clients::foot_keeps_running_on_an_unplugged_screen)
-        | test(=tasks::alt_arrows_move_a_task_said_and_quick_moves_are_one_write)   # #1025
     ))
 )
 """

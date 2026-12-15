@@ -1336,6 +1336,15 @@ fn alt_arrows_move_a_task_said_and_quick_moves_are_one_write() -> anyhow::Result
     let from = bed.mark();
     bed.press(KEY_ENTER);
     bed.popover()?;
+    // In the order the source has now: the first move, done long ago,
+    // no longer over it (#1025).
+    bed.logged_after(
+        from,
+        &[
+            "the tasks' popover shows it",
+            "rows=[Cocher « Relire la spec »",
+        ],
+    )?;
     // Its `+` first, then the first box (wherever the ring starts).
     for _ in 0..3 {
         let tabbed = bed.mark();

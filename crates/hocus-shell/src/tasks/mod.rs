@@ -24,7 +24,7 @@ pub mod draw;
 
 use hocus_words::shell::tasks as txt;
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     sync::{
         Mutex, PoisonError,
         atomic::{AtomicU64, Ordering},
@@ -331,9 +331,35 @@ struct Ui {
 static UI: Mutex<Option<Ui>> = Mutex::new(None);
 /// The day's changes seen, counted on the day's thread.
 static GENERATION: AtomicU64 = AtomicU64::new(0);
-/// The changes seen queued in a snapshot: one no longer queued is done
-/// (or dropped), one not seen yet is on its way to the worker.
-static QUEUED: Mutex<Option<HashSet<ChangeId>>> = Mutex::new(None);
+/// What the day's thread saw of the changes, snapshot after snapshot.
+static ANSWERED: Mutex<Option<Answered>> = Mutex::new(None);
+
+/// The changes pending in the last snapshot, and those that left it since
+/// (done, or dropped): judged on the day's thread, in the snapshots'
+/// order. A view's thread judging it against the day it read could take a
+/// change just sent, seen pending then done meanwhile, for one never sent,
+/// and keep its move over the source's order for good (#1025).
+#[derive(Default)]
+struct Answered {
+    pending: HashSet<ChangeId>,
+    /// The latest last; a move takes its own out as it is forgotten.
+    left: VecDeque<ChangeId>,
+}
+
+/// The changes [`Answered::left`] keeps: those no move takes (ticks,
+/// edits) go after these many.
+const LEFT_KEPT: usize = 256;
+
+/// The changes that left the pending ones, read before the day's
+/// snapshot: the day read after is then at least the one they left in.
+fn left() -> HashSet<ChangeId> {
+    ANSWERED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_ref()
+        .map(|a| a.left.iter().copied().collect())
+        .unwrap_or_default()
+}
 /// The tasks as last seen by the day's waker: a change of the day that
 /// leaves them as they are wakes nothing.
 static SEEN: Mutex<Option<Seen>> = Mutex::new(None);
@@ -358,12 +384,16 @@ pub fn start() {
         GENERATION.fetch_add(1, Ordering::Relaxed);
         let day = crate::day::snapshot();
         if let Some(tasks) = day.tasks() {
-            QUEUED
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .get_or_insert_with(HashSet::new)
-                .extend(tasks.pending.iter().map(|p| p.id));
+            let pending: HashSet<ChangeId> = tasks.pending.iter().map(|p| p.id).collect();
+            let mut answered = ANSWERED.lock().unwrap_or_else(PoisonError::into_inner);
+            let answered = answered.get_or_insert_with(Answered::default);
+            let left: Vec<ChangeId> = answered.pending.difference(&pending).copied().collect();
+            answered.left.extend(left);
+            let over = answered.left.len().saturating_sub(LEFT_KEPT);
+            answered.left.drain(..over);
+            answered.pending = pending;
         }
+        let left = left();
         let now: Option<Seen> = day.tasks().map(|s| {
             (
                 s.account.kind,
@@ -383,7 +413,7 @@ pub fn start() {
             // refused) may set a deadline, which the effects' loop reads
             // as it takes the wake.
             let motion = motion();
-            ui(|ui| settle(ui, &day, Instant::now(), motion));
+            ui(|ui| settle(ui, &day, &left, Instant::now(), motion));
             wake();
         }
         true
@@ -436,6 +466,7 @@ fn wake() {
 
 /// The lines now, from the day's snapshot and what the user did.
 pub fn lines() -> Lines {
+    let left = left();
     let day = crate::day::snapshot();
     let now = Instant::now();
     let motion = motion();
@@ -443,7 +474,7 @@ pub fn lines() -> Lines {
         if let Some(held) = &ui.held {
             return held.clone();
         }
-        settle(ui, &day, now, motion);
+        settle(ui, &day, &left, now, motion);
         let lines = lines_of(ui, &day, now);
         say(ui, &lines);
         lines
@@ -614,13 +645,13 @@ fn edited(task: &mut Task, tasks: &Snapshot) {
 
 /// What the day and the time say of the marks: refusals, the 1.5 s over,
 /// lines closed, tasks back.
-fn settle(ui: &mut Ui, day: &Day, now: Instant, motion: bool) {
+fn settle(ui: &mut Ui, day: &Day, left: &HashSet<ChangeId>, now: Instant, motion: bool) {
     let generation = GENERATION.load(Ordering::Relaxed);
     let Some(tasks) = tasks_of(day) else {
         ui.marks.clear();
         return;
     };
-    settle_moves(ui, tasks, now);
+    settle_moves(ui, tasks, left, now);
     let listed = |id: &TaskId| tasks.tasks.iter().find(|t| t.id == *id);
     let pending = |id: &TaskId, tick: bool| {
         tasks.pending.iter().any(|p| match &p.change {
@@ -760,26 +791,53 @@ fn settle(ui: &mut Ui, day: &Day, now: Instant, motion: bool) {
 
 /// The user's moves the source answered: done ones forgotten (the
 /// source's order has them), refused ones put back and said, those of a
-/// task no longer listed dropped.
-fn settle_moves(ui: &mut Ui, tasks: &Snapshot, now: Instant) {
-    let mut queued = QUEUED.lock().unwrap_or_else(PoisonError::into_inner);
-    let queued = queued.get_or_insert_with(HashSet::new);
-    let in_pending = |id: ChangeId| tasks.pending.iter().any(|p| p.id == id);
+/// task no longer listed dropped. `left` are the changes the day's thread
+/// saw leave the pending ones, read before `tasks`. A task's move done
+/// takes its earlier ones with it: the source's order has the last (one
+/// merged into it by the worker is never seen pending).
+fn settle_moves(ui: &mut Ui, tasks: &Snapshot, left: &HashSet<ChangeId>, now: Instant) {
+    let dropped = |id: ChangeId| tasks.dropped.iter().any(|p| p.id == id);
+    let done = |m: &Moved| match m.sending {
+        Sending::Sent(id) => left.contains(&id) && !dropped(id),
+        Sending::Waiting { .. } => false,
+    };
+    let last_done: HashMap<TaskId, usize> = ui
+        .moves
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| done(m))
+        .map(|(i, m)| (m.task.clone(), i))
+        .collect();
+    let mut forgotten = Vec::new();
     let mut refused = Vec::new();
+    let mut index = 0;
     ui.moves.retain(|m| {
+        let i = index;
+        index += 1;
         if !tasks.tasks.iter().any(|t| t.id == m.task) {
             return false;
         }
         let Sending::Sent(id) = m.sending else {
             return true;
         };
-        if tasks.dropped.iter().any(|p| p.id == id) {
+        if last_done.get(&m.task).is_some_and(|&last| last >= i) {
+            forgotten.push(id);
+            return false;
+        }
+        if dropped(id) {
             refused.push((m.task.clone(), id, m.at.clone()));
             return false;
         }
-        !(queued.contains(&id) && !in_pending(id))
+        true
     });
-    queued.retain(|id| in_pending(*id));
+    if !forgotten.is_empty()
+        && let Some(answered) = ANSWERED
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_mut()
+    {
+        answered.left.retain(|id| !forgotten.contains(id));
+    }
     let words = Words::new(Lang::of_messages());
     for (task, id, at) in refused {
         if !ui.seen.insert(id) {
@@ -1749,9 +1807,10 @@ pub fn tick(now: Instant) -> Vec<Effect> {
         });
     if due {
         // Settled now, so that the deadline moves on.
+        let left = left();
         let day = crate::day::snapshot();
         let motion = motion();
-        ui(|ui| settle(ui, &day, now, motion));
+        ui(|ui| settle(ui, &day, &left, now, motion));
         effects.push(Effect::Wake(TASKS_NAMESPACE));
         let open = popover::with(|c| {
             matches!(c.open_item(), Some(Item::Tasks | Item::TasksMore)).then(|| c.refit())
