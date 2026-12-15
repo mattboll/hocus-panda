@@ -4127,24 +4127,49 @@ spec (issue #428).
   it, on the `+` opens the field, which takes the keys (its ring stays on
   the `+`, which has the keyboard again as the field closes).
 - **Reordering** (#1003, T1; spec: #1003's comment "Tasks: reordered,
-  and more (approved spec)" §2): on a box, in the group or the popover,
-  `Alt+↑` / `Alt+↓` move its task one place, `Alt+Home` / `Alt+End` to the
-  top or the bottom, among the open tasks; the ring rides with the line
-  (in the group, while it stays among the three: `Alt+↓` on the third
-  sends it to fourth, into "+ N autres", the ring staying on the third
-  box). Moves less than 600 ms apart are one write, sent once the keys
-  rest (`tasks::PAUSE`). Said in the shell's log ("« … » déplacée en 2e
-  position sur 7", "Déjà en tête", "Déjà en dernier"). The order shown is
+  and more (approved spec)" §1, §2). By the keys: on a box, in the group
+  or the popover, `Alt+↑` / `Alt+↓` move its task one place, `Alt+Home` /
+  `Alt+End` to the top or the bottom, among the open tasks; the ring rides
+  with the line (in the group, `Alt+↓` on the third sends it to fourth,
+  into "+ N autres", and the ring goes onto "+ N autres"). Moves less than
+  600 ms apart are one write, sent once the keys rest (`tasks::PAUSE`).
+  By the hand: a press on a line's title (the box ticks) lifts it once
+  the pointer moved 4 px (`tasks::LIFT_FROM`; the pointer `grab` over a
+  title, `grabbing` while held); it follows the pointer on y, past the
+  first or last slot 18 px at most (`tasks::banded`); a neighbour makes
+  room once the line's middle passed its own by 4 px (`tasks::slot_of`).
+  In the popover the list is wrapped in the kit's `ui::held` (a press and
+  the pointer's way told past the widget, in the scrollable's content),
+  the others are `ui::moved` offsets, the held line a layer over the list
+  (`stack`, `tasks::draw::lifted`: 1.025, a lighter glass, an 18 % rim, a
+  shadow); within 28 px of the list's edge it scrolls itself, up to
+  600 px/s (`ui::held::EDGE`); a popover opened by a hover stays while a
+  line is held (`popover::Event::Hold`). In the group's canvas the same
+  (1.03, a smaller shadow), and "+ N autres" is a drop target: lit `0.08`
+  under a line held, dropped there the line goes fourth and shrinks into
+  it (0.6 and out, 180 ms), the fourth rising into the three. While a
+  line is held, the views show the lines as they were (`tasks::hold`): a
+  sync waits for the drop. Let go, it lands in the room left for it and
+  is written at once (`tasks::drop`); dropped where it was taken, nothing
+  is written; `Esc` puts it back.
+  Only the hand's and the keys' moves slide, in the view they were made
+  in (`tasks::Slide`; a drop in the popover shows in the group at once):
+  the kit's springs (`ui::spring`: settle, land with the hand's speed,
+  lift; solved from their start, so nothing is queued per frame), each
+  line's offset sliding to its new place, drawn again only while a spring
+  moves; with reduced motion or on the CPU they cut. Said in the shell's
+  log and to screen readers (`a11y::say`: a polite status in the first
+  bar's window, as the agents' announcements): "« … » déplacée en 2e
+  position sur 7", "Déjà en tête", "Déjà en dernier". The order shown is
   the user's moves over the source's (`tasks::Moved`) until the source
   has them; offline they stay, sent when it answers; a move refused (a
-  viewer's `403`) is put back and its line says "Pas enregistré" 3 s ("Pas
-  enregistré : « … » revient en 4e position" in the log), not retried.
-  Written relative (`Change::Move { task, after }`, day.md "The worker").
-  Not built yet: the pointer's drag (§2.1–2.3, 2.5: lift, the others
-  making room, the springs, "+ N autres" as a drop target), the springs
-  of the keys' moves (lines jump), the amber "Pas enregistré" label over
-  the title (the title is replaced, as a tick's), the words to screen
-  readers (no live region yet: the log only).
+  viewer's `403`) travels back to its place and, once there, shows "Pas
+  enregistré" 3 s, an amber (`#F5C46E`) label at its line's top right
+  over a fade of the glass, its title kept (`tasks::draw::unmoved`; "Pas
+  enregistré : « … » revient en 4e position" said), not retried. Written
+  relative (`Change::Move { task, after }`, day.md "The worker"): a
+  filtered view (T2's project view, not built yet) will move among what
+  it shows with the same `after`.
 - **Names** (said in the shell's log, for screen readers to come, §11):
   "Ajouter une tâche" / "Add a task"; a box "Cocher « … »" / "Décocher
   « … »" ("Tick "…"" / "Untick "…""); the mini item "À faire : 7 tâches"

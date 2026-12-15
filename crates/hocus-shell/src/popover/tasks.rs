@@ -20,15 +20,27 @@
 //! `Esc` the popover. On a box, `Alt+↑`/`Alt+↓` move its task one place,
 //! `Alt+Home`/`Alt+End` to the top or the bottom, the ring riding with it
 //! (#1003, [`tasks::move_by_key`]).
+//!
+//! The pointer (#1003, spec §2.1–2.3): a line is taken by its title (the
+//! box ticks), lifted past 4 px, drawn in a layer over the list as the
+//! hand moves it, the others making room (`ui::moved` offsets, laid out
+//! and hit where they rest); the list scrolls itself near its edges; let
+//! go, it lands in the room left for it and is written at once; `Esc`
+//! puts it back. Only the hand's and the keys' moves slide (the springs
+//! of [`ui::spring`]); with reduced motion, or on the CPU, they cut.
 
-use std::sync::{Mutex, PoisonError};
+use std::{
+    collections::HashMap,
+    sync::{Mutex, PoisonError},
+    time::Instant,
+};
 
 use hocus_a11y::Role;
 use hocus_link::POPOVER_WIDTH;
 use iced::{
-    Element, Length, Padding, Point, Rectangle, Size,
+    Element, Length, Padding, Point, Rectangle, Size, Vector,
     alignment::Vertical,
-    widget::{Id, button, column, container, row, space},
+    widget::{Id, button, column, container, row, space, stack},
     window,
 };
 
@@ -40,13 +52,19 @@ use crate::{
     field::view::{Look as FieldLook, Style},
     levels::draw::{DIM, FAINT, HOVER, MANROPE, MANROPE_BOLD, TEXT},
     tasks::{
-        self, At, FIELD_ROWS, Key, Lines, Look, POPOVER_LINES, Words,
-        draw::{FIELD_BORDER, FIELD_FILL, TITLE_ROW, plus, tick_box, title, title_rows, unsaved},
+        self, At, FIELD_ROWS, Key, LIFT_FROM, Lines, Look, POPOVER_LINES, Words, banded,
+        draw::{
+            FIELD_BORDER, FIELD_FILL, POPOVER_LIFT, TITLE_ROW, lifted, plus, tick_box, title,
+            title_rows, unmoved, unsaved,
+        },
     },
     ui::{
         self, Around, Later, control,
         field::Field,
-        parts::{drawn, gap, list_by},
+        held::{self, EDGE, Hold},
+        moved,
+        parts::{drawn, drawn_out, gap, list_by},
+        spring::{LAND, LIFT, PX, SCALE, SETTLE, Spring},
         style::{self, said},
     },
 };
@@ -82,6 +100,12 @@ const LINE_TEXT: f32 = 13.5;
 /// "+ N autres" past six: 24 px, 12.5 px.
 const MORE: f32 = 24.0;
 const MORE_TEXT: f32 = 12.5;
+/// A refused move's label: 12 px.
+const UNMOVED: f32 = 12.0;
+/// The list scrolls itself up to 600 px/s, the deeper the faster.
+const SCROLL: f32 = 600.0;
+/// What the lifted line's shadow may draw past it.
+const LIFT_OUT: f32 = 24.0;
 
 /// What can be acted on.
 #[derive(Debug, Clone, PartialEq)]
@@ -216,9 +240,12 @@ pub fn opening() {
     ui(|ui| *ui = Ui::default());
 }
 
-/// It closes: its field with it.
+/// It closes: its field with it, and a line held goes back.
 pub fn closing() {
     tasks::drop_field_at(&At::Popover);
+    if ui(|ui| matches!(std::mem::take(&mut ui.grip), Grip::Lifted(_))) {
+        tasks::hold(false);
+    }
 }
 
 /// The popover on its surface.
@@ -235,6 +262,53 @@ struct Ui {
     /// The press now is in the field.
     in_field: bool,
     said: Option<String>,
+    /// What the hand holds.
+    grip: Grip,
+    /// The lines' tops in the list as last laid out, and the offsets of
+    /// those sliding to them.
+    tops: HashMap<Key, f32>,
+    slides: HashMap<Key, Spring>,
+    /// The last of the tasks' slides seen.
+    slide_seen: u64,
+    /// The hand let go, or `Esc`: the next layout slides.
+    hand: bool,
+}
+
+/// What the hand holds.
+#[derive(Debug, Default)]
+enum Grip {
+    #[default]
+    Free,
+    /// Pressed on line `key`'s title at `at`, not moved 4 px yet.
+    Pressed {
+        key: Key,
+        at: Point,
+    },
+    Lifted(Lift),
+}
+
+/// A line taken by the hand, in the list's content's frame.
+#[derive(Debug, Clone)]
+struct Lift {
+    key: Key,
+    /// Its place among the lines as it was taken, and its top then.
+    from: usize,
+    top: f32,
+    height: f32,
+    /// Where the hand took it, from its top left.
+    grab: Point,
+    /// The hand's height now, and the part of the list in view.
+    y: f32,
+    view: Rectangle,
+    /// Where it would land: its place among the other lines.
+    slot: usize,
+    /// Its scale's spring, 0 to 1.
+    lift: Spring,
+    /// The hand's last height and moment, and its speed (px/s).
+    last: (f32, Instant),
+    speed: f32,
+    /// The last frame the list scrolled itself at.
+    scrolled: Option<Instant>,
 }
 
 static UI: Mutex<Option<Ui>> = Mutex::new(None);
@@ -263,6 +337,10 @@ pub enum Msg {
     /// `Alt` and an arrow, `Home` or `End` on a box: its task moves
     /// (#1003), the ring with it.
     Move(Key, tasks::Way),
+    /// The hand on the list.
+    Hold(Hold),
+    /// `Esc` while a line is held: it goes back.
+    Cancel,
 }
 
 /// The popover on its surface.
@@ -272,6 +350,11 @@ pub fn view<'a>(panel: &Panel) -> Element<'a, crate::Message> {
         .rebuild(move || build(words))
         .stale_when(|| tasks::peek().moving())
         .keys(|pressed: &Pressed| {
+            let escape =
+                pressed.key == iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape);
+            if escape && ui(|ui| matches!(ui.grip, Grip::Lifted(_))) {
+                return Some(Msg::Cancel);
+            }
             if tasks::field_key(&At::Popover, pressed) {
                 return Some(Msg::Stale);
             }
@@ -291,11 +374,91 @@ pub fn view<'a>(panel: &Panel) -> Element<'a, crate::Message> {
 fn build<'a>(words: Words) -> El<'a> {
     let lines = tasks::lines();
     let field = tasks::field().filter(|f| f.at == At::Popover);
-    let laid = lay_out(&lines, &heights(&lines), field_height(), words);
+    let heights = heights(&lines);
+    let laid = lay_out(&lines, &heights, field_height(), words);
+    let motion = super::with(|c| c.motion);
+    let now = Instant::now();
     ui(|ui| {
+        let rows = arrange(&lines, &heights, &ui.grip);
+        slide(ui, &lines, &rows, motion, now);
         say(words, &lines, &laid, field.as_ref(), ui);
-        content(words, &lines, &laid, field.as_ref(), ui.focus.as_ref())
+        content(words, &lines, &rows, &laid, field.as_ref(), ui)
     })
+}
+
+/// The list's rows as they show: each line (its index in `lines`) and its
+/// height, the line held by the hand out, the room it would land in
+/// (`None`) in its place.
+fn arrange(lines: &Lines, heights: &[f32], grip: &Grip) -> Vec<(Option<usize>, f32)> {
+    let mut rows: Vec<(Option<usize>, f32)> = lines
+        .lines
+        .iter()
+        .zip(heights)
+        .enumerate()
+        .filter(|(_, (l, _))| !matches!(grip, Grip::Lifted(lift) if lift.key == l.key))
+        .map(|(i, (_, h))| (Some(i), *h))
+        .collect();
+    if let Grip::Lifted(lift) = grip {
+        rows.insert(lift.slot.min(rows.len()), (None, lift.height));
+    }
+    rows
+}
+
+/// The lines whose tops changed since last laid out slide there, if the
+/// hand or the keys moved one here (else they land at once: spec §1).
+fn slide(ui: &mut Ui, lines: &Lines, rows: &[(Option<usize>, f32)], motion: bool, now: Instant) {
+    let slide = tasks::slide();
+    let fresh = slide
+        .as_ref()
+        .filter(|s| s.n > ui.slide_seen && s.at == At::Popover);
+    let lifted = match &ui.grip {
+        Grip::Lifted(lift) => Some(lift.key.clone()),
+        _ => None,
+    };
+    let sliding = motion && (lifted.is_some() || ui.hand || fresh.is_some());
+    let mut tops = HashMap::new();
+    let mut top = 0.0;
+    for (index, height) in rows {
+        if let Some(line) = index.and_then(|i| lines.lines.get(i)) {
+            let key = &line.key;
+            if let Some(old) = ui.tops.get(key).filter(|old| (**old - top).abs() > 0.01) {
+                if sliding {
+                    // The one moved by the keys lands; the others settle.
+                    let kind = match fresh {
+                        Some(s) if *key == Key::Task(s.task.clone()) && s.by != tasks::By::Hand => {
+                            LAND
+                        }
+                        _ => SETTLE,
+                    };
+                    let (by, speed) = ui
+                        .slides
+                        .get(key)
+                        .map_or((0.0, 0.0), |s| (s.value(now), s.velocity(now)));
+                    ui.slides.insert(
+                        key.clone(),
+                        Spring::from(old + by - top, speed, 0.0, kind, PX, now),
+                    );
+                } else {
+                    ui.slides.remove(key);
+                }
+            }
+            tops.insert(key.clone(), top);
+        }
+        top += height;
+    }
+    // The line held keeps its top as it was taken.
+    if let Some(key) = lifted
+        && let Some(top) = ui.tops.get(&key)
+    {
+        tops.insert(key, *top);
+    }
+    ui.slides
+        .retain(|key, s| tops.contains_key(key) && !s.rests(now));
+    ui.tops = tops;
+    if let Some(s) = slide {
+        ui.slide_seen = ui.slide_seen.max(s.n);
+    }
+    ui.hand = false;
 }
 
 /// The field, as the tasks hold it, to the kit's field.
@@ -306,10 +469,12 @@ fn entry(with: &mut dyn FnMut(&mut crate::field::Entry)) {
 fn content<'a>(
     words: Words,
     lines: &Lines,
+    rows: &[(Option<usize>, f32)],
     laid: &Laid,
     field: Option<&tasks::Field>,
-    focus: Option<&Target>,
+    ui: &Ui,
 ) -> El<'a> {
+    let focus = ui.focus.as_ref();
     // The boxes' buttons reach 5 px past the content's left; the list's
     // scrollbar 4 px past its right.
     let right = RIGHT + 4.0 + kit::SCROLLBAR;
@@ -395,11 +560,32 @@ fn content<'a>(
         ));
     }
     if let Some((view, _)) = laid.list {
-        let mut rows = column![].width(Length::Fill);
-        for line in &lines.lines {
-            rows = rows.push(line_of(words, line, focus));
+        let mut list = column![].width(Length::Fill);
+        for (index, height) in rows {
+            let Some(line) = index.and_then(|i| lines.lines.get(i)) else {
+                // The room the line held would land in.
+                list = list.push(space().height(*height));
+                continue;
+            };
+            let slid = ui.slides.get(&line.key).copied();
+            list = list.push(moved(
+                line_of(words, line, focus, slid),
+                move |now| Vector::new(0.0, slid.map_or(0.0, |s| s.value(now))),
+                move |now| slid.is_some_and(|s| !s.rests(now)),
+            ));
         }
-        all = all.push(list_by(rows.into(), LIST_ID, view.height, None, Some(LINE)));
+        let look = match ui.grip {
+            Grip::Lifted(_) => held::Look::Grabbing,
+            _ => held::Look::Grab,
+        };
+        let list = held::held(list, look, |hold| Some(Msg::Hold(hold)));
+        let list = list_by(list, LIST_ID, view.height, None, Some(LINE));
+        // The line held, over the list (and past it as far as the band).
+        let over: El<'a> = match &ui.grip {
+            Grip::Lifted(lift) => lifted_of(lines, lift, rows),
+            _ => space().into(),
+        };
+        all = all.push(stack![list, over]);
     }
     if let Some((more, _)) = &laid.more {
         all = all.push(ui::line(
@@ -420,9 +606,50 @@ fn content<'a>(
         .into()
 }
 
+/// The line held by the hand, where the hand has it in the list's view:
+/// lifted, its box and title as its line's.
+fn lifted_of<'a>(lines: &Lines, lift: &Lift, rows: &[(Option<usize>, f32)]) -> El<'a> {
+    let Some(line) = lines.lines.iter().find(|l| l.key == lift.key) else {
+        return space().into();
+    };
+    let others: f32 = rows.iter().filter(|r| r.0.is_some()).map(|r| r.1).sum();
+    let top = banded(lift.y - lift.grab.y, others) - lift.view.y;
+    let said = rows_of(&line.title);
+    let ticked = line.look.ticked();
+    let (height, grab, spring) = (lift.height, lift.grab, lift.lift);
+    let width = BUTTON + TITLE_GAP + title_room();
+    let drawn = drawn_out(width, height, LIFT_OUT, move |f, _| {
+        let up = spring.value(Instant::now()).clamp(0.0, 1.2);
+        let rect = Rectangle::new(Point::ORIGIN, Size::new(width, height));
+        lifted(f, rect, POPOVER_LIFT, up, grab, |f| {
+            let button = Rectangle::new(
+                Point::new(0.0, (LINE - BUTTON) / 2.0),
+                Size::new(BUTTON, BUTTON),
+            );
+            tick_box(f, button, ticked, false, 1.0);
+            for (i, row) in said.iter().enumerate() {
+                let at = Point::new(BUTTON + TITLE_GAP, LINE / 2.0 + i as f32 * TITLE_ROW);
+                title(f, row, at, LINE_TEXT, ticked, 1.0);
+            }
+        });
+    });
+    moved(
+        drawn,
+        move |_| Vector::new(0.0, top),
+        move |now| !spring.rests(now),
+    )
+}
+
 /// A task's line: its box, a button, and its title (struck through when
-/// ticked, "Pas enregistré" when refused).
-fn line_of<'a>(words: Words, line: &tasks::Line, focus: Option<&Target>) -> El<'a> {
+/// ticked, "Pas enregistré" in its place when a change was refused, over
+/// it once the line is back when a move was), `slid` its slide if it
+/// slides.
+fn line_of<'a>(
+    words: Words,
+    line: &tasks::Line,
+    focus: Option<&Target>,
+    slid: Option<Spring>,
+) -> El<'a> {
     let alpha = line.going.map_or(1.0, |t| 1.0 - t);
     let ticked = line.look.ticked();
     let target = Target::Box(line.key.clone());
@@ -443,7 +670,7 @@ fn line_of<'a>(words: Words, line: &tasks::Line, focus: Option<&Target>) -> El<'
     .on_press_maybe(acts.then(|| Msg::Act(target.clone())));
     let mut declared = control(tick, target.id(), Role::CheckBox, line.title.clone()).node(|n| {
         let n = n.checked(ticked);
-        if matches!(line.look, Look::Unsaved { .. }) {
+        if matches!(line.look, Look::Unsaved { .. } | Look::Unmoved) {
             n.describe(words.unsaved())
         } else {
             n
@@ -464,7 +691,7 @@ fn line_of<'a>(words: Words, line: &tasks::Line, focus: Option<&Target>) -> El<'
     let said = rows_of(&line.title);
     let height = line_height(said.len());
     // The first row beside the box, the others under it.
-    let shown = drawn(title_room(), height, move |f, _| {
+    let shown = drawn(title_room(), height, move |f, size| {
         let at = Point::new(0.0, LINE / 2.0);
         match look {
             Look::Unsaved { .. } => unsaved(f, words, at, alpha),
@@ -472,6 +699,11 @@ fn line_of<'a>(words: Words, line: &tasks::Line, focus: Option<&Target>) -> El<'
                 for (i, said) in said.iter().enumerate() {
                     let at = at + iced::Vector::new(0.0, i as f32 * TITLE_ROW);
                     title(f, said, at, LINE_TEXT, look.ticked(), alpha);
+                }
+                // Motion first, words after: once it is back.
+                if look == Look::Unmoved && slid.is_none_or(|s| s.rests(Instant::now())) {
+                    let right = Point::new(size.width, (LINE - UNMOVED) / 2.0 - 3.0);
+                    unmoved(f, words, right, UNMOVED, alpha);
                 }
             }
         }
@@ -492,7 +724,7 @@ fn say(words: Words, lines: &Lines, laid: &Laid, field: Option<&tasks::Field>, u
         .map(|l| {
             let name = words.tick(&l.title, l.look.ticked());
             match l.look {
-                Look::Unsaved { .. } => format!("{name}: {}", words.unsaved()),
+                Look::Unsaved { .. } | Look::Unmoved => format!("{name}: {}", words.unsaved()),
                 _ => name,
             }
         })
@@ -504,8 +736,11 @@ fn say(words: Words, lines: &Lines, laid: &Laid, field: Option<&tasks::Field>, u
         .take(POPOVER_LINES)
         .map(|l| rows_of(&l.title).len().to_string())
         .collect();
+    let list = laid
+        .list
+        .map_or_else(|| "none".to_owned(), |(r, _)| format!("{},{}", r.x, r.y));
     let said = format!(
-        "count={} rows=[{}] more={} empty={} field={} titles=[{}] field_height={}",
+        "count={} rows=[{}] more={} empty={} field={} titles=[{}] field_height={} list_at={list}",
         lines.open(),
         rows.join("; "),
         laid.more.as_ref().map_or("none", |(m, _)| m.as_str()),
@@ -551,8 +786,10 @@ fn handle(message: Msg) {
         }
         Msg::Act(Target::Add | Target::Field) => tasks::open_field(At::Popover),
         Msg::Act(Target::Box(key)) => tasks::toggle(&key),
+        Msg::Hold(hold) => self::hold(hold),
+        Msg::Cancel => cancel(),
         Msg::Move(key, way) => {
-            tasks::move_by_key(&key, way);
+            tasks::move_by_key(&key, way, &At::Popover);
             // The ring rides with its line: kept in view as it goes.
             let target = Target::Box(key);
             LATER.push(ui::reveal(Id::new(LIST_ID), Id::from(target.id())));
@@ -561,6 +798,188 @@ fn handle(message: Msg) {
     // Its height follows what it shows.
     super::refit(super::Item::Tasks);
     super::refit(super::Item::TasksMore);
+}
+
+// --- The hand ------------------------------------------------------------------
+
+/// Whether the hand takes a line: an open task's, staying.
+fn takes(line: &tasks::Line) -> bool {
+    acts(line.look, &line.key) && line.look.open() && line.going.is_none()
+}
+
+/// What the hand does on the list.
+fn hold(hold: Hold) {
+    let motion = super::with(|c| c.motion);
+    let lines = tasks::peek();
+    let heights = heights(&lines);
+    match hold {
+        Hold::Press(at) => {
+            let mut top = 0.0;
+            let mut grip = Grip::Free;
+            for (line, height) in lines.lines.iter().zip(&heights) {
+                if at.y >= top && at.y < top + height {
+                    if takes(line) {
+                        grip = Grip::Pressed {
+                            key: line.key.clone(),
+                            at,
+                        };
+                    }
+                    break;
+                }
+                top += height;
+            }
+            ui(|ui| ui.grip = grip);
+        }
+        Hold::Move { at, view, now } => {
+            let lifted = ui(|ui| {
+                let Grip::Pressed { key, at: from } = &ui.grip else {
+                    return false;
+                };
+                if (at.x - from.x).hypot(at.y - from.y) < LIFT_FROM {
+                    return false;
+                }
+                let Some(index) = lines.lines.iter().position(|l| l.key == *key) else {
+                    ui.grip = Grip::Free;
+                    return false;
+                };
+                let top: f32 = heights[..index].iter().sum();
+                let lift = if motion {
+                    Spring::from(0.0, 0.0, 1.0, LIFT, SCALE, now)
+                } else {
+                    Spring::at(1.0, SCALE, now)
+                };
+                tracing::debug!(task = ?key, from = index, "a task is lifted by the hand");
+                ui.grip = Grip::Lifted(Lift {
+                    key: key.clone(),
+                    from: index,
+                    top,
+                    height: heights[index],
+                    grab: Point::new(from.x, from.y - top),
+                    y: at.y,
+                    view,
+                    slot: index,
+                    lift,
+                    last: (at.y, now),
+                    speed: 0.0,
+                    scrolled: None,
+                });
+                true
+            });
+            if lifted {
+                // A sync waits for the drop; a popover opened by a hover
+                // stays while the hand holds.
+                tasks::hold(true);
+                super::event(super::Event::Hold);
+            }
+            ui(|ui| {
+                let Grip::Lifted(lift) = &mut ui.grip else {
+                    return;
+                };
+                let dt = now.saturating_duration_since(lift.last.1).as_secs_f32();
+                if dt > 0.0 {
+                    lift.speed = (at.y - lift.last.0) / dt;
+                }
+                lift.last = (at.y, now);
+                lift.y = at.y;
+                lift.view = view;
+                let others: Vec<f32> = lines
+                    .lines
+                    .iter()
+                    .zip(&heights)
+                    .filter(|(l, _)| l.key != lift.key)
+                    .map(|(_, h)| *h)
+                    .collect();
+                // Where the hand has it, not where it is drawn past the
+                // ends: the first slot is the hand's above the first line.
+                let top = at.y - lift.grab.y;
+                let slot = tasks::slot_of(&others, lift.height, lift.slot, top + lift.height / 2.0);
+                if slot != lift.slot {
+                    tracing::debug!(task = ?lift.key, slot, "a task held makes room");
+                    lift.slot = slot;
+                }
+                // Near the view's edges, the list scrolls itself.
+                let near = view.y + EDGE - at.y;
+                let far = at.y - (view.y + view.height - EDGE);
+                let depth = if near > 0.0 { -near } else { far.max(0.0) };
+                if depth == 0.0 {
+                    lift.scrolled = None;
+                    return;
+                }
+                let since = lift.scrolled.unwrap_or(now);
+                let dt = now.saturating_duration_since(since).as_secs_f32().min(0.05);
+                lift.scrolled = Some(now);
+                let by = SCROLL * (depth / EDGE).clamp(-1.0, 1.0) * dt;
+                if by != 0.0 {
+                    LATER.push(iced::advanced::widget::operation::scrollable::scroll_by(
+                        Id::new(LIST_ID),
+                        iced::advanced::widget::operation::scrollable::AbsoluteOffset {
+                            x: 0.0,
+                            y: by,
+                        },
+                    ));
+                }
+            });
+        }
+        Hold::Release => {
+            let grip = ui(|ui| std::mem::take(&mut ui.grip));
+            if let Grip::Lifted(lift) = grip {
+                land(lift, &lines, &heights, motion);
+            }
+        }
+    }
+}
+
+/// The line held let go: it lands in the room left for it, written at
+/// once and said; where it was taken, nothing is written.
+fn land(lift: Lift, lines: &Lines, heights: &[f32], motion: bool) {
+    let now = Instant::now();
+    let others: Vec<(&tasks::Line, f32)> = lines
+        .lines
+        .iter()
+        .zip(heights.iter().copied())
+        .filter(|(l, _)| l.key != lift.key)
+        .collect();
+    let most: f32 = others.iter().map(|o| o.1).sum();
+    let at = banded(lift.y - lift.grab.y, most);
+    let slot = lift.slot.min(others.len());
+    let top: f32 = others[..slot].iter().map(|o| o.1).sum();
+    // After the nearest task above it that moves, else at the top.
+    let after = others[..slot]
+        .iter()
+        .rev()
+        .find(|(l, _)| takes(l))
+        .map(|(l, _)| l.key.clone());
+    tasks::hold(false);
+    let moved = slot != lift.from && tasks::drop(&lift.key, after.as_ref(), &At::Popover);
+    tracing::debug!(task = ?lift.key, from = lift.from, to = slot, moved, "a task held is let go");
+    let to = if moved { top } else { lift.top };
+    ui(|ui| {
+        ui.hand = true;
+        ui.tops.insert(lift.key.clone(), to);
+        if motion {
+            // It lands with the hand's speed: a flick lands with momentum.
+            ui.slides.insert(
+                lift.key.clone(),
+                Spring::from(at - to, lift.speed, 0.0, LAND, PX, now),
+            );
+        }
+    });
+}
+
+/// `Esc` while a line is held: it lands back in its place, the others
+/// settle back; nothing is written.
+fn cancel() {
+    let grip = ui(|ui| std::mem::take(&mut ui.grip));
+    let Grip::Lifted(mut lift) = grip else {
+        return;
+    };
+    tracing::debug!(task = ?lift.key, "a task held goes back");
+    let motion = super::with(|c| c.motion);
+    let lines = tasks::peek();
+    let heights = heights(&lines);
+    lift.slot = lift.from;
+    lift.speed = 0.0;
+    land(lift, &lines, &heights, motion);
 }
 
 #[cfg(test)]
