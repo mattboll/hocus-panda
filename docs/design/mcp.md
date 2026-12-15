@@ -60,6 +60,8 @@ input = true           # click, drag and type in its apps (default true)
 draw = true            # draw on the screen (default false, #825)
 notifications = true   # read the bell and its journal; pin and tidy when
                        # "act" (default false, #923)
+tasks = true           # read the tasks; add, move, edit and tick them when
+                       # "act" (default false, #1015)
 client = "claude-code" # what the Settings plugged it into, and the day
 since = "2026-11-12"
 ```
@@ -334,6 +336,56 @@ user does.
   notifications · Chat", "lu 20 notifications", "cherché dans les
   notifications": the application and how many, never a title, a text
   or the words searched.
+
+## Tasks (#1015)
+
+Approved on #1003 (spec §5 and §6; mockup: the tools'
+`mockups/s1003`, board T3). An agent reads the user's tasks, and adds,
+moves, edits and ticks them if the user wants it; it never deletes one:
+deleting is the user's.
+
+| Tool | Arguments | Result |
+|---|---|---|
+| `list_tasks` | `project` (a name; `""`: those of none; left out: all), `column` (`todo`, the default, `doing`, `done`), `due_before` (a date or RFC 3339), `limit` (50, at most 200) | `tasks`, in the user's order: `id`, `title`, `due` (RFC 3339), `project`, `position` (from 1) |
+| `get_task` | `id` | `task`, its `description` whole |
+| `add_task` | `title` (200), `description` (4,000), `due`, `project` (left out: the project of the desktop of the window `hocus mcp` runs in; `""`: none), `at` (`bottom`, the default, or `top`), `intent` | `task`, once its card is made |
+| `tick_task` / `untick_task` | `id`, `intent` | `ticked` / `unticked` (back where it was) |
+| `move_task` | `id`, `after` (a task's id) or `at` (`top`, `bottom`), `intent` | its new `position` |
+| `edit_task` | `id`, any of `title`, `description`, `due` (`null` takes it off), `project` (`""`: none), `intent` | `before`, `after` |
+
+- **The right**: `tasks`, a check box of the agent's card (Settings ›
+  Act on the desktop, "Tasks"), off by default. Without it every one of
+  these tools is refused (`no-tasks`); with it a `read` agent lists and
+  reads; changing needs `access = "act"`. Refused while locked and while
+  the agents are stopped, as the others. One right for all the tasks.
+- **Limits**: 20 additions an agent an hour (`too-many-tasks`), counted on
+  the monotonic clock for the session; one action at a time, as every
+  tool. What the tasks' source cannot do (a Planka viewer, a column
+  without order) is refused, saying so.
+- **Where**: the shell holds the tasks (the day's tasks' account); the
+  compositor checks the right and the hour's additions, shows, journals
+  and undoes, and asks the shell (`agent-tasks`, answered by token),
+  which answers off its window's thread; an addition once the day's
+  snapshot has its card (8 s at most). `hocus mcp` puts its own pids
+  (itself, then its parents) in `add_task`'s `from`: the compositor finds
+  the window it runs in, and that desktop's project.
+- **What shows**: before a change, for `show-before-ms`, the bar's tasks'
+  group ringed in violet 2 px outside, and the task's line when it names
+  one; the tag at the top of the focused screen. Its row says "range tes
+  tâches…" ("ajoute une tâche…" for an addition). The lines it touched
+  wear a violet tint (`rgba(182,156,255,0.20)`) for 2 s, as a step; a
+  task it added carries its mark (its initial on violet, 14 px) before
+  the title for the session; a task it ticked shows its box filled in
+  violet, then goes as the user's tick. Nothing of this is written to the
+  card. While the user drags a line, a change waits for the drop.
+- **The toast**: "Claude a ajouté « Test givre flaky sur la CI » à
+  hocus-site", "a déplacé 3 tâches", "a coché « … »", its first intent
+  quoted; « Annuler » removes the card an addition made (not when the
+  user renamed it since), unticks a tick, ticks an untick, moves a task
+  back after the one it followed, and restores an edit; « Voir » opens the
+  tasks' popover on the task's detail.
+- **The journal** says "ajouté 2 tâches · hocus-site", "coché 1 tâche",
+  "lu les tâches": counts and the project, never a title.
 
 ## The journal
 

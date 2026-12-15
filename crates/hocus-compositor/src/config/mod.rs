@@ -548,6 +548,10 @@ pub struct McpAgent {
     /// when it acts (#923).
     #[serde(default)]
     pub notifications: bool,
+    /// Whether it may read the user's tasks, and add, move, edit and tick
+    /// them when it acts (#1015).
+    #[serde(default)]
+    pub tasks: bool,
     /// The applications (app ids, globs) whose windows it may click and
     /// type in and whose trees it reads; none by default.
     #[serde(default)]
@@ -577,6 +581,7 @@ impl McpAgent {
             Right::Input => self.input,
             Right::Draw => self.draw,
             Right::Notifications => self.notifications,
+            Right::Tasks => self.tasks,
         }
     }
 
@@ -1279,6 +1284,7 @@ mod tests {
                     input: true,
                     draw: false,
                     notifications: false,
+                    tasks: false,
                     apps: Vec::new(),
                     client: None,
                     since: None,
@@ -1292,6 +1298,7 @@ mod tests {
                     input: true,
                     draw: false,
                     notifications: false,
+                    tasks: false,
                     apps: Vec::new(),
                     client: None,
                     since: None,
@@ -1311,6 +1318,7 @@ mod tests {
             !c.holds(Right::Notifications),
             "reading the notifications is off by default"
         );
+        assert!(!c.holds(Right::Tasks), "the tasks are off by default");
         assert_eq!(c.client.as_deref(), Some("claude-code"));
         assert!(super::app_glob("org.mozilla.*", "org.mozilla.firefox"));
         assert!(super::app_glob("KITTY", "kitty"));

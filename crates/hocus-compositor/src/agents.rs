@@ -1928,7 +1928,7 @@ impl Compositor {
         agent.ancestry.iter().find_map(|pid| windows.get(pid))
     }
 
-    fn windows_by_pid(&self) -> BTreeMap<u32, Vec<WindowId>> {
+    pub(crate) fn windows_by_pid(&self) -> BTreeMap<u32, Vec<WindowId>> {
         let mut out: BTreeMap<u32, Vec<WindowId>> = BTreeMap::new();
         for id in self.model.stack() {
             let Some(managed) = self.windows.get(id) else {

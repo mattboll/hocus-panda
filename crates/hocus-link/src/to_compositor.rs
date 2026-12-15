@@ -190,6 +190,11 @@ pub enum ToCompositor {
         token: u64,
         answer: crate::NotesAnswer,
     },
+    /// The tasks' answer to the agent's ask `token` (#1015).
+    AgentTasks {
+        token: u64,
+        answer: crate::TasksAnswer,
+    },
     /// An emoji chosen in the picker or the launcher (5.7): it goes into the
     /// window that had the keyboard, through its text input when it has one,
     /// else pasted, the clipboard given back after. With `keep` the picker

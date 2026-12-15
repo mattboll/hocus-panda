@@ -155,6 +155,17 @@ pub enum ToShell {
     /// « Annuler » of an agent's pins or tidying: these as they were, for
     /// those the bell still holds and the user did not change since.
     NotesUndo(Vec<crate::NoteBefore>),
+    /// An agent's ask of the user's tasks (#1015, docs/design/mcp.md
+    /// "Tasks"), its right checked: answered by
+    /// [`ToCompositor::AgentTasks`](crate::ToCompositor::AgentTasks) of the same
+    /// `token`.
+    AgentTasks {
+        token: u64,
+        agent: String,
+        ask: crate::TasksAsk,
+    },
+    /// « Annuler » of an agent's changes to the tasks: these as they were.
+    AgentTasksUndo(Vec<crate::TaskBefore>),
     /// The side the bars stand on (`[panel] side`, 6.4): sent as the shell
     /// connects, before the bars, and when the configuration changes it, each
     /// bar then made again on that side (`no-bar`, then `bar`).

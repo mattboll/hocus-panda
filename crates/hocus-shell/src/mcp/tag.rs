@@ -81,9 +81,10 @@ pub fn place(show: &McpShow) -> ((u32, u32), (i32, i32)) {
     let at = match show.at {
         McpAt::Window { x, y } => (on(x), on(y)),
         McpAt::Pointer { x, y } => (on(x) + BESIDE.0, on(y) + BESIDE.1),
-        McpAt::Desktop { x, y, .. } | McpAt::Screen { x, y } | McpAt::Bell { x, y } => {
-            (on(x) - (size.width / 2.0).round() as i32, on(y))
-        }
+        McpAt::Desktop { x, y, .. }
+        | McpAt::Screen { x, y }
+        | McpAt::Bell { x, y }
+        | McpAt::Tasks { x, y } => (on(x) - (size.width / 2.0).round() as i32, on(y)),
     };
     ((size.width as u32, size.height as u32), at)
 }

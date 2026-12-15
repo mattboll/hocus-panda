@@ -4201,6 +4201,15 @@ spec (issue #428).
   them under it (the column's last 5), ticked and struck through; a box
   unticks its task (`Change::Untick`), which leaves the list and comes
   back among the open ones when the source moved it.
+- **Other hands** (spec §6, as built): an agent's change (mcp.md
+  "Tasks") rings the group 2 px outside in violet `#B69CFF`, and the
+  line it names, in the bar and the popover, for `show-before-ms`; the
+  lines it touched wear `rgba(182,156,255,0.20)` for 2 s (a step, no
+  fade drawn); a task it added carries its mark, its initial on violet
+  14 px round, before the title for the session (said "Ajoutée par
+  Claude · 10:42" to screen readers); a task it ticked shows its box in
+  violet, then goes as the user's tick. While a line is dragged, its
+  change waits for the drop.
 - **The keyboard in the bar**: the `+`, each box and "+ N autres" are the
   bar's items: `Tab` and `Shift+Tab` (or the arrows) go through them with
   the bar's others, from the `+` down; `Space` or `Enter` on a box ticks

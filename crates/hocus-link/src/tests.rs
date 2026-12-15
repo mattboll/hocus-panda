@@ -371,6 +371,30 @@ fn to_shell() -> Vec<ToShell> {
             }),
             touched: 0,
         }]),
+        ToShell::AgentTasks {
+            token: 4,
+            agent: "Claude".into(),
+            ask: crate::TasksAsk::Add {
+                title: "Test givre".into(),
+                description: None,
+                due: Some(1_795_132_800_000),
+                project: Some("hocus-site".into()),
+                top: false,
+            },
+        },
+        ToShell::AgentTasksUndo(vec![
+            crate::TaskBefore::Moved {
+                id: "7".into(),
+                after: None,
+            },
+            crate::TaskBefore::Edited {
+                id: "7".into(),
+                title: None,
+                description: None,
+                due: Some(crate::TaskDue::Off),
+                project: Some(String::new()),
+            },
+        ]),
         ToShell::Dnd(true),
         ToShell::Weather(crate::WeatherPlace {
             enabled: true,
@@ -804,6 +828,7 @@ fn to_shell() -> Vec<ToShell> {
                     x: 900,
                     y: 16,
                 },
+                task: None,
             }),
             toast: Some(McpToast {
                 request: 2,
@@ -863,6 +888,7 @@ fn to_shell() -> Vec<ToShell> {
                 intent: "Clique sur Envoyer".into(),
                 output: "HEADLESS-1".into(),
                 at: McpAt::Pointer { x: 300, y: 200 },
+                task: None,
             }),
             card: Some(McpCard {
                 id: 4,
@@ -1156,6 +1182,17 @@ fn to_compositor() -> Vec<ToCompositor> {
         ToCompositor::Notes {
             token: 4,
             answer: crate::NotesAnswer::Refused("no notification 9".into()),
+        },
+        ToCompositor::AgentTasks {
+            token: 5,
+            answer: crate::TasksAnswer::Done {
+                value: "{\"position\":3}".into(),
+                count: 1,
+                project: None,
+                task: Some("7".into()),
+                title: Some("Test givre".into()),
+                before: vec![crate::TaskBefore::Ticked { id: "7".into() }],
+            },
         },
     ];
     all.extend(CaptureMode::ALL.map(|mode| ToCompositor::Capture(CaptureAsk::Mode(mode))));

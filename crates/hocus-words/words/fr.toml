@@ -2970,6 +2970,7 @@ menu_of = "Menu de « {title} »"
 detail_due = "Échéance : {when}"
 detail_project = "Projet : {name}"
 rename_field = "Renommer la tâche"
+added_by = "Ajoutée par {agent} · {at}"
 
 [shell.weather]
 weather = "Météo"
@@ -3231,6 +3232,22 @@ searched_notes = "cherché dans les notifications"
 why_no_notifications = "pas les notifications"
 tool_read_notes = "lire les notifications"
 tool_sort_notes = "ranger les notifications"
+acting_tasks = "range tes tâches…"
+acting_task_add = "ajoute une tâche…"
+tasks_added = { one = "ajouté {n} tâche", other = "ajouté {n} tâches" }
+tasks_ticked = { one = "coché {n} tâche", other = "coché {n} tâches" }
+tasks_unticked = { one = "décoché {n} tâche", other = "décoché {n} tâches" }
+tasks_moved = { one = "déplacé {n} tâche", other = "déplacé {n} tâches" }
+tasks_edited = { one = "modifié {n} tâche", other = "modifié {n} tâches" }
+task_added = "ajouté « {title} »"
+task_ticked = "coché « {title} »"
+tasks_to = "{what} à {project}"
+tasks_from = "{what} · {project}"
+read_tasks = "lu les tâches"
+why_no_tasks = "pas les tâches"
+why_too_many_tasks = "autant de tâches ajoutées cette heure qu’il en a le droit"
+tool_read_tasks = "lire les tâches"
+tool_change_tasks = "changer les tâches"
 
 [settings.acting]
 look = "Regarder"
@@ -3290,6 +3307,7 @@ undone = "Annulé : {said}."
 redone = "Rétabli : {said}."
 remove_app = "Retirer {app}"
 notifications = "Lire et ranger les notifications"
+tasks = "Tâches : les lire, en ajouter, les ranger, les cocher"
 
 [shell.project]
 closed_pill = "fermé"

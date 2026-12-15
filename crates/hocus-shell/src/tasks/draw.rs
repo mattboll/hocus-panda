@@ -840,6 +840,48 @@ pub fn tick_box(f: &mut Frame, button: Rectangle, ticked: bool, lit: bool, alpha
 }
 
 /// The `+` at `rect`, lit under the pointer: a 14 px plus.
+/// The agents' violet (mcp.md "What shows"), and its tint on a line an
+/// agent touched.
+pub const AGENT: Color = Color::from_rgb8(0xB6, 0x9C, 0xFF);
+const TINTED: Color = Color::from_rgba8(0xB6, 0x9C, 0xFF, 0.20);
+/// An agent's mark: its initial on violet, round.
+pub const MARK: f32 = 14.0;
+
+/// A box ticked by an agent: filled in violet.
+pub fn agent_tick(f: &mut Frame, button: Rectangle, alpha: f32) {
+    let centre = button.center();
+    let rect = Rectangle::new(
+        Point::new(centre.x - BOX / 2.0, centre.y - BOX / 2.0),
+        Size::new(BOX, BOX),
+    );
+    f.fill(&kit::rounded(rect, BOX_RADIUS), faded(AGENT, alpha));
+    let unit = 10.0 / 24.0;
+    let at = |x: f32, y: f32| Point::new(centre.x - 5.0 + x * unit, centre.y - 5.0 + y * unit);
+    let check = Path::new(|p| {
+        p.move_to(at(5.0, 12.5));
+        p.line_to(at(10.0, 17.5));
+        p.line_to(at(19.0, 7.5));
+    });
+    f.stroke(
+        &check,
+        Stroke::default()
+            .with_width(1.6)
+            .with_color(faded(Color::from_rgb8(0x1B, 0x14, 0x2E), alpha)),
+    );
+}
+
+/// An agent's mark, centred on `centre`.
+pub fn agent_mark(f: &mut Frame, mark: &super::agents::Mark, centre: Point, alpha: f32) {
+    f.fill(&Path::circle(centre, MARK / 2.0), faded(AGENT, alpha));
+    f.fill_text(kit::text(
+        mark.initial(),
+        centre,
+        9.0,
+        faded(Color::from_rgb8(0x1B, 0x14, 0x2E), alpha),
+        Alignment::Center,
+    ));
+}
+
 pub fn plus(f: &mut Frame, rect: Rectangle, lit: bool, alpha: f32) {
     if lit {
         crate::theme::hover(
@@ -1759,6 +1801,14 @@ impl Group {
             let item = Item::Task(slot);
             let lit = row.acts() && hover == Some(item);
             f.with_clip(clip, |f| {
+                // Another hand's change lands with a violet tint (§6.3).
+                if super::agents::tinted(&row.key) {
+                    let band = Rectangle::new(
+                        Point::new(o.x - BUTTON_OUT, o.y + top),
+                        Size::new(WIDTH + BUTTON_OUT, row.height),
+                    );
+                    f.fill(&kit::rounded(band, BUTTON_RADIUS), faded(TINTED, a));
+                }
                 self.row(f, row, Point::new(o.x, o.y + top), lit, a);
                 // Motion first, words after: once it is back.
                 if row.look == Look::Unmoved && slid.is_none_or(|s| s.rests(now)) {
@@ -1814,6 +1864,39 @@ impl Group {
                 });
             }
         }
+        // An agent about to change the tasks (§6.1): the group ringed 2 px
+        // outside, and the line it names.
+        if let Some(task) = crate::mcp::tasks_ringed() {
+            let ring = |f: &mut Frame, rect: Rectangle| {
+                let out = Rectangle::new(
+                    Point::new(rect.x - 2.0, rect.y - 2.0),
+                    Size::new(rect.width + 4.0, rect.height + 4.0),
+                );
+                f.stroke(
+                    &kit::rounded(out, BUTTON_RADIUS + 2.0),
+                    Stroke::default()
+                        .with_width(2.0)
+                        .with_color(faded(AGENT, alpha)),
+                );
+            };
+            ring(
+                f,
+                Rectangle::new(
+                    Point::new(o.x - BUTTON_OUT, o.y),
+                    Size::new(WIDTH + BUTTON_OUT, laid.height),
+                ),
+            );
+            let named = task.map(|id| Key::Task(hocus_day::model::TaskId::new(id)));
+            if let Some(row) = laid.rows.iter().find(|r| Some(&r.key) == named.as_ref()) {
+                ring(
+                    f,
+                    Rectangle::new(
+                        Point::new(o.x - BUTTON_OUT, o.y + row.top),
+                        Size::new(WIDTH + BUTTON_OUT, row.height),
+                    ),
+                );
+            }
+        }
         // The line held, over the others, where the hand has it.
         if let Grip::Lifted(lift) = &state.grip {
             let most: f32 = laid.rows.iter().map(|r| r.full).sum();
@@ -1835,9 +1918,20 @@ impl Group {
     fn row(&self, f: &mut Frame, row: &Row, o: Point, lit: bool, a: f32) {
         let button = button_rect(0.0);
         let button = Rectangle::new(Point::new(o.x + button.x, o.y + button.y), button.size());
-        tick_box(f, button, row.look.ticked(), lit, a);
-        // The first row beside the box, the others under it.
-        let middle = Point::new(o.x + title_x(), o.y + LINE / 2.0);
+        if row.look.ticked() && super::agents::violet(&row.key) {
+            // Ticked by an agent: its box violet, not green (§6.4).
+            tick_box(f, button, false, lit, a);
+            agent_tick(f, button, a);
+        } else {
+            tick_box(f, button, row.look.ticked(), lit, a);
+        }
+        // The first row beside the box, the others under it; an agent's
+        // mark before it for the session (§6.6).
+        let mut middle = Point::new(o.x + title_x(), o.y + LINE / 2.0);
+        if let Some(mark) = super::agents::mark(&row.key) {
+            agent_mark(f, &mark, Point::new(middle.x + MARK / 2.0, middle.y), a);
+            middle.x += MARK + 4.0;
+        }
         match row.look {
             Look::Unsaved { .. } => unsaved(f, self.words, middle, a),
             look => {

@@ -33,6 +33,7 @@ mod draw;
 mod hand;
 mod notes;
 pub mod seat;
+mod tasks;
 
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -241,6 +242,8 @@ struct Before {
     settings: BTreeMap<String, Option<toml_edit::Value>>,
     /// The notifications pinned or tidied, as they were (#923).
     notes: Vec<hocus_link::NoteBefore>,
+    /// The tasks added, ticked, moved or edited, as they were (#1015).
+    tasks: Vec<hocus_link::TaskBefore>,
 }
 
 impl Before {
@@ -249,6 +252,7 @@ impl Before {
             || !self.desktops.is_empty()
             || !self.settings.is_empty()
             || !self.notes.is_empty()
+            || !self.tasks.is_empty()
     }
 }
 
@@ -367,6 +371,11 @@ pub struct Mcp {
     /// What waits for the bell's answer, by token (#923).
     notes: BTreeMap<u64, notes::Asked>,
     next_notes: u64,
+    /// What waits for the tasks' answer, by token (#1015).
+    tasks: BTreeMap<u64, tasks::Asked>,
+    next_tasks: u64,
+    /// When each agent added its tasks, the last hour's.
+    added: BTreeMap<String, Vec<Instant>>,
 }
 
 #[derive(Debug)]
@@ -419,6 +428,14 @@ fn refusal_text(refusal: &McpRefusal, agent: &str) -> String {
         McpRefusal::NoNotifications => format!(
             "refused: agent {agent:?} may not read nor sort the notifications; the user allows \
              it in Settings › Act on the desktop ([[agents.mcp]] notifications)"
+        ),
+        McpRefusal::NoTasks => format!(
+            "refused: agent {agent:?} may not read nor change the user's tasks; the user allows \
+             it in Settings › Act on the desktop ([[agents.mcp]] tasks)"
+        ),
+        McpRefusal::TooManyTasks => format!(
+            "refused: agent {agent:?} added {} tasks in the last hour, as many as it may",
+            hocus_agents::mcp::ADDS_AN_HOUR
         ),
         McpRefusal::Locked => "refused: the session is locked".to_owned(),
         McpRefusal::Asking => "refused: a password is being asked for".to_owned(),
@@ -603,6 +620,10 @@ impl State {
         if call.notes() && !rights.holds(Right::Notifications) {
             return Some(McpRefusal::NoNotifications);
         }
+        // The tasks' (#1015): the same.
+        if call.tasks() && !rights.holds(Right::Tasks) {
+            return Some(McpRefusal::NoTasks);
+        }
         if !call.acts() {
             return None;
         }
@@ -631,6 +652,11 @@ impl State {
                 Right::Input => McpRefusal::NoInput,
                 Right::Draw => McpRefusal::NoDraw,
                 Right::Notifications => McpRefusal::NoNotifications,
+                Right::Tasks => McpRefusal::NoTasks,
+            })
+            .or_else(|| {
+                (matches!(call, Call::AddTask(_)) && self.mcp_too_many_tasks(agent))
+                    .then_some(McpRefusal::TooManyTasks)
             })
     }
 
@@ -812,6 +838,9 @@ impl State {
             Call::ListNotifications(_) | Call::SearchNotifications(_) => {
                 return self.mcp_notes_read(session, id, agent, call);
             }
+            Call::ListTasks(_) | Call::GetTask(_) => {
+                return self.mcp_tasks_read(session, id, agent, call);
+            }
             Call::Celebrate(c) => {
                 let why = hocus_link::note_text(&c.why);
                 if why.is_empty() {
@@ -987,6 +1016,7 @@ impl State {
             }
             Call::Draw(c) => self.mcp_draw_check(c),
             call if call.notes() => notes::check(call),
+            call if call.tasks() => tasks::check(call),
             _ => Ok(()),
         }
     }
@@ -1171,6 +1201,7 @@ impl State {
             intent: waiting.intent.clone(),
             output: output.name(),
             at,
+            task: None,
         };
         let top = |output: &Output| {
             let area = self.work_area(output)?;
@@ -1218,6 +1249,14 @@ impl State {
                 let output = self.mcp_output(None).ok()?;
                 let (x, y) = top(&output)?;
                 Some((Some(show(&output, McpAt::Bell { x, y })), None, None))
+            }
+            // The bar's tasks ringed, and the task's line in view (#1015).
+            call if call.tasks() => {
+                let output = self.mcp_output(None).ok()?;
+                let (x, y) = top(&output)?;
+                let mut shown = show(&output, McpAt::Tasks { x, y });
+                shown.task = call.task().map(str::to_owned);
+                Some((Some(shown), None, None))
             }
             // Its pointer where its hand starts.
             Call::Draw(_) => {
@@ -1286,6 +1325,7 @@ impl State {
             Call::SetSetting(_) => return self.mcp_write(waiting),
             Call::Draw(_) => return self.mcp_draw_go(waiting),
             call if call.notes() => return self.mcp_notes_do(waiting),
+            call if call.tasks() => return self.mcp_tasks_do(waiting),
             _ => Err("not an acting tool".to_owned()),
         };
         self.mcp_done(&waiting, result);
@@ -1809,6 +1849,9 @@ impl State {
         if !before.notes.is_empty() {
             self.tell_shell(ToShell::NotesUndo(before.notes));
         }
+        if !before.tasks.is_empty() {
+            self.tell_shell(ToShell::AgentTasksUndo(before.tasks));
+        }
         if !before.settings.is_empty()
             && let Some(file) = self.config.file.clone()
         {
@@ -2047,6 +2090,8 @@ fn kind_of(call: &Call) -> McpKind {
     match call {
         Call::Draw(_) => McpKind::Draw,
         call if call.notes() => McpKind::Notifications,
+        Call::AddTask(_) => McpKind::TaskAdd,
+        call if call.tasks() => McpKind::Tasks,
         Call::Drag(_) => McpKind::Drag,
         Call::SwitchDesktop(_) => McpKind::Desktop,
         Call::Launch(_) => McpKind::Launch,

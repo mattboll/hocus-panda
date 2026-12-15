@@ -54,12 +54,40 @@ const INSTRUCTIONS: &str = "The windows, desktops, screens and settings of a Hoc
     tree has it. When the user asks you to show them something on the screen, draw it (circle, \
     point at, underline), if they allowed it. If they allowed it, read the bell's notifications \
     and search their journal, pin one that needs them and tidy away what does not: never \
-    remove one, only the user does. Say what each action is for with `intent`, in one \
+    remove one, only the user does. If they allowed it, read the user's tasks and add, move, \
+    edit and tick them: add at the bottom unless asked, and never delete one. Say what each action is for with `intent`, in one \
     short line: the user sees it on what you touch before it happens, and then a summary. Some \
     actions wait for the user's \
     answer (a password field, an application they marked); the user may take over or stop \
     every agent at once; a refusal says why. Good news for the user (a pull request merged, a \
     deployment, a bug finally fixed): celebrate, with why.";
+
+/// An addition's arguments with the pids this server runs under (itself,
+/// then its parents): the compositor finds the window it runs in, whose
+/// desktop's project the task goes to when the agent names none.
+fn with_ancestry(mut args: Value) -> Value {
+    let mut pids = vec![std::process::id()];
+    let mut last = std::process::id();
+    while pids.len() < 32 {
+        let Some(parent) = parent_of(last).filter(|p| *p > 1) else {
+            break;
+        };
+        pids.push(parent);
+        last = parent;
+    }
+    if let Some(fields) = args.as_object_mut() {
+        fields.insert("from".into(), json!(pids));
+    }
+    args
+}
+
+/// A process's parent, from `/proc/PID/stat` (its fourth field, after the
+/// command's closing parenthesis).
+fn parent_of(pid: u32) -> Option<u32> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let rest = &stat[stat.rfind(')')? + 1..];
+    rest.split_whitespace().nth(1)?.parse().ok()
+}
 
 /// The connection to the compositor.
 struct Line {
@@ -233,6 +261,7 @@ impl Bridge {
         };
         let done = match name {
             "launch" => self.launch(&args),
+            "add_task" => self.ask(name, with_ancestry(args)),
             _ => self.ask(name, args),
         };
         let mut content = vec![json!({ "type": "text", "text": done.text })];
@@ -449,6 +478,7 @@ fn error(id: Value, code: i64, message: String) -> Value {
 fn tools() -> Vec<Value> {
     let window = json!({ "type": "integer", "minimum": 0, "description": "A window's id, from list_windows." });
     let intent = json!({ "type": "string", "maxLength": MAX_INTENT, "description": "What this does, in one short line for the user, shown on what it touches before it happens: \"Puts the two terminals on the left\"." });
+    let task = json!({ "type": "string", "description": "A task's id, from list_tasks." });
     let none = json!({ "type": "object", "properties": {}, "additionalProperties": false });
     let read = json!({ "readOnlyHint": true, "openWorldHint": false });
     let act = json!({ "readOnlyHint": false, "destructiveHint": false, "openWorldHint": false });
@@ -903,6 +933,121 @@ fn tools() -> Vec<Value> {
                     "intent": intent,
                 },
                 "required": ["intent"],
+                "additionalProperties": false,
+            },
+            "annotations": act,
+        }),
+        json!({
+            "name": "list_tasks",
+            "title": "List the user's tasks",
+            "description": "The user's tasks, in the user's order: id, title, due (RFC 3339), \
+                project, position (from 1) and url. Only when the user allowed this agent the \
+                tasks.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project": { "type": "string", "description": "A project's name; \"\": the tasks of none; left out: all." },
+                    "column": { "type": "string", "enum": ["todo", "doing", "done"], "description": "To do (default), under way, or done (the latest)." },
+                    "due_before": { "type": "string", "description": "A date (2026-12-20) or RFC 3339." },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": hocus_agents::mcp::MAX_TASKS, "default": hocus_agents::mcp::TASKS },
+                },
+                "additionalProperties": false,
+            },
+            "annotations": read,
+        }),
+        json!({
+            "name": "get_task",
+            "title": "Read a task",
+            "description": "One of the user's tasks, its description whole.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "id": task },
+                "required": ["id"],
+                "additionalProperties": false,
+            },
+            "annotations": read,
+        }),
+        json!({
+            "name": "add_task",
+            "title": "Add a task",
+            "description": "Adds a task to the user's list, at its bottom unless `at` is \
+                \"top\": the user's first tasks stay theirs. Its project is the one named, else \
+                the project of the desktop this agent runs on. 20 an hour at most. Shown to the \
+                user first; they may undo it.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "title": { "type": "string", "maxLength": hocus_agents::mcp::MAX_TITLE },
+                    "description": { "type": "string", "maxLength": hocus_agents::mcp::MAX_DESCRIPTION },
+                    "due": { "type": "string", "description": "A date (2026-12-20) or RFC 3339." },
+                    "project": { "type": "string", "description": "A project's name; \"\": none." },
+                    "at": { "type": "string", "enum": ["bottom", "top"], "default": "bottom" },
+                    "intent": intent,
+                },
+                "required": ["title", "intent"],
+                "additionalProperties": false,
+            },
+            "annotations": act,
+        }),
+        json!({
+            "name": "tick_task",
+            "title": "Tick a task",
+            "description": "Marks one of the user's tasks done. Shown to the user first; they \
+                may undo it.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "id": task, "intent": intent },
+                "required": ["id", "intent"],
+                "additionalProperties": false,
+            },
+            "annotations": act,
+        }),
+        json!({
+            "name": "untick_task",
+            "title": "Untick a task",
+            "description": "Puts a task ticked back among those to do, where it was.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "id": task, "intent": intent },
+                "required": ["id", "intent"],
+                "additionalProperties": false,
+            },
+            "annotations": act,
+        }),
+        json!({
+            "name": "move_task",
+            "title": "Move a task",
+            "description": "Moves one of the user's tasks right after another, or to the top \
+                or the bottom of their list. Says its new position.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": task,
+                    "after": { "type": "string", "description": "The task it goes right after." },
+                    "at": { "type": "string", "enum": ["top", "bottom"] },
+                    "intent": intent,
+                },
+                "required": ["id", "intent"],
+                "additionalProperties": false,
+            },
+            "annotations": act,
+        }),
+        json!({
+            "name": "edit_task",
+            "title": "Edit a task",
+            "description": "Changes a task's title, description, due date (null takes it off) \
+                or project (\"\": none). Says it before and after.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": task,
+                    "title": { "type": "string", "maxLength": hocus_agents::mcp::MAX_TITLE },
+                    "description": { "type": "string", "maxLength": hocus_agents::mcp::MAX_DESCRIPTION },
+                    "due": { "type": ["string", "null"], "description": "A date (2026-12-20) or RFC 3339; null: none." },
+                    "project": { "type": "string" },
+                    "intent": intent,
+                },
+                "required": ["id", "intent"],
                 "additionalProperties": false,
             },
             "annotations": act,

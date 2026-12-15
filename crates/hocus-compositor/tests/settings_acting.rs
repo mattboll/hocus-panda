@@ -150,6 +150,25 @@ fn reading_the_notifications_is_written_even_for_an_agent_that_only_looks() -> a
 }
 
 #[test]
+fn the_tasks_right_is_written_even_for_an_agent_that_only_looks() -> anyhow::Result<()> {
+    let file = "# By hand.\n[[agents.mcp]]\nname = \"Claude\"\naccess = \"read\"\n";
+    let Some(mut bed) = bed(file, false)? else {
+        return Ok(());
+    };
+    open(&mut bed)?;
+    bed.click("act:Claude:tasks")?;
+    let written = bed.written(|t| t.contains("tasks = true"))?;
+    assert_eq!(
+        written,
+        "# By hand.\n[[agents.mcp]]\nname = \"Claude\"\naccess = \"read\"\ntasks = true\n"
+    );
+    bed.compositor_follows(|agents| agents.mcp.first().is_some_and(|a| a.tasks))?;
+    bed.click("act:Claude:tasks")?;
+    bed.written(|t| t.contains("tasks = false"))?;
+    Ok(())
+}
+
+#[test]
 fn brancher_runs_claude_only_after_its_click() -> anyhow::Result<()> {
     let Some(mut bed) = bed(BY_HAND, true)? else {
         return Ok(());

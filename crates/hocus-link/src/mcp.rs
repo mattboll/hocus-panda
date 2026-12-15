@@ -162,6 +162,9 @@ pub struct McpRow {
 }
 
 /// What an agent's row says.
+// A row or two a session, sent as JSON: the summary's size is no cost
+// worth a box at every match.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum McpDoing {
@@ -200,6 +203,10 @@ pub enum McpKind {
     Drag,
     /// Pinning or tidying the bell's notifications (#923).
     Notifications,
+    /// Moving, editing or ticking the user's tasks (#1015).
+    Tasks,
+    /// Adding one.
+    TaskAdd,
 }
 
 /// What a request did, counted, for one sentence.
@@ -244,6 +251,25 @@ pub struct McpSummary {
     pub tidied: u32,
     #[serde(default, serialize_with = "tidy::maybe_name")]
     pub notes_app: Option<String>,
+    /// The user's tasks added, ticked, unticked, moved and edited
+    /// (#1015); their project when they are all one's; the task « Voir »
+    /// opens, and its title when it is the only one.
+    #[serde(default)]
+    pub tasks_added: u32,
+    #[serde(default)]
+    pub tasks_ticked: u32,
+    #[serde(default)]
+    pub tasks_unticked: u32,
+    #[serde(default)]
+    pub tasks_moved: u32,
+    #[serde(default)]
+    pub tasks_edited: u32,
+    #[serde(default, serialize_with = "tidy::maybe_name")]
+    pub tasks_project: Option<String>,
+    #[serde(default)]
+    pub task: Option<String>,
+    #[serde(default, serialize_with = "tidy::maybe_name")]
+    pub task_title: Option<String>,
 }
 
 /// A setting an agent changed: its key (`appearance.theme`) and its new
@@ -272,6 +298,9 @@ pub struct McpShow {
     /// The screen it shows on.
     pub output: String,
     pub at: McpAt,
+    /// The task it changes, its line ringed when in view (#1015).
+    #[serde(default)]
+    pub task: Option<String>,
 }
 
 /// Where an action's tag goes, in its screen's logical pixels.
@@ -291,6 +320,9 @@ pub enum McpAt {
     /// The bell on every bar, ringed by the shell (#923): the tag at the
     /// top of the screen, centred on `x`.
     Bell { x: i32, y: i32 },
+    /// The bar's tasks' group (or the mini form's item) ringed by the
+    /// shell (#1015): the tag at the top of the screen, centred on `x`.
+    Tasks { x: i32, y: i32 },
 }
 
 /// The toast once a request settled.
@@ -343,6 +375,8 @@ pub enum McpSaid {
     ReadNotes { count: u32 },
     /// The notifications' journal searched, never for what.
     SearchedNotes,
+    /// The tasks read (#1015): how many, never what they say.
+    ReadTasks { count: u32 },
 }
 
 /// Why a call was refused.
@@ -365,6 +399,10 @@ pub enum McpRefusal {
     NoDraw,
     /// It may not read nor sort the notifications (#923).
     NoNotifications,
+    /// It may not read nor change the user's tasks (#1015).
+    NoTasks,
+    /// It added its 20 tasks of the hour (#1015).
+    TooManyTasks,
     /// The session is locked.
     Locked,
     /// A password is asked for.

@@ -48,7 +48,7 @@ enum For {
 
 /// A date (`2026-11-20`: its day's start, or its end for `until`) or an
 /// RFC 3339 time, as milliseconds since the epoch, in `zone`.
-fn when(text: &str, end: bool, zone: &jiff::tz::TimeZone) -> Result<i64, String> {
+pub(super) fn when(text: &str, end: bool, zone: &jiff::tz::TimeZone) -> Result<i64, String> {
     let text = text.trim();
     if let Ok(stamp) = text.parse::<jiff::Timestamp>() {
         return Ok(stamp.as_millisecond());
