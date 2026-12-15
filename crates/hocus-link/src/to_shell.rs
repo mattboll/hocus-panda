@@ -191,6 +191,9 @@ pub enum ToShell {
     /// state's colour (`[agents] pandas`, 6.16): sent as the shell connects and
     /// when the configuration changes it.
     AgentPandas(bool),
+    /// The halo's reminder of a waiting agent ran its wave (§6, 5 min by
+    /// default): the agents' pandas are lifted by it again (#946).
+    AgentReminded(u64),
     /// Whether the outputs' volume may go above 100 %, up to 150 % (`[sound]
     /// boost`, #897): sent as the shell connects and when the configuration
     /// changes it; turned off, the shell brings the outputs above 100 % back

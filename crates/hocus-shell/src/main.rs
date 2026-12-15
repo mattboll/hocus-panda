@@ -968,6 +968,10 @@ impl Shell {
                 agents::set_pandas(pandas);
                 Task::none()
             }
+            ToShell::AgentReminded(id) => {
+                agents::reminded(id);
+                Task::none()
+            }
             ToShell::SoundBoost(on) => {
                 levels::set_boost(on);
                 Task::none()
@@ -2156,6 +2160,11 @@ fn link(socket: &String) -> impl iced::futures::Stream<Item = Message> + use<> {
                         // alone draws.
                         ToShell::AgentPandas(pandas) => {
                             agents::set_pandas(pandas);
+                            continue;
+                        }
+                        // The halo's reminder (#946): the group alone.
+                        ToShell::AgentReminded(id) => {
+                            agents::reminded(id);
                             continue;
                         }
                         // The volume above 100 % (#897): the levels and

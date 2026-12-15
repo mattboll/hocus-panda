@@ -5322,7 +5322,7 @@ What the approved s8b mockup shows for 8.5 B (issue #490; the overview,
 - **Screen readers**: the pandas stay decoration, no node; the mini
   item's waiting panda is a button named as the agent's row is.
 
-### #946, the bar's pandas on a rig (lot 1, 2026-12-15)
+### #946, the bar's pandas on a rig (lots 1-4, 2026-12-15)
 
 - **The rig** is `hocus_pandas::rig`: each mood's still drawing cut into
   parts on pivots as it is read (`rig/cut.rs`: feet, body, arms, head,
@@ -5347,12 +5347,36 @@ What the approved s8b mockup shows for 8.5 B (issue #490; the overview,
   70 px, bounces, looks left then right, then plays its burst; the
   others look at it. A sliding row's panda feels the row's acceleration
   (taken on the slide's curve), its ears and head lagging.
-- **Not yet built** (next lots): the leave (the row kept 2.3 s while its
-  panda waves and falls out), the halo's wave lifting the pandas, the
-  secretary on the rig (her cut is read and tested already) and her
-  look, the mini form's waiting square, the peek by the agent's own
-  panda, the empty states. The briefing, the peek, the lock and the
-  compositor's pandas still play #649's bursts.
+- **The leave**: the shell keeps the row of an agent that left (one it
+  showed) 2.3 s (`agents::LEAVE`), laid out among the others but not
+  counted, not a button; its panda takes the wink pose and waves its hat,
+  bows, hops and falls out fading over 30 units, gone by 2.4 s. Then the
+  group is laid out again: the row fades where it is (300 ms) and those
+  under it slide up on the bar's curve. The group's own height changes at
+  once (no 260 ms fold of the surface). With reduced motion or dots, the
+  row goes at once.
+- **The halo's wave** (§6): as an agent starts waiting, the group runs
+  the wave's timing over its rows (its band's middle from 20 % of the
+  bar's height above it to 20 % under, 600 ms, `cubic-bezier(0.3, 0.6,
+  0.3, 1)`, from the bar's top and the group's place in it): each row's
+  panda is lifted as the middle passes its row's (3.5 px; the waiting
+  one 6 px, replaying its burst; not one in the background), and the
+  secretary's rings and hops start as it passes her header, no longer
+  at once. The compositor says the 5-minute reminder
+  (`ToShell::AgentReminded`, when its wave ran): the same wave and
+  lifts, without her rings. The shell times the first wave itself: under
+  a higher state of the halo (a meeting), it lifts the pandas though the
+  compositor shows no wave.
+- **The mini form**: the badge pops on a spring (4 Hz, 0.35, 8 %) when
+  its count changes; the first agent to wait opens the square (320 ms,
+  `cubic-bezier(0.2, 0.9, 0.25, 1.08)`, growing from its top and fading
+  in) and its panda drops in from 40 px; another taking its place hops
+  in. The square closes at once (no 220 ms close).
+- **Not yet built** (next lots): the secretary on the rig (her cut is
+  read and tested already: her ear's colour over 300 ms, her look toward
+  the changed row), the peek by the agent's own panda (in turn), the
+  empty states. The briefing, the peek, the lock and the compositor's
+  pandas still play #649's bursts.
 
 ### Weather (#814, 2026-11-19)
 

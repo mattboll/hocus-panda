@@ -573,6 +573,26 @@ pub fn set_agents(agents: Vec<AgentShown>) {
     change(|said| said.agents = agents);
 }
 
+/// The halo's reminders of a waiting agent (§6, 5 min by default), as
+/// the compositor says them: how many, and the latest's agent. Each bar's
+/// group runs the wave over its pandas once for each.
+static REMINDED: Mutex<(u64, u64)> = Mutex::new((0, 0));
+
+/// The compositor says the halo reminded the user of waiting agent `id`.
+pub fn reminded(id: u64) {
+    {
+        let mut reminded = REMINDED.lock().unwrap_or_else(PoisonError::into_inner);
+        *reminded = (reminded.0 + 1, id);
+    }
+    tracing::debug!(id, "the halo reminds of a waiting agent");
+    popover::send(vec![popover::Effect::Wake(AGENTS_NAMESPACE)]);
+}
+
+/// How many reminders came, and the latest's agent.
+pub fn reminders() -> (u64, u64) {
+    *REMINDED.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// How long the row of an agent that left stays, its panda leaving
 /// (#946: it waves, bows, hops and falls out); then it folds.
 pub const LEAVE: std::time::Duration = std::time::Duration::from_millis(2300);
