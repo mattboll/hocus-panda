@@ -7,16 +7,13 @@ use std::collections::HashSet;
 
 use hocus_day::model::{EventId, When};
 use iced::{Font, Point, Rectangle, Size};
-use jiff::{
-    Timestamp, ToSpan,
-    civil::{Date, Weekday},
-    tz::TimeZone,
-};
+use jiff::{Timestamp, ToSpan, civil::Date, tz::TimeZone};
 
 use super::words::{Hours, Words};
 use crate::{
     levels::draw::{LINE, MANROPE, MANROPE_BOLD},
     popover::kit::{self, MANROPE_SEMIBOLD},
+    ui::month,
 };
 
 // --- The mockup's sizes, at ×1 --------------------------------------------------
@@ -42,22 +39,25 @@ const BUTTON_GAP: f32 = 6.0;
 const TODAY_PAD: f32 = 10.0;
 pub(super) const TODAY_TEXT: f32 = 12.0;
 /// The weeks' column, then seven; the letters' row 18 px (11 px, 700;
-/// "sem." 10 px, 600); six rows of 32 px, 2 px apart.
-const WEEK_COLUMN: f32 = 28.0;
-const LETTERS_ROW: f32 = 18.0;
-pub(super) const LETTER: f32 = 11.0;
-pub(super) const WEEK_WORD: f32 = 10.0;
-const WEEKS: usize = 6;
-const ROW: f32 = 32.0;
-const ROW_GAP: f32 = 2.0;
-/// A day: 34 × 30, its number (Martian Mono 12.5 px, line height 1) 5 px
-/// in from its top, its dot 4 px under.
-const DAY: Size = Size::new(34.0, 30.0);
-const NUMBER_TOP: f32 = 5.0;
-pub(super) const NUMBER: f32 = 12.5;
-const DOT_GAP: f32 = 4.0;
-pub(super) const DOT: f32 = 4.0;
-pub(super) const WEEK_NUMBER: f32 = 10.5;
+/// "sem." 10 px, 600); six rows of 32 px, 2 px apart. A day: 34 × 30, its
+/// number (Martian Mono 12.5 px, line height 1) 5 px in from its top, its
+/// dot 4 px under: the kit's grid ([`month`]) at these sizes.
+pub(super) const DAYS: month::Sizes = month::Sizes {
+    room: ROOM,
+    week_column: 28.0,
+    letters_row: 18.0,
+    letter: 11.0,
+    letter_font: MANROPE_BOLD,
+    week_word: 10.0,
+    week_number: 10.5,
+    row: 32.0,
+    row_gap: 2.0,
+    day: Size::new(34.0, 30.0),
+    radius: 9.0,
+    number: 12.5,
+    number_top: 5.0,
+    weeks: month::Weeks::Six,
+};
 /// The day's line: its name 13.5 px 700, then 8 px on "aujourd'hui"
 /// (12.5 px), the count on its right (12 px).
 pub(super) const DAY_NAME: f32 = 13.5;
@@ -118,12 +118,13 @@ pub(super) const DETAILS: f32 = 12.0;
 pub(super) const DETAILS_LINE: f32 = 1.4;
 const DETAILS_BELOW: f32 = 8.0;
 const DESCRIPTION_LINES: usize = 4;
-/// Martian Mono's line, as CSS's `normal`: its ascent and descent.
-pub(super) const MONO_LINE: f32 = 1.2;
 /// Manrope's ascent, for lines of several sizes on one baseline.
 const ASCENT: f32 = 1.066;
 
-pub(super) const MARTIAN: Font = Font::with_name("Martian Mono");
+pub(super) use crate::ui::month::{MARTIAN, MONO_LINE};
+pub use crate::ui::month::{Week, days_on, grid_end, grid_start};
+#[cfg(test)]
+use crate::ui::month::{months_on, week_end};
 
 /// A text's width at a size in a font.
 pub(super) type Measure<'a> = &'a mut dyn FnMut(&str, f32, Font) -> f32;
@@ -274,32 +275,6 @@ pub struct Context<'a> {
 
 // --- Laid out --------------------------------------------------------------------
 
-/// A day of the month, laid out.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Cell {
-    pub date: Date,
-    pub rect: Rectangle,
-    /// Of the month shown (else of the months around).
-    pub in_month: bool,
-    pub weekend: bool,
-    pub today: bool,
-    pub selected: bool,
-    /// The keyboard's outline.
-    pub outlined: bool,
-    pub busy: bool,
-    /// Its number's middle, and its dot's.
-    pub number_middle: f32,
-    pub dot_middle: f32,
-}
-
-/// A week's row.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Week {
-    pub number: i8,
-    pub middle: f32,
-    pub days: Vec<Cell>,
-}
-
 /// A text on a line, from its top.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Said {
@@ -418,9 +393,8 @@ pub struct Laid {
     pub today_faint: bool,
     pub previous: Rectangle,
     pub next: Rectangle,
-    pub letters_middle: f32,
-    pub week_centre: f32,
-    pub columns: [f32; 7],
+    /// The month's grid, and its weeks.
+    pub grid: month::Grid,
     pub weeks: Vec<Week>,
     pub rule: f32,
     pub day_line: DayLine,
@@ -434,42 +408,6 @@ pub struct Laid {
     /// The list's scroll, clamped (and to the event to reveal).
     pub scroll: f32,
     pub end: f32,
-}
-
-/// The six weeks shown for `month` (its first day): from the Monday on or
-/// before its first.
-pub fn grid_start(month: Date) -> Date {
-    let lead = i64::from(month.weekday().to_monday_zero_offset());
-    month.checked_sub(lead.days()).unwrap_or(month)
-}
-
-/// The day after the six weeks.
-pub fn grid_end(month: Date) -> Date {
-    let start = grid_start(month);
-    start
-        .checked_add(((WEEKS * 7) as i64).days())
-        .unwrap_or(start)
-}
-
-/// The same day `by` months on, or that month's last when it has fewer.
-pub fn months_on(day: Date, by: i32) -> Date {
-    // jiff's months clamp to the month's last day.
-    day.checked_add(by.months()).unwrap_or(day)
-}
-
-/// The day `by` days on.
-pub fn days_on(day: Date, by: i64) -> Date {
-    day.checked_add(by.days()).unwrap_or(day)
-}
-
-/// The Monday (`back`), else the Sunday, of `day`'s week.
-pub fn week_end(day: Date, back: bool) -> Date {
-    let offset = i64::from(day.weekday().to_monday_zero_offset());
-    if back {
-        days_on(day, -offset)
-    } else {
-        days_on(day, 6 - offset)
-    }
 }
 
 /// `text` from `left`'s top at `top`, so that its line's baseline sits on
@@ -511,48 +449,18 @@ pub fn lay_out(view: &View, context: &Context<'_>, measure: Measure<'_>) -> Laid
         view.month == context.today.first_of_month() && view.selected == context.today;
     // The month.
     let top = HEADER_TOP + HEADER + GAP;
-    let letters_middle = top + LETTERS_ROW / 2.0;
-    let column = (ROOM - WEEK_COLUMN) / 7.0;
-    let columns: [f32; 7] = std::array::from_fn(|i| LEFT + WEEK_COLUMN + (i as f32 + 0.5) * column);
-    let start = grid_start(view.month);
-    let weeks = (0..WEEKS)
-        .map(|w| {
-            let row_top = top + LETTERS_ROW + ROW_GAP + w as f32 * (ROW + ROW_GAP);
-            let monday = days_on(start, 7 * w as i64);
-            let days = (0..7)
-                .map(|i| {
-                    let date = days_on(monday, i as i64);
-                    let rect = Rectangle::new(
-                        Point::new(
-                            columns[i] - DAY.width / 2.0,
-                            row_top + (ROW - DAY.height) / 2.0,
-                        ),
-                        DAY,
-                    );
-                    Cell {
-                        date,
-                        rect,
-                        in_month: date.first_of_month() == view.month,
-                        weekend: matches!(date.weekday(), Weekday::Saturday | Weekday::Sunday),
-                        today: date == context.today,
-                        selected: date == view.selected,
-                        outlined: view.keyed
-                            && view.focus == Some(Stop::Days)
-                            && date == view.focus_day,
-                        busy: context.busy.contains(&date),
-                        number_middle: rect.y + NUMBER_TOP + NUMBER / 2.0,
-                        dot_middle: rect.y + NUMBER_TOP + NUMBER + DOT_GAP + DOT / 2.0,
-                    }
-                })
-                .collect();
-            Week {
-                number: monday.iso_week_date().week(),
-                middle: row_top + ROW / 2.0,
-                days,
-            }
-        })
-        .collect();
-    let month_end = top + LETTERS_ROW + WEEKS as f32 * (ROW_GAP + ROW);
+    let (grid, weeks) = month::lay_out(
+        &DAYS,
+        Point::new(LEFT, top),
+        &month::Days {
+            month: view.month,
+            today: context.today,
+            selected: Some(view.selected),
+            outlined: (view.keyed && view.focus == Some(Stop::Days)).then_some(view.focus_day),
+            busy: &|date| context.busy.contains(&date),
+        },
+    );
+    let month_end = grid.end;
     // The divider, and the day's line on one baseline.
     let rule = month_end + GAP;
     let line_top = rule + 1.0 + GAP;
@@ -672,9 +580,7 @@ pub fn lay_out(view: &View, context: &Context<'_>, measure: Measure<'_>) -> Laid
         today_faint,
         previous,
         next,
-        letters_middle,
-        week_centre: LEFT + WEEK_COLUMN / 2.0,
-        columns,
+        grid,
         weeks,
         rule,
         day_line,
@@ -945,7 +851,7 @@ impl Laid {
 
     /// The cell of `day`, if it shows.
     #[cfg(test)]
-    pub fn cell(&self, day: Date) -> Option<&Cell> {
+    pub fn cell(&self, day: Date) -> Option<&month::Cell> {
         self.weeks
             .iter()
             .flat_map(|w| &w.days)

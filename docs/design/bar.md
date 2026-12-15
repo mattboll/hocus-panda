@@ -2102,7 +2102,8 @@ bar's items", below).
    moves, and only then; `parts::moving_lit` for both, a chevron turning
    in a button; `ui::moved` to draw a control moved by an offset of the
    moment, a field shaking at a wrong password, laid out and hit where it
-   rests). Text that may hold a secret (what an agent's
+   rests; `ui::month` for a month's days, the calendar's grid and a
+   picker's, laid out at sizes of its own). Text that may hold a secret (what an agent's
    tool said) is drawn and kept out of the dump (`ui::unsaid`). A
    scrollable lays its content out as wide as its viewport at least:
    rows of a width of their own go in a container. A surface whose parts a layout of its own places (the
@@ -4156,7 +4157,19 @@ spec (issue #428).
   right click on a line of the bar's group opens the popover from that
   line with its menu open, which acts there. "Échéance ›" opens beside it: "Aujourd'hui", "Demain", the next
   working day when it is not tomorrow ("Lundi" on a Friday or a
-  Saturday), "Retirer" when the task has one; each the end of that day.
+  Saturday), "Choisir…", then a rule and "Retirer" when the task has
+  one; each the end of that day. "Choisir…" gives the menu's place to
+  the calendar's month as a picker (board T2; the kit's `ui::month`,
+  the calendar's own grid at other sizes): 232 px, 10 px in, radius 12,
+  the menu's glass; the month (13 px 700), then the letters and the
+  weeks the month spans, no week numbers, days of 28 px 2 px apart
+  (Martian Mono 12 px, radius 7), today ringed. It opens on today, which
+  holds the keyboard (outlined when the keys opened it); the calendar's
+  keys move it (`←` `→`, `↑` `↓`, `Page Up` `Page Down` turning the
+  month, `Home` `End`), and screen readers hear the day ("mercredi 4
+  novembre, aujourd'hui"). A day clicked, or `Enter`, is the due date,
+  one `Change::Edit`; `Esc` or a press elsewhere closes it, sending
+  nothing, the ring back on the task's box.
   "Projet ›" opens beside it the same way: the open projects, then the
   closed ones (`tasks::projects`, from the compositor's projects), each
   after its monogram (16 px, 9.5 px bold `text.dim` on `0.08`), a rule,
@@ -4165,7 +4178,7 @@ spec (issue #428).
   out), `Enter` acts, `Esc` or a click elsewhere closes it. It opens in
   120 ms, grown from 0.96 about its top left and faded in (`ui::grown`,
   its colours read at each frame; at once with reduced motion), drawn
-  again only while it opens. Not built yet: "Choisir…" (Day.5's grid).
+  again only while it opens.
 - **Projects** (spec §3.8): a task's project is its label named as a
   project (case and accents ignored). On a project's desktop the bar's
   group lists that project's tasks only (`tasks::lines_at`), and so does

@@ -242,13 +242,28 @@ impl Words {
 
     /// A day's name for screen readers: "mercredi 4 novembre, 6
     /// événements, aujourd'hui", "Wednesday 4 November, 6 events, today".
-    pub fn day_name(self, day: Date, events: usize, today: Date) -> String {
-        let mut name = format!(
+    /// "mercredi 4 novembre".
+    fn date(self, day: Date) -> String {
+        format!(
             "{} {} {}",
             self.weekday(day.weekday()),
             day.day(),
             self.month(day.month())
-        );
+        )
+    }
+
+    /// A day of a picker, as a screen reader says it: "mercredi 4
+    /// novembre, aujourd'hui".
+    pub fn date_name(self, day: Date, today: Date) -> String {
+        let mut name = self.date(day);
+        if day == today {
+            name.push_str(self.pick(txt::TODAY_3));
+        }
+        name
+    }
+
+    pub fn day_name(self, day: Date, events: usize, today: Date) -> String {
+        let mut name = self.date(day);
         match self.count(events) {
             Some(count) => name.push_str(&format!(", {count}")),
             None => name.push_str(self.pick(txt::NOTHING_PLANNED)),
