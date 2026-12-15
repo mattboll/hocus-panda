@@ -5337,16 +5337,22 @@ What the approved s8b mockup shows for 8.5 B (issue #490; the overview,
   in every dress (tested at three scales); every change of the 5 × 5 and
   the pointer's replay come back to it within 6 s, then nothing is drawn.
 - **In the bar** (`agents/draw.rs`): a row whose agent changes state
-  changes its panda from its last mood (a new row's panda, the pointer
-  over one, the mini item's waiting one replay their mood: a 0.7 hop,
-  their burst); the row's own hop is the rig's then. A panda falling
-  asleep dims to 55 % on the rig's timing.
-- **Not yet built** (next lots): the others looking toward the changed
-  row, a sliding row's follow-through, the arrival and the leave, the
-  halo's wave lifting the pandas, the secretary on the rig, the mini
-  form's waiting square, the peek by the agent's own panda, the empty
-  states. The briefing, the peek, the lock and the compositor's pandas
-  still play #649's bursts.
+  changes its panda from its last mood (the pointer over one and the
+  mini item's waiting one replay their mood: a 0.7 hop, their burst);
+  the row's own hop is the rig's then, its height drawn as an offset
+  (`Drawn::lift`). A panda falling asleep dims to 55 % on the rig's
+  timing. The other pandas of the group (not one in the background,
+  #831) look toward the changed row, the nearest first (50 ms + 1.1 ms a
+  pixel, 0.75 s, fully at 90 px). A new agent's panda drops in from
+  70 px, bounces, looks left then right, then plays its burst; the
+  others look at it. A sliding row's panda feels the row's acceleration
+  (taken on the slide's curve), its ears and head lagging.
+- **Not yet built** (next lots): the leave (the row kept 2.3 s while its
+  panda waves and falls out), the halo's wave lifting the pandas, the
+  secretary on the rig (her cut is read and tested already) and her
+  look, the mini form's waiting square, the peek by the agent's own
+  panda, the empty states. The briefing, the peek, the lock and the
+  compositor's pandas still play #649's bursts.
 
 ### Weather (#814, 2026-11-19)
 

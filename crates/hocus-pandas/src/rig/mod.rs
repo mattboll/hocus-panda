@@ -409,6 +409,8 @@ enum Act {
     KickEars(f32),
     /// Done's arms pumping on its second jump.
     Pump,
+    /// Its burst, after an arrival has looked round.
+    Burst,
 }
 
 /// The props' own motion (the pass 1 burst's, kept for the drawing's
@@ -475,6 +477,12 @@ pub struct Actor {
     toss: Option<(f32, f32)>,
     wave: f32,
     moving: bool,
+    /// The acceleration its row gave it since the last step (a slide).
+    push: f32,
+    /// Landings since it dropped in (an arrival), and how much stronger
+    /// its gravity is then.
+    landed: Option<u32>,
+    gravity: f32,
 }
 
 /// What [`Actor::base`] gives: the arms' targets, their layers, the hat's
@@ -523,6 +531,9 @@ impl Actor {
             toss: None,
             wave: 0.0,
             moving: false,
+            push: 0.0,
+            landed: None,
+            gravity: 1.0,
         };
         actor.rest();
         actor
@@ -616,6 +627,35 @@ impl Actor {
         self.moving = true;
     }
 
+    /// It looks toward `(x, y)` (-1 to 1 each, the screen's way: y down)
+    /// from `delay` s for `hold` s: its eyes first, then its head.
+    pub fn look(&mut self, x: f32, y: f32, delay: f32, hold: f32) {
+        self.hold(Key::LookX, x, delay, delay + hold, 0.12);
+        self.hold(Key::LookY, y, delay, delay + hold, 0.12);
+        self.moving = true;
+    }
+
+    /// Its row moves it with `acc` (drawing units a second squared): its
+    /// ears and its head lag and settle.
+    pub fn push(&mut self, acc: f32) {
+        self.push += acc;
+        if acc.abs() > 60.0 {
+            self.moving = true;
+        }
+    }
+
+    /// It arrives: it drops into its place from `height` units above
+    /// (gravity three times as strong), bounces, looks left then right,
+    /// then plays its burst.
+    pub fn arrive(&mut self, height: f32) {
+        self.y = -height;
+        self.vy = 0.0;
+        self.air = true;
+        self.landed = Some(0);
+        self.gravity = 3.0;
+        self.moving = true;
+    }
+
     /// `dt` passes: each part moves on, stepped at 240 Hz. Whether it
     /// still moves; once it does not, it is its still drawing again.
     pub fn step(&mut self, dt: Duration) -> bool {
@@ -623,11 +663,12 @@ impl Actor {
             return false;
         }
         let dt = dt.as_secs_f32().min(0.1);
+        let push = std::mem::take(&mut self.push);
         // Whole steps: a frame of 1/60 s is four, not five by a rounding.
         let n = (dt / SUB - 1e-3).ceil().max(1.0) as u32;
         let h = dt / n as f32;
         for _ in 0..n {
-            self.sub(h);
+            self.sub(h, push);
         }
         if !self.busy() {
             self.rest();
@@ -683,6 +724,7 @@ impl Actor {
             }
             Act::Jump(apex, antic) => self.jump(apex, antic),
             Act::KickEars(v) => self.kick_ears(v),
+            Act::Burst => self.start_burst(0.0),
             Act::Pump => {
                 self.body.arm_l.v += 120.0;
                 self.body.arm_r.v -= 120.0;
@@ -848,7 +890,7 @@ impl Actor {
     }
 
     /// One step of `h` s.
-    fn sub(&mut self, h: f32) {
+    fn sub(&mut self, h: f32, push: f32) {
         self.t += h;
         let t = self.t;
         let mut due = Vec::new();
@@ -919,18 +961,32 @@ impl Actor {
         // The root: gravity, a bounce, squash on landing, stretch in the
         // air.
         if self.air {
-            self.vy += GRAVITY * h;
+            self.vy += GRAVITY * self.gravity * h;
             self.y += self.vy * h;
             if self.y >= 0.0 && self.vy > 0.0 {
                 self.y = 0.0;
                 self.body.squash.v -= self.vy * 0.016;
                 self.body.neck.v += self.vy * 0.05;
-                self.vy = if self.vy * BOUNCE > 40.0 {
-                    -self.vy * BOUNCE
+                // Dropped in, it bounces less.
+                let bounce = if self.landed.is_some() { 0.38 } else { BOUNCE };
+                self.vy = if self.vy * bounce > 40.0 {
+                    -self.vy * bounce
                 } else {
                     0.0
                 };
                 self.air = self.vy != 0.0;
+                if let Some(landed) = self.landed {
+                    if landed == 0 {
+                        // Landed: it looks left, then right, then plays.
+                        self.look(-0.7, 0.0, 0.18, 0.3);
+                        self.look(0.7, -0.2, 0.55, 0.3);
+                        self.after(0.95, Act::Burst);
+                    }
+                    self.landed = (self.air).then_some(landed + 1);
+                    if !self.air {
+                        self.gravity = 1.0;
+                    }
+                }
             }
         }
         if self.air {
@@ -940,7 +996,7 @@ impl Actor {
         b.squash.step(h, squash);
         // Follow-through: what the body's speed changes by, the ears, the
         // head, the arms and the hat feel a moment later.
-        let dv = (self.vy - self.vy_before).clamp(-400.0, 400.0);
+        let dv = (self.vy - self.vy_before + push * h * 0.2).clamp(-400.0, 400.0);
         self.vy_before = self.vy;
         if dv != 0.0 {
             b.ear_l.v += dv * 1.1;
@@ -988,6 +1044,7 @@ impl Actor {
         self.holds.clear();
         self.later.clear();
         (self.y, self.vy, self.air, self.vy_before) = (0.0, 0.0, false, 0.0);
+        (self.push, self.landed, self.gravity) = (0.0, None, 1.0);
         self.body = Body::new();
         for (i, (arm, raw)) in self.arms.iter_mut().zip(c.arms).enumerate() {
             let p = polar(i, raw);
@@ -1029,14 +1086,8 @@ impl Actor {
         let sq = b.squash.x;
         let (sx, sy) = (1.0 - sq * 0.55, 1.0 + sq);
         w.open(&format!(
-            "translate(0 {}) translate({} {}) scale({:.4} {:.4}) translate({} {})",
-            n(self.y),
-            FEET.0,
-            FEET.1,
-            sx,
-            sy,
-            -FEET.0,
-            -FEET.1
+            "translate({} {}) scale({:.4} {:.4}) translate({} {})",
+            FEET.0, FEET.1, sx, sy, -FEET.0, -FEET.1
         ));
         w.group(&format!("translate({} 0)", n(sq * 7.0)), &base_cut.foot_l);
         w.group(&format!("translate({} 0)", n(-sq * 7.0)), &base_cut.foot_r);
@@ -1293,6 +1344,7 @@ impl Actor {
         Drawn {
             svg: dress.tint(&w.0),
             alpha: lerp(dim(base.from), dim(base.to), self.share(|t| t.dim)),
+            lift: self.y,
         }
     }
 
@@ -1325,12 +1377,14 @@ impl Actor {
 }
 
 /// A frame of a moving panda: its drawing (the drawing's view box grown by
-/// [`MARGIN`] each side), and how opaque to draw it (a panda falling
-/// asleep dims).
+/// [`MARGIN`] each side), how opaque to draw it (a panda falling asleep
+/// dims), and how high it is off its place (drawing units, up negative:
+/// a hop, a drop), drawn that much higher.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Drawn {
     pub svg: String,
     pub alpha: f32,
+    pub lift: f32,
 }
 
 /// A number written with two decimals: at rest the springs' numbers are

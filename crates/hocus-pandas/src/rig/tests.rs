@@ -198,3 +198,43 @@ fn a_resting_panda_dims_as_it_falls_asleep() {
     }
     assert!(alpha(&actor).is_some_and(|a| (a - ASLEEP).abs() < 1e-3));
 }
+
+#[test]
+fn an_arrival_drops_in_bounces_looks_round_and_rests() {
+    let mut actor = Actor::still(Mood::Working);
+    // From 70 px above a 42 px panda.
+    actor.arrive(70.0 * 3.0);
+    let first = actor.frame(Dress::Plain).expect("a frame");
+    assert!((first.lift + 210.0).abs() < 1e-3, "{}", first.lift);
+    let lasts = moves_for(&mut actor).as_secs_f32();
+    assert!((lasts - 4.2).abs() < 0.6, "an arrival {lasts}");
+    assert_eq!(actor.frame(Dress::Plain), None);
+}
+
+#[test]
+fn a_look_turns_the_eyes_first_then_the_head() {
+    let mut actor = Actor::still(Mood::Waiting);
+    actor.look(0.0, 1.0, 0.0, 0.75);
+    for _ in 0..6 {
+        actor.step(FRAME);
+    }
+    let b = actor.body;
+    assert!(b.eyes_y.x > b.head_y.x && b.head_y.x > 0.0, "{b:?}");
+    let lasts = moves_for(&mut actor);
+    assert!(lasts < Duration::from_secs(3), "{lasts:?}");
+}
+
+#[test]
+fn a_slide_swings_the_ears_then_they_settle() {
+    let mut actor = Actor::still(Mood::Working);
+    // A small push does not wake it.
+    actor.push(20.0);
+    assert!(!actor.moves());
+    // A row starting to slide, for a sixth of a second.
+    for _ in 0..10 {
+        actor.push(4000.0);
+        actor.step(FRAME);
+    }
+    assert!(actor.body.ear_l.x.abs() > 0.5, "{:?}", actor.body.ear_l);
+    assert!(moves_for(&mut actor) < Duration::from_secs(4));
+}

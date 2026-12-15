@@ -102,6 +102,10 @@ const PANDA_BOX: (f32, f32) = (126.0, 120.5);
 const ASLEEP: f32 = 0.55;
 /// The dot in a panda's place, its diameter.
 const DOT: f32 = 10.0;
+/// A new agent's panda drops into its row from this high (px).
+const ARRIVAL: f32 = 70.0;
+/// The others' look: a row this far (px) or more is looked at fully.
+const LOOK_REACH: f32 = 90.0;
 /// The calm rows' dots (#831): to see, in the background, resting.
 const DOT_TO_SEE: Ink = Ink::Dark(rgb(0x7EE0A0));
 const DOT_BACKGROUND: Ink = Ink::Dark(rgb(0x4C9AFF));
@@ -836,6 +840,46 @@ impl State {
         self.pandas.insert(id, Rigged { actor, at: now });
     }
 
+    /// Agent `id`'s panda arrives in its row at `now`: it drops in from
+    /// 70 px above, bounces, looks round, plays its mood.
+    fn arrive(&mut self, id: u64, layout: &Layout, now: Instant) {
+        let Some(row) = layout.rows.iter().find(|r| r.id == id) else {
+            return;
+        };
+        let size = if row.card() { CARD_PANDA } else { PANDA };
+        let mut actor = Actor::still(pandas::mood(row.look));
+        actor.arrive(ARRIVAL * PANDA_BOX.0 / size);
+        tracing::debug!(id, "a panda arrives");
+        self.pandas.insert(id, Rigged { actor, at: now });
+    }
+
+    /// Every other panda of the group looks toward agent `id`'s row at
+    /// `now` (#946), the nearest first: from `delay` s and 1.1 ms a pixel
+    /// away, for `hold` s; their eyes get there first, then their heads.
+    fn others_look(&mut self, id: u64, layout: &Layout, now: Instant, (delay, hold): (f32, f32)) {
+        let Some(changed) = layout.rows.iter().find(|r| r.id == id) else {
+            return;
+        };
+        let middle = changed.rect.center_y();
+        for row in layout.rows.iter().filter(|r| r.id != id) {
+            // In the background it stays calm (#831).
+            if row.look == Look::Background {
+                continue;
+            }
+            let dy = middle - row.rect.center_y();
+            let rigged = self.pandas.entry(row.id).or_insert_with(|| Rigged {
+                actor: Actor::still(pandas::mood(row.look)),
+                at: now,
+            });
+            rigged.actor.look(
+                0.0,
+                (dy / LOOK_REACH).clamp(-1.0, 1.0),
+                delay + dy.abs() / 900.0,
+                hold,
+            );
+        }
+    }
+
     /// Agent `id`'s panda changes from `from`'s mood to `to`'s at `now`
     /// (#946): the change's choreography, from where it is if it moves.
     fn change(&mut self, id: u64, from: Look, to: Look, now: Instant) {
@@ -856,6 +900,42 @@ impl State {
         rigged.actor.change(to);
     }
 
+    /// Each sliding row's panda feels the row's acceleration at `now`
+    /// (#946): its ears and head lag and settle, from its next step.
+    fn slide(&mut self, now: Instant) {
+        const H: Duration = Duration::from_millis(4);
+        for row in &self.rows {
+            let Some(m) = self.moving.get(&row.id) else {
+                continue;
+            };
+            if (m.from_y - row.rect.y).abs() < 0.5 || row.look == Look::Background {
+                continue;
+            }
+            let y = |at: Option<Instant>| {
+                at.map_or(m.from_y, |at| m.at(at, row.rect.y, Color::TRANSPARENT).0)
+            };
+            let (y0, y1, y2) = (
+                y(now.checked_sub(H * 2)),
+                y(now.checked_sub(H)),
+                y(Some(now)),
+            );
+            let acc = (y2 - 2.0 * y1 + y0) / H.as_secs_f32().powi(2);
+            let size = if row.card() { CARD_PANDA } else { PANDA };
+            let acc = acc * PANDA_BOX.0 / size;
+            if acc.abs() < 60.0 && !self.pandas.contains_key(&row.id) {
+                continue;
+            }
+            self.pandas
+                .entry(row.id)
+                .or_insert_with(|| Rigged {
+                    actor: Actor::still(pandas::mood(row.look)),
+                    at: now,
+                })
+                .actor
+                .push(acc);
+        }
+    }
+
     /// The motions over by `now` end; whether one goes on.
     fn tick(&mut self, now: Instant) -> bool {
         self.moving.retain(|_, m| !m.done(now));
@@ -866,6 +946,9 @@ impl State {
             r.at = now;
             lively && r.actor.step(dt)
         });
+        if lively {
+            self.slide(now);
+        }
         if self
             .radiating
             .is_some_and(|since| !secretary_moves(since, now))
@@ -922,9 +1005,17 @@ impl<Message> canvas::Program<Message> for Group {
                                 .map(|r| (r.id, r.look))
                                 .collect();
                             for (id, look) in hopping {
+                                // The others look toward it, the nearest
+                                // first; a newcomer once it is there.
                                 match before.get(&id) {
-                                    Some(&was) => state.change(id, was, look, *now),
-                                    None => state.play(id, look, *now),
+                                    Some(&was) => {
+                                        state.change(id, was, look, *now);
+                                        state.others_look(id, &layout, *now, (0.05, 0.75));
+                                    }
+                                    None => {
+                                        state.arrive(id, &layout, *now);
+                                        state.others_look(id, &layout, *now, (0.25, 0.8));
+                                    }
                                 }
                             }
                         }
@@ -1859,7 +1950,7 @@ fn draw_rigged(
     asleep: f32,
     alpha: f32,
 ) {
-    let Some((drawing, dim)) = rigged.and_then(|r| pandas::rigged(&r.actor)) else {
+    let Some((drawing, dim, lift)) = rigged.and_then(|r| pandas::rigged(&r.actor)) else {
         draw_panda(f, place, look, None, Instant::now(), asleep * alpha);
         return;
     };
@@ -1869,7 +1960,7 @@ fn draw_rigged(
     let drawn = Rectangle::new(
         Point::new(
             place.x - margin,
-            place.y + (place.height - tall) / 2.0 - margin,
+            place.y + (place.height - tall) / 2.0 - margin + lift * scale,
         ),
         Size::new(place.width + 2.0 * margin, tall + 2.0 * margin),
     );
@@ -2020,6 +2111,103 @@ mod tests {
         // The pointer coming back replays it.
         state.play(1, Look::Waiting, at(9000));
         assert!(state.tick(at(9016)));
+    }
+
+    /// A group of rows `(id, look, top)`, 46 px each.
+    fn laid(rows: &[(u64, Look, f32)]) -> Layout {
+        let words = Words::new(crate::clock::time::Lang::French);
+        let measure = |t: &str, size: f32, _: iced::Font| t.len() as f32 * size * 0.5;
+        let mut laid = super::super::layout(
+            &words,
+            &super::super::Shows::Hidden,
+            &super::super::Brief::default(),
+            measure,
+        );
+        laid.rows = rows
+            .iter()
+            .map(|&(id, look, y)| Row {
+                id,
+                look,
+                name: String::new(),
+                word: String::new(),
+                tip: String::new(),
+                rect: Rectangle::new(Point::new(0.0, y), Size::new(184.0, 46.0)),
+                note: Vec::new(),
+            })
+            .collect();
+        laid
+    }
+
+    /// Ticks `state` a frame at a time from `from` ms until nothing moves
+    /// (at most 8 s): when it stopped.
+    fn still_by(state: &mut State, now: Instant, from: u64) -> u64 {
+        let mut t = from;
+        while state.tick(now + Duration::from_millis(t)) && t < 8000 {
+            t += 16;
+        }
+        t
+    }
+
+    #[test]
+    fn the_others_look_toward_the_changed_row_then_rest() {
+        let now = Instant::now();
+        let layout = laid(&[
+            (1, Look::Working, 0.0),
+            (2, Look::Waiting, 46.0),
+            (3, Look::Working, 92.0),
+            (4, Look::Background, 138.0),
+        ]);
+        let mut state = State::default();
+        state.change(2, Look::Working, Look::Waiting, now);
+        state.others_look(2, &layout, now, (0.05, 0.75));
+        // Every other panda looks, but the one in the background (#831).
+        let moving: Vec<u64> = [1, 3, 4]
+            .into_iter()
+            .filter(|id| state.pandas.get(id).is_some_and(|r| r.actor.moves()))
+            .collect();
+        assert_eq!(moving, [1, 3]);
+        assert!(still_by(&mut state, now, 16) < 4000);
+        assert!(state.pandas.is_empty());
+    }
+
+    #[test]
+    fn a_new_agents_panda_drops_into_its_row() {
+        let now = Instant::now();
+        let layout = laid(&[(1, Look::Working, 0.0)]);
+        let mut state = State::default();
+        state.arrive(1, &layout, now);
+        let lift = state
+            .pandas
+            .get(&1)
+            .and_then(|r| r.actor.frame(crate::pandas::Dress::Plain))
+            .map(|f| f.lift);
+        // 70 px above a 42 px panda, in its drawing's units.
+        assert_eq!(lift, Some(-70.0 * 3.0));
+        let t = still_by(&mut state, now, 16);
+        assert!((3500..5000).contains(&t), "{t} ms");
+    }
+
+    #[test]
+    fn a_sliding_rows_panda_feels_it() {
+        let now = Instant::now();
+        let mut state = State {
+            rows: laid(&[(1, Look::Working, 92.0)]).rows,
+            ..State::default()
+        };
+        state.moving.insert(
+            1,
+            Moving {
+                since: now,
+                from_y: 0.0,
+                from_tint: Color::TRANSPARENT,
+                from_alpha: 1.0,
+                to_alpha: 1.0,
+                hop: false,
+            },
+        );
+        state.tick(now + Duration::from_millis(16));
+        assert!(state.pandas.get(&1).is_some_and(|r| r.actor.moves()));
+        assert!(still_by(&mut state, now, 32) < 4000);
     }
 
     #[test]
