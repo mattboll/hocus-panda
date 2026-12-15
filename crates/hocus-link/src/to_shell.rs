@@ -168,7 +168,7 @@ pub enum ToShell {
     Agents(Vec<AgentShown>),
     /// An agent's panda peeks out of the bar's edge (4.5): it started waiting,
     /// finished, or waits still at its reminder. Sent after the
-    /// [`ToShell::Agents`](crate::ToShell::Agents) line that says so; the latest replaces the one out.
+    /// [`ToShell::Agents`](crate::ToShell::Agents) line that says so; one at a time, in turn.
     Peek(Peek),
     /// The panda is back in the bar: its surfaces go.
     NoPeek,

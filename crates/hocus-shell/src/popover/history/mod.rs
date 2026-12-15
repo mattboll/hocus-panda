@@ -17,8 +17,8 @@
 //!   ✕ and "⋯" under the pointer, its actions while its sender holds it. A
 //!   click invokes its default (if it is held) and raises its application's
 //!   window, then it is seen and the history closes; ✕ takes it out.
-//! - Empty, nothing at all left: the resting panda, "Rien de neuf" and
-//!   "Tout est lu.".
+//! - Empty, nothing at all left: the wink panda, which waves its hat once
+//!   as it opens or empties (#946), "Rien de neuf" and "Tout est lu.".
 //!
 //! "Clear all" slides the lines out to the right one after another, 35 ms
 //! apart, in 180 ms each (✕ slides its own, an application's ✕ its
@@ -192,6 +192,8 @@ const ACTION_GAP: f32 = 6.0;
 /// The empty state: the panda 140 px (#649), its words 8 px apart.
 const EMPTY: f32 = 264.0;
 const PANDA: f32 = 140.0;
+/// Room over the panda for its hat as it waves it.
+const WAVE_ROOM: f32 = 24.0;
 const EMPTY_GAP: f32 = 8.0;
 const NOTHING: f32 = 14.0;
 const ALL_READ: f32 = 12.0;
@@ -414,9 +416,8 @@ struct Ui {
     leaving: Option<Leaving>,
     /// Since when it is empty, for the panda's coming in.
     empty_since: Option<Instant>,
-    /// The panda breathing as two "z" rise, as it opens empty or empties
-    /// (#649).
-    dozing: Option<crate::pandas::Burst>,
+    /// The wink panda waving its hat, as it opens empty or empties (#946).
+    greeting: Option<crate::pandas::Played>,
 }
 
 static UI: Mutex<Option<Ui>> = Mutex::new(None);
@@ -582,8 +583,8 @@ fn refresh(ui: &mut Ui, now: Instant) {
     if laid.blocks.is_empty() && !was_empty && ui.laid.is_some() {
         ui.empty_since = Some(now);
     }
-    if laid.blocks.is_empty() && !was_empty && crate::pandas::lively() {
-        ui.dozing = Some(crate::pandas::Burst::of(crate::pandas::Mood::Resting, now));
+    if laid.blocks.is_empty() && !was_empty {
+        ui.greeting = Some(greeting(now));
     }
     if ui.focus.is_some_and(|f| !laid.has(f)) {
         ui.focus = None;
@@ -850,7 +851,17 @@ fn list<'a>(laid: &Laid, words: Words, ui: &Ui, now: Instant, motion: bool) -> E
     Notched::new(scrolled, NOTCH).into()
 }
 
-/// Nothing in it: the resting panda, "Rien de neuf" and "Tout est lu.",
+/// The wink panda as the empty state shows it from `now`: waving its hat
+/// once if the pandas play.
+fn greeting(now: Instant) -> crate::pandas::Played {
+    let mut actor = hocus_pandas::rig::Actor::still(crate::pandas::Mood::Wink);
+    if crate::pandas::lively() {
+        actor.greet();
+    }
+    crate::pandas::Played::new(actor, now)
+}
+
+/// Nothing in it: the wink panda, "Rien de neuf" and "Tout est lu.",
 /// coming in.
 fn empty<'a>(laid: &Laid, words: Words, ui: &Ui, now: Instant, motion: bool) -> El<'a> {
     let p = match (ui.empty_since, motion) {
@@ -862,25 +873,23 @@ fn empty<'a>(laid: &Laid, words: Words, ui: &Ui, now: Instant, motion: bool) -> 
     };
     let shift = 8.0 * (1.0 - p);
     let block = PANDA + EMPTY_GAP + NOTHING * LINE + EMPTY_GAP + ALL_READ * LINE;
-    let top = (laid.view.height - block) / 2.0 + shift;
-    let dozing = ui.dozing;
-    // The panda's own proportions, within its room.
-    let (pw, ph) = (PANDA, PANDA * 120.5 / 126.0);
+    let top = ((laid.view.height - block) / 2.0 + shift - WAVE_ROOM).max(0.0);
+    let greeting = ui.greeting.clone().unwrap_or_else(|| greeting(now));
+    let still = greeting.clone();
+    // As wide as the list and higher than the panda: its hat waves out of
+    // its square.
+    let wide = W - 2.0 * LIST_SIDE;
     let panda = moving(
-        PANDA,
-        PANDA,
+        wide,
+        WAVE_ROOM + PANDA,
         move |f, _, at| {
-            f.draw_svg(
-                Rectangle::new(Point::new(0.0, (PANDA - ph) / 2.0), Size::new(pw, ph)),
-                iced::advanced::svg::Svg::new(crate::pandas::drawing(
-                    crate::pandas::Mood::Resting,
-                    dozing,
-                    at,
-                ))
-                .opacity(p),
+            let place = Rectangle::new(
+                Point::new((wide - PANDA) / 2.0, WAVE_ROOM),
+                Size::new(PANDA, PANDA),
             );
+            greeting.draw(f, place, at, p);
         },
-        move |at| dozing.is_some_and(|d| d.plays(at)),
+        move |at| still.moves(at),
     );
     let said_lines = column![
         container(panda)
@@ -1891,4 +1900,22 @@ fn moon(on: bool) -> iced::advanced::svg::Handle {
     };
     let moons = MOONS.get_or_init(|| [make("#A9B2C2"), make(notifications::bell::AMBER)]);
     moons[usize::from(on)].clone()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_empty_state_s_wink_panda_waves_once_then_holds_still() {
+        let now = Instant::now();
+        let panda = greeting(now);
+        assert!(panda.moves(now + Duration::from_millis(500)));
+        // Its wave over, it is its still drawing: nothing is drawn again.
+        assert!(!panda.moves(now + Duration::from_secs(5)));
+        assert!(!panda.moves(now + Duration::from_secs(6)));
+        // Without motion, the still drawing at once.
+        crate::pandas::set_lively(false);
+        assert!(!greeting(now).moves(now + Duration::from_millis(500)));
+    }
 }

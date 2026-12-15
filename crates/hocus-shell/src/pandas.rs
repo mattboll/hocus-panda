@@ -14,13 +14,13 @@
 
 use std::{
     sync::{
-        Mutex, OnceLock, PoisonError,
+        Arc, Mutex, OnceLock, PoisonError,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
 };
 
-use iced::advanced::svg;
+use iced::{Point, Rectangle, Size, advanced::svg, widget::canvas};
 
 pub use hocus_pandas::{BREATH, Dress, Mood, VIEW_BOX};
 
@@ -162,6 +162,83 @@ pub fn rigged(actor: &hocus_pandas::rig::Actor) -> Option<(svg::Handle, f32, f32
         frame.alpha,
         frame.lift,
     ))
+}
+
+/// A drawing's box (its view box, 126 × 120.5 units).
+pub const BOX: (f32, f32) = (126.0, 120.5);
+
+/// Where a rig's frame is drawn for a panda as wide as `place`, centred
+/// in it: the drawing's box grown by the rig's margin round the same
+/// place, `lift` units higher or lower.
+pub fn rig_box(place: Rectangle, lift: f32) -> Rectangle {
+    let scale = place.width / BOX.0;
+    let margin = hocus_pandas::rig::MARGIN * scale;
+    let tall = place.width * BOX.1 / BOX.0;
+    Rectangle::new(
+        Point::new(
+            place.x - margin,
+            place.y + (place.height - tall) / 2.0 - margin + lift * scale,
+        ),
+        Size::new(place.width + 2.0 * margin, tall + 2.0 * margin),
+    )
+}
+
+/// A panda on its rig played from a moment and stepped on to the moment
+/// it is drawn at, shared by the widget drawing it: an empty state's,
+/// which plays once as its surface opens, then holds still.
+#[derive(Debug, Clone)]
+pub struct Played(Arc<Mutex<(hocus_pandas::rig::Actor, Instant)>>);
+
+impl Played {
+    /// `actor` as it is at `since`.
+    pub fn new(actor: hocus_pandas::rig::Actor, since: Instant) -> Self {
+        Self(Arc::new(Mutex::new((actor, since))))
+    }
+
+    /// Whether it moves at `at`, stepped on to it (never back).
+    pub fn moves(&self, at: Instant) -> bool {
+        let mut played = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let (actor, last) = &mut *played;
+        let mut left = at.saturating_duration_since(*last);
+        // A late frame catches up rather than slows: steps are of 0.1 s
+        // at most.
+        while !left.is_zero() && actor.moves() {
+            let dt = left.min(Duration::from_millis(100));
+            actor.step(dt);
+            left -= dt;
+        }
+        *last = (*last).max(at);
+        actor.moves() && lively()
+    }
+
+    /// Drawn in the square `place` at `at`, `alpha` over it: a frame of
+    /// its rig while it moves, else its still drawing.
+    pub fn draw(&self, f: &mut canvas::Frame, place: Rectangle, at: Instant, alpha: f32) {
+        self.moves(at);
+        let played = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let actor = &played.0;
+        match rigged(actor) {
+            Some((drawing, dim, lift)) => f.draw_svg(
+                rig_box(place, lift),
+                svg::Svg::new(drawing).opacity(dim * alpha),
+            ),
+            None => {
+                let tall = place.width * BOX.1 / BOX.0;
+                let dim = if actor.mood() == Mood::Resting {
+                    hocus_pandas::rig::ASLEEP
+                } else {
+                    1.0
+                };
+                f.draw_svg(
+                    Rectangle::new(
+                        Point::new(place.x, place.y + (place.height - tall) / 2.0),
+                        Size::new(place.width, tall),
+                    ),
+                    svg::Svg::new(still(actor.mood())).opacity(dim * alpha),
+                );
+            }
+        }
+    }
 }
 
 type Key = (Mood, (Duration, u32), Dress, Option<usize>);

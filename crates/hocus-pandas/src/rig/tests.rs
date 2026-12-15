@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use super::*;
+use crate::Secretary;
 
 const FRAME: Duration = Duration::from_micros(16_667);
 
@@ -283,4 +284,102 @@ fn the_wave_lifts_it_once_then_it_rests() {
     let lasts = moves_for(&mut actor).as_secs_f32();
     assert!(lasts < 2.0, "a lift {lasts}");
     assert_eq!(actor.frame(Dress::Plain), None);
+}
+
+#[test]
+fn a_greeting_waves_the_hat_in_place_once_then_rests() {
+    let mut actor = Actor::still(Mood::Wink);
+    actor.greet();
+    let mut waved: f32 = 0.0;
+    for _ in 0..90 {
+        actor.step(FRAME);
+        let f = actor.frame(Dress::Plain).expect("it moves");
+        assert!(f.lift.abs() < 1e-3, "it hops: {}", f.lift);
+        waved = waved.max(actor.wave.abs());
+    }
+    assert!(waved > 5.0, "the hat waved {waved}");
+    let lasts = 1.5 + moves_for(&mut actor).as_secs_f32();
+    assert!(lasts < 4.0, "a greeting {lasts}");
+    assert_eq!(actor.frame(Dress::Plain), None);
+}
+
+/// The secretary's still drawing in a frame's box.
+fn in_her_frame_box(still: &str) -> String {
+    let side = 120.0 + 2.0 * MARGIN;
+    still.replace(
+        "viewBox=\"0 0 120 120\" width=\"120\" height=\"120\"",
+        &format!(
+            "viewBox=\"{m} {m} {side} {side}\" width=\"{side}\" height=\"{side}\"",
+            m = -MARGIN
+        ),
+    )
+}
+
+#[test]
+fn the_secretary_at_rest_is_her_still_drawing() {
+    for s in [Secretary::Calm, Secretary::Waiting, Secretary::Stuck] {
+        let rig = Actor::secretary(s).draw(Dress::Plain);
+        let still = in_her_frame_box(s.still());
+        for scale in [1.0, 30.0 / 120.0 * 2.0, 3.0] {
+            assert!(
+                pixels(&rig.svg, scale) == pixels(&still, scale),
+                "{s:?} at {scale}: the rig at rest is not her drawing"
+            );
+        }
+        assert_eq!(rig.alpha, 1.0);
+    }
+}
+
+#[test]
+fn her_ear_turns_in_300_ms_as_she_blinks_then_she_rests() {
+    let mut her = Actor::secretary(Secretary::Calm);
+    her.becomes(Secretary::Waiting);
+    let fill = |a: &Actor| {
+        let svg = a.frame(Dress::Plain).expect("she moves").svg;
+        let at = svg.find("cx=\"85\" cy=\"33\"").expect("her ear");
+        let fill = &svg[at..];
+        let fill = &fill[fill.find("fill=\"").expect("its fill") + 6..];
+        fill[..7].to_owned()
+    };
+    for _ in 0..12 {
+        her.step(FRAME);
+    }
+    // Halfway, between her green and her amber.
+    let mid = fill(&her);
+    assert!(mid != "#7BC47F" && mid != "#F5B44A", "{mid}");
+    assert!(her.base().blink > 0.0 || her.t > 0.1);
+    for _ in 0..12 {
+        her.step(FRAME);
+    }
+    assert_eq!(fill(&her), "#F5B44A");
+    assert!(moves_for(&mut her) < Duration::from_secs(3));
+    assert_eq!(her.frame(Dress::Plain), None);
+    // Becoming what she is moves nothing.
+    her.becomes(Secretary::Waiting);
+    assert!(!her.moves());
+}
+
+#[test]
+fn she_radiates_three_rings_and_hops_twice() {
+    let mut her = Actor::secretary(Secretary::Waiting);
+    her.radiate(7.7);
+    let (mut hops, mut up, mut rings) = (0, false, 0);
+    for _ in 0..150 {
+        her.step(FRAME);
+        let Some(f) = her.frame(Dress::Plain) else {
+            break;
+        };
+        // Her hops, not their bounces (each lower than both).
+        if f.lift < -5.0 && !up {
+            hops += 1;
+        }
+        up = f.lift < -5.0;
+        if f.svg.contains("id=\"ring1\"") && f.svg.contains("#F5B44A") {
+            rings += 1;
+        }
+    }
+    assert_eq!(hops, 2);
+    assert!(rings > 100, "her rings drawn {rings} frames");
+    assert!(moves_for(&mut her) < Duration::from_secs(2));
+    assert!(!her.draw(Dress::Plain).svg.contains("id=\"ring1\""));
 }

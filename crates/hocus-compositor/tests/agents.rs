@@ -3427,9 +3427,11 @@ fn a_click_on_the_peek_goes_to_the_agent_and_sends_it_back() -> anyhow::Result<(
     Ok(())
 }
 
-/// The latest replaces the one out: one surface, its words and its row.
+/// Peeks take turns (#946): one coming while another is out waits until
+/// that one is back in, then comes out beside its own row; none is
+/// skipped.
 #[test]
-fn a_newer_peek_replaces_the_one_out() -> anyhow::Result<()> {
+fn peeks_take_turns() -> anyhow::Result<()> {
     let Some((shell, hocus)) = ready() else {
         return Ok(());
     };
@@ -3438,27 +3440,32 @@ fn a_newer_peek_replaces_the_one_out() -> anyhow::Result<()> {
     bed.agent_is("api", "working")?;
     bed.settle()?;
     bed.agent_is("build", "waiting")?;
-    let first = bed.peek_surface()?;
-    let from = bed.mark();
+    bed.peek_surface()?;
+    bed.hp.hold_clock();
+    let (build, api) = (bed.id_of("build")?, bed.id_of("api")?);
     bed.agent_is("api", "done")?;
-    bed.logged_after(from, &["said=api a fini"])?;
-    let id = bed.id_of("api")?;
-    let moved = bed.hp.dispatch_until(WAIT, |hp| {
-        hp.peek_surfaces()
-            .first()
-            .is_some_and(|(_, r)| r.y != first.y)
+    wait(&mut bed.hp, Duration::from_secs(1))?;
+    // The first stays out its 8 s.
+    assert_eq!(bed.hp.peek_out(), Some((build, PeekKind::Waiting, false)));
+    assert_eq!(bed.hp.peeks_told(), 1);
+    let since = bed.hp.peek_since().unwrap_or_default();
+    bed.peek_steps(since, Duration::from_millis(7500))?;
+    assert_eq!(bed.hp.peek_out(), Some((build, PeekKind::Waiting, false)));
+    // Back in, the next comes out, beside its row.
+    bed.peek_steps(since, Duration::from_millis(8600))?;
+    bed.hp.release_clock();
+    let next = bed.hp.dispatch_until(WAIT, |hp| {
+        hp.peek_out().is_some_and(|(id, ..)| id == api) && hp.peek().is_some()
     })?;
-    anyhow::ensure!(moved, "{:?}", bed.hp.peek_surfaces());
-    assert_eq!(bed.hp.peek_surfaces().len(), 1);
-    assert_eq!(bed.hp.peek_out(), Some((id, PeekKind::Done, false)));
-    // Beside its row, under the waiting one's.
+    anyhow::ensure!(next, "{:?}", bed.hp.peek_out());
+    assert_eq!(bed.hp.peek_out(), Some((api, PeekKind::Done, false)));
+    assert_eq!(bed.hp.peeks_told(), 2);
     let (_, panda) = bed.peek_parts(bed.hp.peek_surfaces()[0].1);
     let row = bed.row("api")?;
     assert!(
         (middle_of(panda).1 - row.1).abs() <= 1.0,
         "{panda:?} for {row:?}"
     );
-    assert_eq!(bed.hp.peeks_told(), 2);
     Ok(())
 }
 
