@@ -29,14 +29,16 @@ use std::{
 };
 
 use common::{
-    BTN_LEFT, Clip, Command, Event, KEY_ESC, KEY_LEFTCTRL, KEY_LEFTSHIFT, KEY_TAB, WAIT, chord,
-    wait,
+    BTN_LEFT, Clip, Command, Event, KEY_DOWN, KEY_ESC, KEY_LEFTALT, KEY_LEFTCTRL, KEY_LEFTSHIFT,
+    KEY_TAB, KEY_UP, WAIT, chord, wait,
 };
 use hocus_compositor::{Config, Headless, HeadlessConfig, RendererChoice};
 
 const KEY_ENTER: u32 = 28;
 const KEY_SPACE: u32 = 57;
 const KEY_V: u32 = 47;
+const KEY_HOME: u32 = 102;
+const KEY_END: u32 = 107;
 
 /// Seven tasks: three in the group, "+ 4 autres".
 const SEVEN: &str = r#"
@@ -114,11 +116,25 @@ impl Bed {
         config: &str,
         fixture: &str,
     ) -> anyhow::Result<Option<Self>> {
+        Self::start_with(name, screen, config, fixture, None)
+    }
+
+    /// As [`Self::start`], the local list's file holding `local` if given.
+    fn start_with(
+        name: &'static str,
+        screen: &str,
+        config: &str,
+        fixture: &str,
+        local: Option<&str>,
+    ) -> anyhow::Result<Option<Self>> {
         let shell = common::shell_program();
         let dir = tempfile::tempdir()?;
         let root = dir.path();
         for sub in ["home", "config", "cache", "state/hocuspanda", "data"] {
             std::fs::create_dir_all(root.join(sub))?;
+        }
+        if let Some(local) = local {
+            std::fs::write(root.join("state/hocuspanda/tasks.json"), local)?;
         }
         // Day.1's first-run card, which takes the list's place without a
         // source, set aside ("Plus tard"): these tests measure the list.
@@ -287,6 +303,41 @@ impl Bed {
     fn press(&mut self, key: u32) {
         self.hp.key(key, true);
         self.hp.key(key, false);
+    }
+
+    /// `Alt` held, `key` pressed.
+    fn alt(&mut self, key: u32) {
+        self.hp.key(KEY_LEFTALT, true);
+        self.press(key);
+        self.hp.key(KEY_LEFTALT, false);
+    }
+
+    /// The ring onto the group's box `slot` (0 to 2), from "+ N autres"'s
+    /// popover closed by `Esc` (the ring comes to the bar from a popover).
+    fn ring_on_box(&mut self, slot: u8) -> anyhow::Result<()> {
+        self.click_item("TasksMore")?;
+        self.popover()?;
+        let from = self.mark();
+        self.press(KEY_ESC);
+        self.closed()?;
+        self.logged_after(from, &["the keyboard on an item", "item=TasksMore"])?;
+        for to in (slot..3).rev() {
+            let from = self.mark();
+            self.shift_tab();
+            self.logged_after(
+                from,
+                &["the keyboard on an item", &format!("item=Task({to})")],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// The moves the shell told the day's tasks since `from`.
+    fn moves_since(&self, from: usize) -> Vec<String> {
+        self.lines_since(from, "a change of the day's tasks")
+            .into_iter()
+            .filter(|l| l.contains("Move {"))
+            .collect()
     }
 
     fn shift_tab(&mut self) {
@@ -1226,4 +1277,196 @@ fn bar_shot() -> anyhow::Result<()> {
         at,
         "Task(1)",
     )
+}
+
+// --- Reordering (#1003, T1) ---------------------------------------------------------------
+
+/// Spec §11 T1: `Alt+↑` on the 2nd box makes it first, said; `Alt+End`
+/// sends it last (out of the group); five `Alt+↓` within 600 ms are one
+/// write. The ring rides with its line while it stays in the group.
+#[test]
+fn alt_arrows_move_a_task_said_and_quick_moves_are_one_write() -> anyhow::Result<()> {
+    let Some(mut bed) = Bed::start("move-keys", "1920x1080", WITH_TASKS, SEVEN)? else {
+        return Ok(());
+    };
+    bed.group_after(0, &["more=+ 4 autres"])?;
+    bed.ring_on_box(1)?;
+    let from = bed.mark();
+    bed.alt(KEY_UP);
+    bed.logged_after(
+        from,
+        &[
+            "a task moved by the keys",
+            "« Écrire le ticket » déplacée en 1re position sur 7",
+        ],
+    )?;
+    bed.logged_after(from, &["the keyboard on an item", "item=Task(0)"])?;
+    bed.group_after(from, &["rows=[Cocher « Écrire le ticket »"])?;
+    bed.logged_after(
+        from,
+        &["the day holds", "tasks=7=[t2 «Écrire le ticket»; t1 «"],
+    )?;
+    assert_eq!(
+        bed.moves_since(from).len(),
+        1,
+        "{:?}",
+        bed.moves_since(from)
+    );
+    // Already first.
+    let from = bed.mark();
+    bed.alt(KEY_HOME);
+    bed.logged_after(from, &["a task is not moved", "Déjà en tête"])?;
+    // To the bottom: out of the group, the ring staying on the first box.
+    let from = bed.mark();
+    bed.alt(KEY_END);
+    bed.logged_after(from, &["a task moved by the keys", "en 7e position sur 7"])?;
+    bed.logged_after(
+        from,
+        &[
+            "the day holds",
+            "t7 «Appeler le client»; t2 «Écrire le ticket»]",
+        ],
+    )?;
+    bed.group_after(from, &["rows=[Cocher « Relire la spec »"])?;
+    // In the popover, opened by the keyboard from "+ 4 autres", where the
+    // ring rides with its line all the way: five `Alt+↓` at once on the
+    // first, one move, after the 6th.
+    for item in ["Task(1)", "Task(2)", "TasksMore"] {
+        let from = bed.mark();
+        bed.press(KEY_TAB);
+        bed.logged_after(from, &["the keyboard on an item", &format!("item={item}")])?;
+    }
+    let from = bed.mark();
+    bed.press(KEY_ENTER);
+    bed.popover()?;
+    // Its `+` first, then the first box (wherever the ring starts).
+    for _ in 0..3 {
+        let tabbed = bed.mark();
+        bed.press(KEY_TAB);
+        bed.logged_after(tabbed, &["the tasks' popover's ring moves"])?;
+        if !bed.lines_since(from, "Box(t1)").is_empty() {
+            break;
+        }
+    }
+    bed.logged_after(from, &["the tasks' popover's ring moves", "Box(t1)"])?;
+    let from = bed.mark();
+    for _ in 0..5 {
+        bed.alt(KEY_DOWN);
+    }
+    bed.logged_after(
+        from,
+        &[
+            "a task moved by the keys",
+            "« Relire la spec » déplacée en 6e position sur 7",
+        ],
+    )?;
+    bed.logged_after(
+        from,
+        &[
+            "the day holds",
+            "t7 «Appeler le client»; t1 «Relire la spec»; t2 «Écrire le ticket»]",
+        ],
+    )?;
+    let moves = bed.moves_since(from);
+    assert_eq!(moves.len(), 1, "{moves:?}");
+    assert!(moves[0].contains("\"t7\""), "{moves:?}");
+    Ok(())
+}
+
+/// Spec §11 T1: a move refused (a viewer's `403`) puts the line back and
+/// shows "Pas enregistré" 3 s, said; nothing more is sent.
+#[test]
+fn a_refused_move_puts_the_line_back_and_says_not_saved_for_3_s() -> anyhow::Result<()> {
+    let viewer = SEVEN.replace("board = \"Sprint\"", "board = \"Sprint\"\nviewer = true");
+    let Some(mut bed) = Bed::start("move-refused", "1920x1080", WITH_TASKS, &viewer)? else {
+        return Ok(());
+    };
+    bed.group_after(0, &["more=+ 4 autres"])?;
+    bed.ring_on_box(1)?;
+    let from = bed.mark();
+    bed.alt(KEY_UP);
+    bed.group_after(from, &["rows=[Cocher « Écrire le ticket »"])?;
+    bed.logged_after(
+        from,
+        &[
+            "a move of a task was not saved",
+            "Pas enregistré : « Écrire le ticket » revient en 2e position",
+        ],
+    )?;
+    bed.group_after(
+        from,
+        &["rows=[Cocher « Relire la spec »; Cocher « Écrire le ticket »: Pas enregistré"],
+    )?;
+    let ended = bed.logged_after(from, &["a task's \"not saved\" ends", "task=\"t2\""])?;
+    let shown = number(&ended, "shown_ms").unwrap_or(0);
+    assert!((3000..3600).contains(&shown), "{ended}");
+    bed.group_after(
+        from,
+        &["rows=[Cocher « Relire la spec »; Cocher « Écrire le ticket »;"],
+    )?;
+    assert_eq!(bed.moves_since(from).len(), 1, "not sent again");
+    let holds = bed.lines_since(from, "the day holds");
+    assert!(
+        holds.last().is_some_and(|l| l.contains("pending=0")),
+        "{holds:?}"
+    );
+    Ok(())
+}
+
+/// Spec §11 T1: the local list's file holds the new order, `position`
+/// its index.
+#[test]
+fn a_move_in_the_local_list_is_its_files_order() -> anyhow::Result<()> {
+    let local = r#"{"todo": [
+        {"id": "a", "title": "Un", "due": null, "position": 0.0},
+        {"id": "b", "title": "Deux", "due": null, "position": 1.0},
+        {"id": "c", "title": "Trois", "due": null, "position": 2.0},
+        {"id": "d", "title": "Quatre", "due": null, "position": 3.0}
+    ], "done": []}"#;
+    let Some(mut bed) = Bed::start_with("move-local", "1920x1080", "", "", Some(local))? else {
+        return Ok(());
+    };
+    bed.group_after(0, &["more=+ 1 autre"])?;
+    bed.ring_on_box(2)?;
+    let from = bed.mark();
+    bed.alt(KEY_UP);
+    bed.logged_after(
+        from,
+        &[
+            "a task moved by the keys",
+            "« Trois » déplacée en 2e position sur 4",
+        ],
+    )?;
+    bed.logged_after(
+        from,
+        &[
+            "the day holds",
+            "tasks=4=[a «Un»; c «Trois»; b «Deux»; d «Quatre»]",
+        ],
+    )?;
+    let file = bed._dir.path().join("state/hocuspanda/tasks.json");
+    let stored: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file)?)?;
+    let written: Vec<(String, f64)> = stored["todo"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|t| {
+            (
+                t["id"].as_str().unwrap_or_default().to_owned(),
+                t["position"].as_f64().unwrap_or(-1.0),
+            )
+        })
+        .collect();
+    let want: Vec<(String, f64)> = [("a", 0.0), ("c", 1.0), ("b", 2.0), ("d", 3.0)]
+        .into_iter()
+        .map(|(id, p)| (id.to_owned(), p))
+        .collect();
+    assert_eq!(written, want);
+    // At rest after a move, nothing draws.
+    common::at_rest(&mut bed.hp)?;
+    wait(&mut bed.hp, Duration::from_millis(500))?;
+    let commits = bed.hp.tasks_commits();
+    wait(&mut bed.hp, Duration::from_secs(2))?;
+    assert_eq!(bed.hp.tasks_commits(), commits, "the list drew at rest");
+    Ok(())
 }

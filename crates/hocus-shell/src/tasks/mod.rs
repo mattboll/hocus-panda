@@ -32,7 +32,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use hocus_day::{Change, ChangeId, Day, Kind, Snapshot, model::Task, model::TaskId};
+use hocus_day::{
+    Change, ChangeId, Day, Kind, Snapshot,
+    model::{Task, TaskId, move_task},
+};
 use hocus_link::{POPOVER_NAMESPACE, TASKS_NAMESPACE};
 
 use crate::{
@@ -52,6 +55,9 @@ pub const STAYS: Duration = Duration::from_millis(1500);
 pub const CLOSE: Duration = Duration::from_millis(300);
 /// "Pas enregistré" shows this long in place of the title.
 pub const UNSAVED: Duration = Duration::from_secs(3);
+/// Moves by the keys closer than this are one move, written once the keys
+/// rest (#1003, spec §2.4: five `Alt+↓` are one card move).
+pub const PAUSE: Duration = Duration::from_millis(600);
 /// The longest title the field takes, in characters.
 const LONGEST: usize = 200;
 /// The field's rows in view at most as its text wraps; past them it
@@ -160,6 +166,57 @@ enum Mark {
     },
 }
 
+/// A move of the user's, shown over what the source says until the
+/// source has it (#1003): right after `after` among the column's cards,
+/// or at the top.
+#[derive(Debug, Clone)]
+struct Moved {
+    task: TaskId,
+    after: Option<TaskId>,
+    sending: Sending,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Sending {
+    /// Moved by the keys, last at `since`: written once they rest
+    /// [`PAUSE`].
+    Waiting { since: Instant },
+    /// Told to the source as that change.
+    Sent(ChangeId),
+}
+
+/// Where the keys move a task (spec §2.4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Way {
+    /// `Alt+↑`: one place up.
+    Up,
+    /// `Alt+↓`: one place down.
+    Down,
+    /// `Alt+Home`: to the top, into the bar.
+    First,
+    /// `Alt+End`: to the bottom.
+    Last,
+}
+
+impl Way {
+    /// The move a key asks, if any: `Alt` with an arrow, `Home` or `End`,
+    /// no other modifier.
+    pub fn of(pressed: &Pressed) -> Option<Self> {
+        use iced::keyboard::{Key as K, key::Named};
+        let m = pressed.modifiers;
+        if !m.alt() || m.control() || m.shift() || m.logo() {
+            return None;
+        }
+        match &pressed.key {
+            K::Named(Named::ArrowUp) => Some(Self::Up),
+            K::Named(Named::ArrowDown) => Some(Self::Down),
+            K::Named(Named::Home) => Some(Self::First),
+            K::Named(Named::End) => Some(Self::Last),
+            _ => None,
+        }
+    }
+}
+
 /// Where the field to add a task is open.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum At {
@@ -200,6 +257,8 @@ impl Open {
 #[derive(Debug, Default)]
 struct Ui {
     marks: HashMap<TaskId, Mark>,
+    /// The user's moves the source does not have yet, in their order.
+    moves: Vec<Moved>,
     /// Adds refused, since then: "Pas enregistré" on their lines.
     adds_unsaved: HashMap<ChangeId, Instant>,
     /// The refusals already said.
@@ -215,11 +274,14 @@ struct Ui {
 static UI: Mutex<Option<Ui>> = Mutex::new(None);
 /// The day's changes seen, counted on the day's thread.
 static GENERATION: AtomicU64 = AtomicU64::new(0);
+/// The changes seen queued in a snapshot: one no longer queued is done
+/// (or dropped), one not seen yet is on its way to the worker.
+static QUEUED: Mutex<Option<HashSet<ChangeId>>> = Mutex::new(None);
 /// The tasks as last seen by the day's waker: a change of the day that
 /// leaves them as they are wakes nothing.
 static SEEN: Mutex<Option<Seen>> = Mutex::new(None);
 
-type Seen = (Kind, Vec<Task>, Vec<hocus_day::Pending>);
+type Seen = (Kind, Vec<Task>, Vec<hocus_day::Pending>, Vec<ChangeId>);
 
 fn ui<T>(with: impl FnOnce(&mut Ui) -> T) -> T {
     let mut ui = UI.lock().unwrap_or_else(PoisonError::into_inner);
@@ -238,9 +300,21 @@ pub fn start() {
     crate::day::on_change(|| {
         GENERATION.fetch_add(1, Ordering::Relaxed);
         let day = crate::day::snapshot();
-        let now: Option<Seen> = day
-            .tasks()
-            .map(|s| (s.account.kind, s.tasks.clone(), s.pending.clone()));
+        if let Some(tasks) = day.tasks() {
+            QUEUED
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get_or_insert_with(HashSet::new)
+                .extend(tasks.pending.iter().map(|p| p.id));
+        }
+        let now: Option<Seen> = day.tasks().map(|s| {
+            (
+                s.account.kind,
+                s.tasks.clone(),
+                s.pending.clone(),
+                s.dropped.iter().map(|p| p.id).collect(),
+            )
+        });
         let changed = {
             let mut seen = SEEN.lock().unwrap_or_else(PoisonError::into_inner);
             let changed = *seen != now;
@@ -248,6 +322,11 @@ pub fn start() {
             changed
         };
         if changed {
+            // Settled before the views wake: what the day says now (a move
+            // refused) may set a deadline, which the effects' loop reads
+            // as it takes the wake.
+            let motion = motion();
+            ui(|ui| settle(ui, &day, Instant::now(), motion));
             wake();
         }
         true
@@ -344,7 +423,7 @@ fn lines_of(ui: &Ui, day: &Day, now: Instant) -> Lines {
     let close = |since: Instant| {
         (now.saturating_duration_since(since).as_secs_f32() / CLOSE.as_secs_f32()).min(1.0)
     };
-    for task in &tasks.tasks {
+    for task in &column_of(ui, tasks) {
         let line = |look| Line {
             key: Key::Task(task.id.clone()),
             title: task.title.clone(),
@@ -403,6 +482,16 @@ fn lines_of(ui: &Ui, day: &Day, now: Instant) -> Lines {
     Lines { shows, lines }
 }
 
+/// The tasks' column as the user ordered it: the source's, the user's
+/// moves over it.
+fn column_of(ui: &Ui, tasks: &Snapshot) -> Vec<Task> {
+    let mut column = tasks.tasks.clone();
+    for moved in &ui.moves {
+        move_task(&mut column, &moved.task, moved.after.as_ref());
+    }
+    column
+}
+
 /// What the day and the time say of the marks: refusals, the 1.5 s over,
 /// lines closed, tasks back.
 fn settle(ui: &mut Ui, day: &Day, now: Instant, motion: bool) {
@@ -411,6 +500,7 @@ fn settle(ui: &mut Ui, day: &Day, now: Instant, motion: bool) {
         ui.marks.clear();
         return;
     };
+    settle_moves(ui, tasks, now);
     let listed = |id: &TaskId| tasks.tasks.iter().find(|t| t.id == *id);
     let pending = |id: &TaskId, tick: bool| {
         tasks.pending.iter().any(|p| match &p.change {
@@ -479,8 +569,9 @@ fn settle(ui: &mut Ui, day: &Day, now: Instant, motion: bool) {
             },
         );
     }
-    ui.seen
-        .retain(|id| tasks.pending.iter().any(|p| p.id == *id));
+    ui.seen.retain(|id| {
+        tasks.pending.iter().any(|p| p.id == *id) || tasks.dropped.iter().any(|p| p.id == *id)
+    });
     ui.adds_unsaved
         .retain(|id, _| tasks.pending.iter().any(|p| p.id == *id));
     // The marks' times, and what the source says of them.
@@ -538,6 +629,54 @@ fn settle(ui: &mut Ui, day: &Day, now: Instant, motion: bool) {
             }
             None => {}
         }
+    }
+}
+
+/// The user's moves the source answered: done ones forgotten (the
+/// source's order has them), refused ones put back and said, those of a
+/// task no longer listed dropped.
+fn settle_moves(ui: &mut Ui, tasks: &Snapshot, now: Instant) {
+    let mut queued = QUEUED.lock().unwrap_or_else(PoisonError::into_inner);
+    let queued = queued.get_or_insert_with(HashSet::new);
+    let in_pending = |id: ChangeId| tasks.pending.iter().any(|p| p.id == id);
+    let mut refused = Vec::new();
+    ui.moves.retain(|m| {
+        if !tasks.tasks.iter().any(|t| t.id == m.task) {
+            return false;
+        }
+        let Sending::Sent(id) = m.sending else {
+            return true;
+        };
+        if tasks.dropped.iter().any(|p| p.id == id) {
+            refused.push((m.task.clone(), id));
+            return false;
+        }
+        !(queued.contains(&id) && !in_pending(id))
+    });
+    queued.retain(|id| in_pending(*id));
+    let words = Words::new(Lang::of_messages());
+    for (task, id) in refused {
+        if !ui.seen.insert(id) {
+            continue;
+        }
+        let column = column_of(ui, tasks);
+        let Some((index, known)) = column.iter().enumerate().find(|(_, t)| t.id == task) else {
+            continue;
+        };
+        tracing::info!(
+            task = task.0,
+            said = words.not_moved(&known.title, index + 1),
+            "a move of a task was not saved"
+        );
+        ui.marks.insert(
+            task.clone(),
+            Mark::Unsaved {
+                task: known.clone(),
+                index,
+                at: now,
+                ticked: false,
+            },
+        );
     }
 }
 
@@ -649,6 +788,111 @@ pub fn toggle(key: &Key) {
     }
     // Drawn now; the effects' stream waits for the 1.5 s.
     wake();
+}
+
+/// The line `key` moved `way` by the keys: its place now among the tasks
+/// that move (the open ones, in their order), if it is one. Said in the
+/// log; written once the keys rest [`PAUSE`].
+pub fn move_by_key(key: &Key, way: Way) -> Option<usize> {
+    let Key::Task(id) = key else {
+        return None;
+    };
+    let now = Instant::now();
+    let day = crate::day::snapshot();
+    let words = Words::new(Lang::of_messages());
+    let moved = ui(|ui| {
+        let order = movable(&lines_of(ui, &day, now));
+        let from = order.iter().position(|(t, _)| t == id)?;
+        let last = order.len().saturating_sub(1);
+        let to = match way {
+            Way::Up => from.saturating_sub(1),
+            Way::Down => (from + 1).min(last),
+            Way::First => 0,
+            Way::Last => last,
+        };
+        if to == from {
+            let said = if from == 0 && matches!(way, Way::Up | Way::First) {
+                words.already_first()
+            } else {
+                words.already_last()
+            };
+            tracing::info!(task = id.0, said, "a task is not moved");
+            return Some((from, false));
+        }
+        let mut ids: Vec<&TaskId> = order.iter().map(|(t, _)| t).collect();
+        let taken = ids.remove(from);
+        ids.insert(to, taken);
+        let after = to
+            .checked_sub(1)
+            .and_then(|i| ids.get(i))
+            .map(|t| (*t).clone());
+        // One move a task while the keys go on, the last.
+        ui.moves
+            .retain(|m| !(m.task == *id && matches!(m.sending, Sending::Waiting { .. })));
+        ui.moves.push(Moved {
+            task: id.clone(),
+            after,
+            sending: Sending::Waiting { since: now },
+        });
+        let title = order.get(from).map(|(_, t)| t.as_str()).unwrap_or_default();
+        tracing::info!(
+            task = id.0,
+            said = words.moved(title, to + 1, order.len()),
+            "a task moved by the keys"
+        );
+        Some((to, true))
+    });
+    let (to, moved) = moved?;
+    if moved {
+        wake();
+        popover::send(vec![Effect::Wake(TASKS_NAMESPACE)]);
+    }
+    Some(to)
+}
+
+/// The tasks that move, in their order, with their titles: open, staying.
+fn movable(lines: &Lines) -> Vec<(TaskId, String)> {
+    lines
+        .lines
+        .iter()
+        .filter(|l| l.going.is_none() && l.look.open() && l.look != Look::Adding)
+        .filter_map(|l| match &l.key {
+            Key::Task(id) => Some((id.clone(), l.title.clone())),
+            Key::Adding(_) => None,
+        })
+        .collect()
+}
+
+/// The moves whose keys rested [`PAUSE`] by `now`, told to the source; a
+/// move no account takes is put back.
+fn send_moves(now: Instant) {
+    let due: Vec<(TaskId, Option<TaskId>)> = ui(|ui| {
+        ui.moves
+            .iter()
+            .filter(|m| matches!(m.sending, Sending::Waiting { since } if since + PAUSE <= now))
+            .map(|m| (m.task.clone(), m.after.clone()))
+            .collect()
+    });
+    for (task, after) in due {
+        let id = crate::day::change(Change::Move {
+            task: task.clone(),
+            after,
+        });
+        ui(|ui| match id {
+            Some(id) => {
+                for m in ui
+                    .moves
+                    .iter_mut()
+                    .filter(|m| m.task == task && matches!(m.sending, Sending::Waiting { .. }))
+                {
+                    m.sending = Sending::Sent(id);
+                }
+            }
+            None => ui
+                .moves
+                .retain(|m| !(m.task == task && matches!(m.sending, Sending::Waiting { .. }))),
+        });
+    }
 }
 
 /// The field to add a task, as it is.
@@ -965,12 +1209,17 @@ pub fn deadline() -> Option<Instant> {
             Mark::Gone { .. } | Mark::Back { .. } => None,
         });
         let adds = ui.adds_unsaved.values().map(|at| *at + UNSAVED);
-        marks.chain(adds).min()
+        let moves = ui.moves.iter().filter_map(|m| match m.sending {
+            Sending::Waiting { since } => Some(since + PAUSE),
+            Sending::Sent(_) => None,
+        });
+        marks.chain(adds).chain(moves).min()
     })
 }
 
 /// What is due at `now`: the views draw again.
 pub fn tick(now: Instant) -> Vec<Effect> {
+    send_moves(now);
     let mut effects = Vec::new();
     let due = ui(|ui| {
         let marks = ui.marks.values().any(|m| match m {
@@ -1053,6 +1302,46 @@ impl Words {
 
     pub fn unsaved(self) -> &'static str {
         txt::NOT_SAVED.get(self.lang)
+    }
+
+    /// A task moved to `rank` (from 1) of `count`, said.
+    pub fn moved(self, title: &str, rank: usize, count: usize) -> String {
+        txt::moved(
+            self.lang,
+            txt::Moved {
+                count,
+                rank: self.rank(rank),
+                title,
+            },
+        )
+    }
+
+    /// A move refused: back at `rank`.
+    pub fn not_moved(self, title: &str, rank: usize) -> String {
+        txt::not_moved(
+            self.lang,
+            txt::NotMoved {
+                rank: self.rank(rank),
+                title,
+            },
+        )
+    }
+
+    pub fn already_first(self) -> &'static str {
+        txt::ALREADY_FIRST.get(self.lang)
+    }
+
+    pub fn already_last(self) -> &'static str {
+        txt::ALREADY_LAST.get(self.lang)
+    }
+
+    /// A place in the list: "1re", "2e" in French, "1", "2" in English.
+    fn rank(self, rank: usize) -> String {
+        match (self.lang == Lang::French, rank) {
+            (true, 1) => "1re".to_owned(),
+            (true, n) => format!("{n}e"),
+            (false, n) => n.to_string(),
+        }
     }
 
     /// The mini item's name: how many tasks are open.

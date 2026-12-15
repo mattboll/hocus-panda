@@ -1010,6 +1010,43 @@ impl Group {
         })
     }
 
+    /// `Alt` and an arrow, `Home` or `End` on a box holding the ring: its
+    /// task moves (#1003), the ring with it while it stays in the group
+    /// (sent past the third, it stays on the third box).
+    fn move_by_key(&self, state: &State, pressed: &Pressed) -> bool {
+        let Some(way) = super::Way::of(pressed) else {
+            return false;
+        };
+        let slot = popover::with(|c| match c.focused_on() {
+            Some((bar, Item::Task(slot))) if bar == self.bar => Some(slot),
+            _ => None,
+        });
+        // The boxes as the lines are now, not as last laid out: keys held
+        // move faster than the group draws.
+        let boxes = || {
+            super::lines()
+                .lines
+                .into_iter()
+                .filter(|l| matches!(l.key, Key::Task(_)))
+                .map(|l| l.key)
+        };
+        let Some(key) = slot.and_then(|slot| boxes().nth(usize::from(slot))) else {
+            return false;
+        };
+        if super::move_by_key(&key, way).is_none() {
+            return false;
+        }
+        let shown = state.laid.rows.iter().filter(|r| r.acts()).count();
+        let to = boxes()
+            .position(|k| k == key)
+            .filter(|to| *to < shown)
+            .and_then(|to| u8::try_from(to).ok());
+        if let Some(to) = to {
+            popover::with(|c| c.ring_onto(&self.bar, TASKS_NAMESPACE, Item::Task(to)));
+        }
+        true
+    }
+
     /// What it shows, laid out from `lines`, `most` of them at most.
     fn lay(&self, lines: &Lines, most: usize) -> Laid {
         let field = field_height(&self.bar);
@@ -1358,7 +1395,10 @@ impl Items for Group {
                     modifiers: *modifiers,
                     text: text.as_deref().map(str::to_owned),
                 };
-                super::field_key(&At::Group(self.bar.clone()), &pressed)
+                if super::field_key(&At::Group(self.bar.clone()), &pressed) {
+                    return Some(canvas::Action::request_redraw().and_capture());
+                }
+                self.move_by_key(state, &pressed)
                     .then(|| canvas::Action::request_redraw().and_capture())
             }
             iced::Event::InputMethod(event) => {

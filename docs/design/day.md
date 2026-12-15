@@ -50,6 +50,13 @@ Ids are newtypes over strings (`AccountId`, `CalendarId`, `EventId`,
 - **Order**: `sort_events` sorts by start; on the same start, all-day
   events first, then the shorter, then by title and id. `sort_tasks` sorts
   by position, then id.
+- **Where a card goes** (#1003): `Place { column, at: Spot }`, `Spot::Top`
+  or `Spot::After(card)`, never a number the view computed: each source
+  turns it into its own positions as it sends (`after_position`: halfway
+  to the next card, or a gap past the last), against the column as last
+  read, so that a column changed meanwhile still gets the move the user
+  meant. `move_task(tasks, task, after)` is the same move on a list, for
+  the worker's snapshot and the shell's view.
 - `Event::takes_time()`: timed, not cancelled, not declined, not free:
   what takes the meeting card (Day.2), Today (Day.3) and the reminders
   (Day.6), the card and the reminders of the featured calendars only
@@ -97,6 +104,12 @@ pub trait KanbanSource: Send {
   else TODO, else the first; the done column, as set, else DONE, else the
   last; `+` adds to the add column as set, else the tasks'. By name,
   case-insensitively; a name set that no column has is `Invalid`.
+- `KanbanSource::move_card(card, place)`: a tick (the done column's top),
+  an untick (back after the card that was above it), a move (#1003). The
+  fixture's `viewer = true` refuses every change as a viewer's `403`
+  (`Refused`), its `refuse = true` as offline. The local list's file
+  keeps each column in its array's order, `position` written as the
+  index, every card renumbered after each change.
 - `Login` (`Password`, `PasswordOrSso`, `SsoOnly`): how a server lets its
   users sign in, kept in the snapshot (`Snapshot::login`) for Day.1's
   form, which shows the user name and password fields unless SSO is
@@ -142,6 +155,10 @@ change, as any account.
   `Cookie:` line of a request), each sent as Planka wants it. The token
   is read from the secrets when first needed, and again after the server
   refused it, so that a token pasted meanwhile is taken at the next read.
+- **Move** (#1003): `PATCH /api/cards/{id}` `{listId, position}`: the top's
+  is half the first card's; after a card, halfway to the one that follows
+  it in the column as last read (whatever a filtered view hid between),
+  or the last's + 65536 at the bottom. Planka renumbers when two meet.
 - **Errors**: `401` is `SignIn` ("Jeton refusé ou expiré : colle un
   nouveau jeton.", Day.1); no token kept is `SignIn` too. A `404` on the
   board or a card is `Gone` (Planka says the same of a board not shared
@@ -330,6 +347,17 @@ local list last.
   at once. The view keeps its own 1.5 s ticked state (Day.4) and reads the
   outcome in the next snapshots: the task gone from `tasks`, or its change
   in `pending` with `refused` set ("Pas enregistré").
+- **Moves** (#1003): `Change::Move { task, after }`. Queued, a move drops
+  an earlier one of its task not sent yet (the last is meant), a tick
+  drops it. Sent, a task or an `after` no longer in the column as last
+  read drops it (`Gone`); carried out, the snapshot's `tasks` take the
+  order at once, in case the read after does not answer. Offline it is
+  kept and sent when the source answers; refused otherwise (`Refused`, a
+  `403`), it is dropped, not tried again, and kept in
+  `Snapshot::dropped` (the last 8), for the bar to put the line back and
+  say it. `day::change` returns the change's id; the bar's moves are
+  shown over the source's order until that id was seen in `pending` and
+  is no more (`tasks::settle_moves`).
 - `day::months(days)`: the months of those days outside the window,
   asked of the calendars' accounts (Day.5b): Day.5's calendar asks for
   those its six weeks reach as it opens on a month or turns to it, once

@@ -4126,6 +4126,25 @@ spec (issue #428).
   the bar's others, from the `+` down; `Space` or `Enter` on a box ticks
   it, on the `+` opens the field, which takes the keys (its ring stays on
   the `+`, which has the keyboard again as the field closes).
+- **Reordering** (#1003, T1; spec: #1003's comment "Tasks: reordered,
+  and more (approved spec)" §2): on a box, in the group or the popover,
+  `Alt+↑` / `Alt+↓` move its task one place, `Alt+Home` / `Alt+End` to the
+  top or the bottom, among the open tasks; the ring rides with the line
+  (in the group, while it stays among the three: `Alt+↓` on the third
+  sends it to fourth, into "+ N autres", the ring staying on the third
+  box). Moves less than 600 ms apart are one write, sent once the keys
+  rest (`tasks::PAUSE`). Said in the shell's log ("« … » déplacée en 2e
+  position sur 7", "Déjà en tête", "Déjà en dernier"). The order shown is
+  the user's moves over the source's (`tasks::Moved`) until the source
+  has them; offline they stay, sent when it answers; a move refused (a
+  viewer's `403`) is put back and its line says "Pas enregistré" 3 s ("Pas
+  enregistré : « … » revient en 4e position" in the log), not retried.
+  Written relative (`Change::Move { task, after }`, day.md "The worker").
+  Not built yet: the pointer's drag (§2.1–2.3, 2.5: lift, the others
+  making room, the springs, "+ N autres" as a drop target), the springs
+  of the keys' moves (lines jump), the amber "Pas enregistré" label over
+  the title (the title is replaced, as a tick's), the words to screen
+  readers (no live region yet: the log only).
 - **Names** (said in the shell's log, for screen readers to come, §11):
   "Ajouter une tâche" / "Add a task"; a box "Cocher « … »" / "Décocher
   « … »" ("Tick "…"" / "Untick "…""); the mini item "À faire : 7 tâches"

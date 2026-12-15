@@ -2940,6 +2940,10 @@ tick = "Cocher « {title} »"
 untick = "Décocher « {title} »"
 to_do_1_task = "À faire : 1 tâche"
 to_do_tasks = "À faire : {x_n} tâches"
+moved = "« {title} » déplacée en {rank} position sur {count}"
+already_first = "Déjà en tête"
+already_last = "Déjà en dernier"
+not_moved = "Pas enregistré : « {title} » revient en {rank} position"
 
 [shell.weather]
 weather = "Météo"

@@ -17,7 +17,9 @@
 //!
 //! The keyboard: `Tab` goes through the `+` and each box, `Space` or
 //! `Enter` acts; in the field, `Enter` adds and `Esc` closes it, a second
-//! `Esc` the popover.
+//! `Esc` the popover. On a box, `Alt+↑`/`Alt+↓` move its task one place,
+//! `Alt+Home`/`Alt+End` to the top or the bottom, the ring riding with it
+//! (#1003, [`tasks::move_by_key`]).
 
 use std::sync::{Mutex, PoisonError};
 
@@ -258,6 +260,9 @@ pub enum Msg {
     Pressed,
     /// The tasks changed under the view, or a line is going.
     Stale,
+    /// `Alt` and an arrow, `Home` or `End` on a box: its task moves
+    /// (#1003), the ring with it.
+    Move(Key, tasks::Way),
 }
 
 /// The popover on its surface.
@@ -266,7 +271,16 @@ pub fn view<'a>(panel: &Panel) -> Element<'a, crate::Message> {
     Around::new(panel.id, build(words), handle, Msg::Stale)
         .rebuild(move || build(words))
         .stale_when(|| tasks::peek().moving())
-        .keys(|pressed: &Pressed| tasks::field_key(&At::Popover, pressed).then_some(Msg::Stale))
+        .keys(|pressed: &Pressed| {
+            if tasks::field_key(&At::Popover, pressed) {
+                return Some(Msg::Stale);
+            }
+            let way = tasks::Way::of(pressed)?;
+            match ui(|ui| ui.focus.clone()) {
+                Some(Target::Box(key)) => Some(Msg::Move(key, way)),
+                _ => None,
+            }
+        })
         .subtitle(Some(words.count(tasks::peek().open())))
         .later(&LATER)
         .press(Msg::Pressed)
@@ -531,11 +545,18 @@ fn handle(message: Msg) {
             }
         }
         Msg::Focus(target) => {
+            tracing::debug!(target = target.id(), "the tasks' popover's ring moves");
             LATER.push(ui::reveal(Id::new(LIST_ID), Id::from(target.id())));
             ui(|ui| ui.focus = Some(target));
         }
         Msg::Act(Target::Add | Target::Field) => tasks::open_field(At::Popover),
         Msg::Act(Target::Box(key)) => tasks::toggle(&key),
+        Msg::Move(key, way) => {
+            tasks::move_by_key(&key, way);
+            // The ring rides with its line: kept in view as it goes.
+            let target = Target::Box(key);
+            LATER.push(ui::reveal(Id::new(LIST_ID), Id::from(target.id())));
+        }
     }
     // Its height follows what it shows.
     super::refit(super::Item::Tasks);
