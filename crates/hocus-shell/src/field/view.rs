@@ -384,12 +384,30 @@ impl Laid {
     /// The field drawn: the selection behind its rows in view, its text
     /// (the placeholder faint), the preedit underlined, and the caret while
     /// it has the keyboard (still: nothing blinks at rest).
-    pub fn draw(&self, f: &mut Frame, look: &Look, focused: bool) {
+    pub fn draw(&self, f: &mut Frame, look: &Look, focused: bool, mark: Option<&Mark>) {
         let clip = Rectangle::new(
             Point::new(self.origin.x - 3.0, self.origin.y),
             Size::new(self.width + 6.0, self.height()),
         );
         f.with_clip(clip, |f| {
+            if let Some(mark) = mark.filter(|_| !self.placeholder) {
+                let range = self.map.to_shown(mark.range.start)..self.map.to_shown(mark.range.end);
+                // A chip's height, centred on the row: the text stays where
+                // it is (no text moves under the caret).
+                let high = (self.style.size * 1.48).min(self.style.line);
+                for rect in self.boxes(&range) {
+                    let rect = Rectangle::new(
+                        Point::new(rect.x - 2.0, rect.center_y() - high / 2.0),
+                        Size::new(rect.width + 4.0, high),
+                    );
+                    let chip = canvas::Path::rounded_rectangle(
+                        rect.position(),
+                        rect.size(),
+                        MARK_RADIUS.into(),
+                    );
+                    f.fill(&chip, mark.color);
+                }
+            }
             for rect in self.highlights() {
                 f.fill_rectangle(rect.position(), rect.size(), look.selection);
             }
@@ -432,6 +450,17 @@ impl Laid {
         });
     }
 }
+
+/// Words of a field's text set apart where they are, a chip's tint
+/// behind them: a due date the tasks' field recognised (#1015, spec
+/// §3.3). In the field's own offsets.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Mark {
+    pub range: Range<usize>,
+    pub color: Color,
+}
+
+const MARK_RADIUS: f32 = 5.0;
 
 /// A field's colours.
 #[derive(Debug, Clone, Copy)]

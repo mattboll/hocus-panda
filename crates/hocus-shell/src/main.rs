@@ -1004,6 +1004,10 @@ impl Shell {
                 popover::toggle_clipboard(&output);
                 Task::none()
             }
+            ToShell::Tasks { output } => {
+                popover::toggle_tasks(&output);
+                Task::none()
+            }
             ToShell::ClipboardRules(rules) => {
                 clipboard::rules(rules);
                 Task::none()
@@ -2204,6 +2208,10 @@ fn link(socket: &String) -> impl iced::futures::Stream<Item = Message> + use<> {
                         }
                         ToShell::Clipboard { output } => {
                             popover::toggle_clipboard(&output);
+                            continue;
+                        }
+                        ToShell::Tasks { output } => {
+                            popover::toggle_tasks(&output);
                             continue;
                         }
                         // What the history keeps (6.17), and the

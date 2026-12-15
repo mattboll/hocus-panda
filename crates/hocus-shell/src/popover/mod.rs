@@ -400,6 +400,12 @@ impl Controller {
     }
 
     /// The item whose popover is open, if one is.
+    /// Whether the popover open was opened by a shortcut (`Super+V`,
+    /// `Super+T`): `Esc` gives the keyboard back to the window.
+    pub fn by_shortcut(&self) -> bool {
+        matches!(&self.phase, Phase::Open(o) if o.shortcut)
+    }
+
     pub fn open_item(&self) -> Option<Item> {
         match &self.phase {
             Phase::Open(open) => Some(open.item),
@@ -822,6 +828,64 @@ impl Controller {
             open.shortcut = true;
         }
         effects
+    }
+
+    /// `Super+T` (#1015, spec §3.7): the tasks' popover opens on
+    /// `output`'s bar (else the first), from its group, held as a click
+    /// holds it; open already, it stays, and closes if its field held the
+    /// keyboard (`field_held`). Whether it is open after.
+    pub fn toggle_tasks(
+        &mut self,
+        output: &str,
+        field_held: bool,
+        now: Instant,
+    ) -> (Vec<Effect>, bool) {
+        let mut effects = Vec::new();
+        if let Phase::Open(open) = &mut self.phase
+            && matches!(open.item, Item::Tasks | Item::TasksMore)
+        {
+            if field_held {
+                self.close(now, &mut effects);
+                return (effects, false);
+            }
+            if open.how == Opened::Hover {
+                open.how = Opened::Click;
+                open.leave = None;
+                effects.push(Effect::Keyboard(
+                    open.surface,
+                    KeyboardInteractivity::Exclusive,
+                ));
+            }
+            return (effects, true);
+        }
+        let bar = if self.bars.contains_key(output) {
+            output.to_owned()
+        } else {
+            match self.bars.keys().min() {
+                Some(bar) => bar.clone(),
+                None => return (effects, false),
+            }
+        };
+        // From the group's `+`, else its mini form's square; a bar without
+        // the group: from its top.
+        let (item, from) = [(Item::TasksMore, Item::TaskAdd), (Item::Tasks, Item::Tasks)]
+            .into_iter()
+            .find_map(|(item, at)| {
+                let from = self.ring.find(&bar, hocus_link::TASKS_NAMESPACE, at)?;
+                Some((item, from))
+            })
+            .unwrap_or((
+                Item::TasksMore,
+                Rectangle::new(Point::new(0.0, 40.0), Size::new(40.0, 30.0)),
+            ));
+        self.unfocus(&mut effects);
+        self.close(now, &mut effects);
+        self.open(&bar, item, from, Opened::Click, &mut effects);
+        let Phase::Open(open) = &mut self.phase else {
+            return (effects, false);
+        };
+        open.shortcut = true;
+        (effects, open.item == item)
     }
 
     /// The session menu (7.4) opens on `output`'s bar (else the first),
@@ -1705,6 +1769,21 @@ pub fn open_journal(output: &str) {
 
 pub fn toggle_clipboard(output: &str) {
     acting(|c| c.toggle_clipboard(output, Instant::now()));
+}
+
+/// `Super+T` (#1015, spec §3.7): the tasks' popover, its field to add a
+/// task holding the keyboard; its field holding it, it closes.
+pub fn toggle_tasks(output: &str) {
+    let field_held =
+        crate::tasks::field().is_some_and(|f| f.at == crate::tasks::At::Popover && f.focused);
+    let open = with(|c| {
+        let (effects, open) = c.toggle_tasks(output, field_held, Instant::now());
+        send(effects);
+        open
+    });
+    if open {
+        crate::tasks::open_field(crate::tasks::At::Popover);
+    }
 }
 
 /// What `item`'s popover shows changed: if it is open, it draws again, to

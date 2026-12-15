@@ -4128,9 +4128,19 @@ spec (issue #428).
   it, the title wrapping under it across the line. In the popover every
   date shows; in the bar's group only late ones, today's and tomorrow's.
   A day typed at the end of the field's title ("… demain", "… vendredi
-  14h") is the new task's due date, the words left out of its title. Not
-  built yet: the words tinted while typed, `Ctrl+Z` keeping them as
-  words.
+  14h") is the new task's due date, the words left out of its title.
+  Recognised, the words sit on a chip's tint where they are (the accent
+  at 0.28, radius 5; no text moves under the caret), as they are typed;
+  `Ctrl+Z` in the field, on such words, keeps them as words (once: typing
+  on, " 14h", makes words recognised again), else the field's own undo.
+  A rename recognises none.
+- **Capture from anywhere** (spec §3.7): `Super+T` (`[shortcuts] tasks`)
+  opens the tasks' popover on the focused window's screen (else the
+  pointer's), from its group's `+`, its field holding the keyboard
+  wherever it was; the task goes at the top. `Esc` in the field closes
+  it and the popover, the keyboard back where it was; open with the
+  field holding the keyboard, `Super+T` closes it. Not built yet: on a
+  project's desktop, the task getting its project.
 - **A task's menu** (#1015, spec §3.1, in the popover): a right click on
   a line, or `Menu` / `Shift+F10` on its box, opens it under the line's
   first row, over the list (208 px, 5 px in, 30 px rows, 13 px words,
@@ -4159,10 +4169,15 @@ spec (issue #428).
   line out meanwhile.
 - **The detail** (spec §3.5): a click on a title (no 4 px move), or
   `Enter` on it (a title is a button after its box for `Tab`), opens
-  under it, in 12 px `text.dim` rows: the description's first three rows,
-  "Échéance : …", "Projet : …" (its first label). A second click, `Esc`
-  or another title closes it; one at a time. Not built yet: links
-  clickable, "Plus", the latest note, "Ouvrir dans Planka", the settle.
+  under it, in 12 px `text.dim` rows of 18 px: the description's first
+  three rows, then "Plus" (bold, the links' blue) which shows the rest;
+  "Échéance : …", "Projet : …" (its first label), and "Ouvrir dans
+  Planka" on a Planka board. A link in the description (`http://`,
+  `https://`, to a space, without a sentence's end) is a button in the
+  links' blue opening it by `xdg-open`, wrapped or not; links, "Plus"
+  and "Ouvrir dans Planka" are stops of the ring after their title. A
+  second click, `Esc` or another title closes it; one at a time. Not
+  built yet: the latest note (T3), the settle.
 - **"Fait · N"** (spec §3.6): at the popover's foot, 12.5 px
   `text.dim`, when the done column has tasks: a click (or `Enter`) lists
   them under it (the column's last 5), ticked and struck through; a box

@@ -313,6 +313,10 @@
 # (docs/design/emoji.md). The key is the one typing `.`, with Shift on
 # layouts that need it (AZERTY).
 # emoji = "Super+period"
+# The tasks' popover, its field to add a task holding the keyboard; again,
+# with the field holding it, it closes (docs/design/bar.md, "Capture from
+# anywhere").
+# tasks = "Super+T"
 # The keyboard's sound and brightness keys: 5 % a press, stepping on while
 # held; up stops at 100 %, brightness down at 5 %, so that the screen never
 # goes black. A volume key unmutes. Only the bar's gauges show it. The

@@ -78,6 +78,9 @@ fn to_shell() -> Vec<ToShell> {
         ToShell::Clipboard {
             output: "eDP-1".into(),
         },
+        ToShell::Tasks {
+            output: "eDP-1".into(),
+        },
         ToShell::ClipboardRules(ClipRules::default()),
         ToShell::ClipboardRules(ClipRules {
             history: false,

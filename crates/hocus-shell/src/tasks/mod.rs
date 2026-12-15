@@ -279,6 +279,8 @@ pub struct Field {
     pub focused: bool,
     /// It renames this task in its line (#1015, spec §3.2), not adds one.
     pub renaming: Option<TaskId>,
+    /// The words of a due date recognised at its end (spec §3.3), tinted.
+    pub due: Option<String>,
 }
 
 /// The field open: the shell's text field (#771), one line of text
@@ -289,15 +291,55 @@ struct Open {
     focused: bool,
     entry: Entry,
     renaming: Option<TaskId>,
+    /// The words `Ctrl+Z` kept as words (spec §3.3), if any.
+    kept: Option<Kept>,
+}
+
+/// A due date's words `Ctrl+Z` kept as words in the field: the title
+/// before them and the words, so that typing on after them (" 14h")
+/// makes words the field recognises again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Kept {
+    before: String,
+    words: String,
+}
+
+impl Kept {
+    fn of(text: &str, typed: &hocus_day::due::Typed) -> Option<Self> {
+        Some(Self {
+            before: text.get(..typed.words.start)?.trim().to_owned(),
+            words: text.get(typed.words.clone())?.to_owned(),
+        })
+    }
+}
+
+/// The due date the field's `text` ends with (spec §3.3), unless `kept`
+/// keeps those words as words.
+fn due_in(text: &str, kept: Option<&Kept>, now: &jiff::Zoned) -> Option<hocus_day::due::Typed> {
+    let typed = hocus_day::due::typed(text, now)?;
+    let words = Kept::of(text, &typed)?;
+    (kept != Some(&words)).then_some(typed)
 }
 
 impl Open {
+    /// The due date its text ends with, unless kept as words; a rename
+    /// sets none.
+    fn due(&self, now: &jiff::Zoned) -> Option<hocus_day::due::Typed> {
+        if self.renaming.is_some() {
+            return None;
+        }
+        due_in(self.entry.text(), self.kept.as_ref(), now)
+    }
+
     fn said(&self) -> Field {
         Field {
             at: self.at.clone(),
             text: self.entry.text().to_owned(),
             focused: self.focused,
             renaming: self.renaming.clone(),
+            due: self
+                .due(&crate::notifications::wall())
+                .and_then(|t| self.entry.text().get(t.words).map(str::to_owned)),
         }
     }
 }
@@ -326,6 +368,8 @@ struct Ui {
     /// The task whose detail is open in the popover (spec §3.5): one at a
     /// time.
     detail: Option<TaskId>,
+    /// Its whole description shown ("Plus"), not 3 rows.
+    detail_whole: bool,
 }
 
 static UI: Mutex<Option<Ui>> = Mutex::new(None);
@@ -892,10 +936,18 @@ fn say(ui: &mut Ui, lines: &Lines) {
             format!("{sign} {title}")
         })
         .collect();
-    let field = ui
-        .field
-        .as_ref()
-        .map(|f| format!("{:?} «{}» focused={}", f.at, f.entry.text(), f.focused));
+    let field = ui.field.as_ref().map(|f| {
+        let due = f
+            .due(&crate::notifications::wall())
+            .and_then(|t| f.entry.text().get(t.words).map(|w| format!(" due=«{w}»")));
+        format!(
+            "{:?} «{}» focused={}{}",
+            f.at,
+            f.entry.text(),
+            f.focused,
+            due.unwrap_or_default()
+        )
+    });
     tracing::debug!(
         shows = lines.shows,
         open = lines.open(),
@@ -1197,7 +1249,16 @@ pub fn draw_field(
 ) {
     ui(|ui| {
         if let Some(open) = ui.field.as_ref().filter(|open| open.at == *at) {
-            open.entry.draw(f, place, placeholder, look, open.focused);
+            // A due date recognised at its end, on a chip's tint as it is
+            // typed (spec §3.3); a rename sets no date.
+            let mark = open
+                .due(&crate::notifications::wall())
+                .map(|typed| field::view::Mark {
+                    range: typed.words,
+                    color: crate::theme::Ink::Accent(0.28).get(),
+                });
+            open.entry
+                .draw_marked(f, place, placeholder, look, open.focused, mark.as_ref());
         }
     });
 }
@@ -1264,6 +1325,7 @@ pub fn open_field(at: At) {
                     focused: true,
                     entry: Entry::new(field::Kind::Line, LONGEST),
                     renaming: None,
+                    kept: None,
                 });
                 ui.paste = None;
             }
@@ -1365,8 +1427,8 @@ pub fn pressed_elsewhere() {
 
 /// The task the field's `text` adds: a due date typed at its end
 /// ("… demain", #1015 spec §3.3) taken out of its title.
-fn added(text: &str, now: &jiff::Zoned) -> Change {
-    match hocus_day::due::typed(text, now) {
+fn added(text: &str, kept: Option<&Kept>, now: &jiff::Zoned) -> Change {
+    match due_in(text, kept, now) {
         Some(typed) => {
             let title = typed.title(text);
             tracing::debug!(title, due = %typed.due, "a task added, due");
@@ -1395,13 +1457,25 @@ pub fn field_key(at: &At, pressed: &Pressed) -> bool {
     };
     let modifiers = pressed.modifiers;
     match &pressed.key {
-        K::Named(Named::Escape) => close_field("Escape"),
+        K::Named(Named::Escape) => {
+            close_field("Escape");
+            // Opened by `Super+T`, `Esc` gives the keyboard back to where
+            // it was (spec §3.7): the popover goes with the field.
+            if field.at == At::Popover
+                && field.renaming.is_none()
+                && popover::with(|c| c.by_shortcut())
+            {
+                popover::event(popover::Event::Escape);
+            }
+        }
         K::Named(Named::Enter) => {
             let text = field.text.trim();
             match &field.renaming {
                 Some(id) => renamed(id, text),
                 None if !text.is_empty() => {
-                    crate::day::change(added(text, &crate::notifications::wall()));
+                    let kept = ui(|ui| ui.field.as_ref().and_then(|f| f.kept.clone()));
+                    let now = crate::notifications::wall();
+                    crate::day::change(added(text, kept.as_ref(), &now));
                 }
                 None => {}
             }
@@ -1409,6 +1483,17 @@ pub fn field_key(at: &At, pressed: &Pressed) -> bool {
         }
         // The keyboard stays in the field.
         K::Named(Named::Tab) => {}
+        // Once, on a due date recognised: its words stay words (spec
+        // §3.3); else the field's own undo.
+        K::Character(c)
+            if c.as_str() == "z"
+                && modifiers.control()
+                && !modifiers.shift()
+                && field.renaming.is_none()
+                && keep_words() =>
+        {
+            wake();
+        }
         _ => {
             let took = ui(|ui| {
                 ui.field.as_mut().map_or(Took::No, |f| {
@@ -1425,6 +1510,25 @@ pub fn field_key(at: &At, pressed: &Pressed) -> bool {
         }
     }
     true
+}
+
+/// `Ctrl+Z` on a due date the field recognises at its end: its words kept
+/// as words. Whether there was one.
+fn keep_words() -> bool {
+    let now = crate::notifications::wall();
+    ui(|ui| {
+        let Some(open) = ui.field.as_mut() else {
+            return false;
+        };
+        let text = open.entry.text();
+        let Some(kept) = due_in(text, open.kept.as_ref(), &now).and_then(|t| Kept::of(text, &t))
+        else {
+            return false;
+        };
+        tracing::debug!("the due date's words in the field kept as words");
+        open.kept = Some(kept);
+        true
+    })
 }
 
 /// An input method's preedit or commit in the field at `at`, while it
@@ -1546,19 +1650,7 @@ pub fn open_card(key: &Key) {
         return;
     };
     tracing::debug!(address, "a task opened in Planka");
-    let Some(opener) = crate::launcher::program("xdg-open") else {
-        tracing::warn!("no xdg-open in PATH: the card does not open");
-        return;
-    };
-    let launch = hocus_link::Launch {
-        id: "xdg-open".to_owned(),
-        terminal: false,
-        dir: String::new(),
-        argv: vec![opener, address],
-    };
-    if launch.fits() {
-        crate::popover::tell(hocus_link::ToCompositor::Launch(launch));
-    }
+    open_link(&address);
 }
 
 /// Task `id` as the views show it: the source's, the user's edits over
@@ -1607,6 +1699,7 @@ pub fn rename(key: &Key) {
             focused: true,
             entry,
             renaming: Some(id.clone()),
+            kept: None,
         });
         ui.paste = None;
         ui.detail = None;
@@ -1791,6 +1884,7 @@ pub fn show_detail(key: &Key) {
         } else {
             Some(id.clone())
         };
+        ui.detail_whole = false;
         ui.detail.is_some()
     });
     tracing::debug!(task = id.0, open, "a task's detail");
@@ -1799,11 +1893,48 @@ pub fn show_detail(key: &Key) {
 
 /// `Esc` on an open detail: it closes. Whether one was open.
 pub fn close_detail() -> bool {
-    let was = ui(|ui| ui.detail.take().is_some());
+    let was = ui(|ui| {
+        ui.detail_whole = false;
+        ui.detail.take().is_some()
+    });
     if was {
         wake();
     }
     was
+}
+
+/// Whether the open detail shows its whole description.
+pub fn detail_whole() -> bool {
+    ui(|ui| ui.detail_whole)
+}
+
+/// "Plus" in the open detail: its whole description (spec §3.5).
+pub fn show_whole_detail() {
+    let id = ui(|ui| {
+        ui.detail_whole = ui.detail.is_some();
+        ui.detail.clone()
+    });
+    tracing::debug!(task = ?id.map(|i| i.0), "a task's detail shows its whole description");
+    wake();
+}
+
+/// `address` (a link in a task's description) opened in the browser:
+/// `xdg-open`, started by the compositor's launch.
+pub fn open_link(address: &str) {
+    tracing::debug!(address, "a task's link opened");
+    let Some(opener) = crate::launcher::program("xdg-open") else {
+        tracing::warn!("no xdg-open in PATH: the link does not open");
+        return;
+    };
+    let launch = hocus_link::Launch {
+        id: "xdg-open".to_owned(),
+        terminal: false,
+        dir: String::new(),
+        argv: vec![opener, address.to_owned()],
+    };
+    if launch.fits() {
+        crate::popover::tell(hocus_link::ToCompositor::Launch(launch));
+    }
 }
 
 // --- Time ------------------------------------------------------------------------------
@@ -1994,6 +2125,15 @@ impl Words {
         txt::detail_project(self.lang, name)
     }
 
+    /// "Plus": a detail's whole description.
+    pub fn more_rows(self) -> &'static str {
+        txt::MORE_ROWS.get(self.lang)
+    }
+
+    pub fn open_in_planka(self) -> &'static str {
+        txt::MENU_OPEN_IN_PLANKA.get(self.lang)
+    }
+
     pub fn rename_field(self) -> &'static str {
         txt::RENAME_FIELD.get(self.lang)
     }
@@ -2059,7 +2199,7 @@ mod tests {
             .at(14, 0, 0, 0)
             .to_zoned(jiff::tz::TimeZone::UTC)
             .expect("a time");
-        let Change::Add { card, project } = added("Appeler Sam demain", &now) else {
+        let Change::Add { card, project } = added("Appeler Sam demain", None, &now) else {
             panic!("an addition");
         };
         assert_eq!(card.title, "Appeler Sam");
@@ -2071,7 +2211,24 @@ mod tests {
             ))
         );
         assert_eq!(project, None);
-        assert_eq!(added("demain", &now), Change::add("demain"));
+        assert_eq!(added("demain", None, &now), Change::add("demain"));
+    }
+
+    #[test]
+    fn ctrl_z_keeps_a_due_dates_words_as_words_until_more_is_typed() {
+        let now = jiff::civil::date(2026, 11, 4)
+            .at(14, 0, 0, 0)
+            .to_zoned(jiff::tz::TimeZone::UTC)
+            .expect("a time");
+        let text = "Appeler Sam demain";
+        let typed = due_in(text, None, &now).expect("a due date");
+        assert_eq!(&text[typed.words.clone()], "demain");
+        let kept = Kept::of(text, &typed).expect("its words");
+        assert_eq!(due_in(text, Some(&kept), &now), None);
+        assert_eq!(added(text, Some(&kept), &now), Change::add(text));
+        // Typed on, the words are another date's: recognised again.
+        let more = "Appeler Sam demain 14h";
+        assert!(due_in(more, Some(&kept), &now).is_some());
     }
 
     #[test]
