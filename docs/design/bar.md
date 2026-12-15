@@ -638,7 +638,8 @@ moving part is a group of the still drawing that a frame transforms.
     or a shell on the CPU: it fades in and out in place, without sliding.
   - **A click** on it (panda or bubble) goes to the agent (§8), the streak
     from the panda, and it goes back at once.
-  - Several at once: the latest replaces the one out; it never stacks.
+  - Several at once: in turn, the next once the one out is back (#946);
+    it never stacks.
   - Nothing is drawn at rest: it is a surface of the shell's above the
     windows, beside each bar, taking the pointer only where it draws, and
     gone once back.
@@ -2941,9 +2942,11 @@ issue #388): it stays out 8 s, and also comes out when an agent finishes.
   with otherwise (answered, working again; a finished one seen; its window
   getting the keyboard), as the halo ends: the bubble would say something
   no longer true; and when the secretary's briefing opens (4.7b).
-- **The latest replaces the one out**: while that one is out and still,
-  the new one takes its place there (its words, its row) for 8 s more;
-  while it goes back, the new one comes out afresh.
+- **In turn** (#946, which replaced "the latest replaces the one out"):
+  one coming while another agent's is out, or going back, waits its turn;
+  once that one is back in, the next comes out, unless its agent was
+  dealt with meanwhile; none is skipped. An agent's peek still replaces
+  the winking panda's (screens).
 - **Reduced motion, or a shell on the CPU**: no slide; it fades in over
   260 ms (`ease-out`) and out over 220 ms (`ease-in`) in place. On the CPU
   the shell's buffers have no alpha: the bubble's card holds the panda
@@ -5388,8 +5391,14 @@ What the approved s8b mockup shows for 8.5 B (issue #490; the overview,
   0.62 s apart (3.6 px at her 56 px head, then a little lower); in the
   mini form her badge hops with her. She wears no theme's dress, as
   before. Not built: her look in the mini form.
-- **Not yet built** (next lots): the peek by the agent's own panda (in
-  turn). The briefing, the peek, the lock and the compositor's
+- **Peeks in turn** (Decided 11): the compositor keeps the peeks that
+  come while one is out (`peek.rs`, "a peek waits its turn") and lets
+  the next out once the one out is back in.
+- **Not yet built** (next lots): the peek by the agent's own panda
+  (leaving its row, hopping to the bar's edge, leaning out, jumping out
+  growing to 200 px, and back the same way): today the shell still
+  draws its own 200 px panda on the peek's surface, which the
+  compositor slides out from under the bar. The briefing, the peek, the lock and the compositor's
   pandas still play #649's bursts.
 
 ### Weather (#814, 2026-11-19)
