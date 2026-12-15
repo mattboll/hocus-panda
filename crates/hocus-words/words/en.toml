@@ -2981,6 +2981,7 @@ menu_of = "Menu of \"{title}\""
 detail_due = "Due {when}"
 detail_project = "Project: {name}"
 rename_field = "Rename the task"
+added_by = "Added by {agent} · {at}"
 
 [shell.weather]
 weather = "Weather"
@@ -3242,6 +3243,22 @@ searched_notes = "searched the notifications"
 why_no_notifications = "not the notifications"
 tool_read_notes = "read the notifications"
 tool_sort_notes = "sort the notifications"
+acting_tasks = "arranging your tasks…"
+acting_task_add = "adding a task…"
+tasks_added = { one = "added {n} task", other = "added {n} tasks" }
+tasks_ticked = { one = "ticked {n} task", other = "ticked {n} tasks" }
+tasks_unticked = { one = "unticked {n} task", other = "unticked {n} tasks" }
+tasks_moved = { one = "moved {n} task", other = "moved {n} tasks" }
+tasks_edited = { one = "changed {n} task", other = "changed {n} tasks" }
+task_added = "added “{title}”"
+task_ticked = "ticked “{title}”"
+tasks_to = "{what} to {project}"
+tasks_from = "{what} · {project}"
+read_tasks = "read the tasks"
+why_no_tasks = "not the tasks"
+why_too_many_tasks = "as many tasks added this hour as it may"
+tool_read_tasks = "read the tasks"
+tool_change_tasks = "change the tasks"
 
 [settings.acting]
 look = "Look"
@@ -3301,6 +3318,7 @@ undone = "Undone: {said}."
 redone = "Redone: {said}."
 remove_app = "Take {app} out"
 notifications = "Read and sort the notifications"
+tasks = "Tasks: read, add, arrange and tick them"
 
 [shell.project]
 closed_pill = "closed"

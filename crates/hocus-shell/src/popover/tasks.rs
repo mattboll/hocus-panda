@@ -1151,8 +1151,22 @@ fn line_of<'a>(
     let ticked = line.look.ticked();
     let target = Target::Box(line.key.clone());
     let acts = acts(line.look, &line.key);
+    // Another hand's traces (spec §6): its tick violet, its mark, the
+    // tint where it changed, the line ringed before it does.
+    let violet = ticked && tasks::agents::violet(&line.key);
+    let mark = tasks::agents::mark(&line.key);
+    let tinted = tasks::agents::tinted(&line.key);
+    let ringed = crate::mcp::tasks_ringed()
+        .flatten()
+        .is_some_and(|id| line.key == tasks::Key::Task(hocus_day::model::TaskId::new(id)));
     let tick = button(drawn(BUTTON, BUTTON, move |f, s| {
-        tick_box(f, Rectangle::new(Point::ORIGIN, s), ticked, false, alpha);
+        let rect = Rectangle::new(Point::ORIGIN, s);
+        if violet {
+            tick_box(f, rect, false, false, alpha);
+            crate::tasks::draw::agent_tick(f, rect, alpha);
+        } else {
+            tick_box(f, rect, ticked, false, alpha);
+        }
     }))
     .padding(0)
     .style(move |_, status| {
@@ -1165,8 +1179,13 @@ fn line_of<'a>(
         }
     })
     .on_press_maybe(acts.then(|| Msg::Act(target.clone())));
+    let by = mark.as_ref().map(|m| words.added_by(&m.agent, &m.at));
     let mut declared = control(tick, target.id(), Role::CheckBox, line.title.clone()).node(|n| {
         let n = n.checked(ticked);
+        let n = match &by {
+            Some(by) => n.describe(by.clone()),
+            None => n,
+        };
         if matches!(line.look, Look::Unsaved { .. } | Look::Unmoved) {
             n.describe(words.unsaved())
         } else {
@@ -1190,7 +1209,32 @@ fn line_of<'a>(
     let due = due_of(line).filter(|_| !look.ticked());
     // The first row beside the box, the others under it.
     let shown = drawn(title_room(), height, move |f, size| {
-        let at = Point::new(0.0, LINE / 2.0);
+        let mut at = Point::new(0.0, LINE / 2.0);
+        if tinted {
+            f.fill(
+                &kit::rounded(Rectangle::new(Point::ORIGIN, size), 6.0),
+                faded(iced::Color::from_rgba8(0xB6, 0x9C, 0xFF, 0.20), alpha),
+            );
+        }
+        if ringed {
+            f.stroke(
+                &kit::rounded(
+                    Rectangle::new(
+                        Point::new(1.0, 1.0),
+                        iced::Size::new(size.width - 2.0, size.height - 2.0),
+                    ),
+                    6.0,
+                ),
+                iced::widget::canvas::Stroke::default()
+                    .with_width(2.0)
+                    .with_color(faded(crate::tasks::draw::AGENT, alpha)),
+            );
+        }
+        if let Some(mark) = &mark {
+            let m = crate::tasks::draw::MARK;
+            crate::tasks::draw::agent_mark(f, mark, Point::new(m / 2.0, at.y), alpha);
+            at.x += m + 4.0;
+        }
         match look {
             Look::Unsaved { .. } => unsaved(f, words, at, alpha),
             look => {

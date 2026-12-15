@@ -992,6 +992,14 @@ impl Shell {
                 notifications::undo(befores);
                 Task::none()
             }
+            ToShell::AgentTasks { token, agent, ask } => {
+                tasks::agents::ask(token, agent, ask);
+                Task::none()
+            }
+            ToShell::AgentTasksUndo(befores) => {
+                tasks::agents::undo(befores);
+                Task::none()
+            }
             ToShell::Copied { app, clip } => {
                 clipboard::copied(app, clip);
                 Task::none()
@@ -2194,6 +2202,14 @@ fn link(socket: &String) -> impl iced::futures::Stream<Item = Message> + use<> {
                         }
                         ToShell::NotesUndo(befores) => {
                             notifications::undo(befores);
+                            continue;
+                        }
+                        ToShell::AgentTasks { token, agent, ask } => {
+                            tasks::agents::ask(token, agent, ask);
+                            continue;
+                        }
+                        ToShell::AgentTasksUndo(befores) => {
+                            tasks::agents::undo(befores);
                             continue;
                         }
                         // A copy for the clipboard's history, kept off

@@ -20,6 +20,7 @@
 //! line break goes in), `Esc` closes, a click elsewhere closes it when
 //! empty and lets the keyboard go when not.
 
+pub mod agents;
 pub mod draw;
 
 use hocus_words::shell::tasks as txt;
@@ -517,7 +518,14 @@ pub fn hold(on: bool) {
     tracing::debug!(on, "the tasks are held by a drag");
     if changed {
         wake();
+        // An agent's change waited for the drop (spec §6.3).
+        agents::let_go();
     }
+}
+
+/// Whether the user holds the list (a drag): another hand's change waits.
+pub fn held() -> bool {
+    ui(|ui| ui.held.is_some())
 }
 
 /// The group comes or goes (`[panel] tasks`, 6.4): its surfaces lay out
@@ -2327,6 +2335,11 @@ impl Words {
 
     pub fn rename_field(self) -> &'static str {
         txt::RENAME_FIELD.get(self.lang)
+    }
+
+    /// An agent's mark, said (spec §6.6): "Ajoutée par Claude · 10:42".
+    pub fn added_by(self, agent: &str, at: &str) -> String {
+        txt::added_by(self.lang, txt::AddedBy { agent, at })
     }
 
     pub fn already_first(self) -> &'static str {

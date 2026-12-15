@@ -49,6 +49,7 @@ mod record;
 mod share;
 pub mod sun;
 mod surfaces;
+mod tasks;
 #[cfg(test)]
 mod tests;
 mod text;
@@ -68,6 +69,7 @@ pub use clip::*;
 pub use desktops::*;
 pub use notifications::*;
 pub use surfaces::*;
+pub use tasks::*;
 pub use text::*;
 pub use to_compositor::*;
 pub use to_shell::*;

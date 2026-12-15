@@ -339,6 +339,16 @@ fn handle(request: u64, agent: &str, message: Msg) {
         Msg::Act(Target::See) => {
             tracing::info!(request, "the MCP toast's Voir");
             let shown = super::shown();
+            // A change to the tasks (#1015): the popover, on its task.
+            if let Some(toast) = &shown.toast
+                && let Some(task) = &toast.summary.task
+            {
+                popover::open_asked(&toast.output, Item::Tasks, None);
+                crate::tasks::show_detail(&crate::tasks::Key::Task(hocus_day::model::TaskId::new(
+                    task.clone(),
+                )));
+                return;
+            }
             let output = shown
                 .toast
                 .map(|t| t.output)

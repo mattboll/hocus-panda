@@ -48,16 +48,20 @@ pub enum Right {
     Draw,
     /// Read the bell and its journal; pin and tidy when it acts (#923).
     Notifications,
+    /// Read the user's tasks; add, move, edit and tick them when it acts
+    /// (#1015).
+    Tasks,
 }
 
 impl Right {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Windows,
         Self::Desktops,
         Self::Settings,
         Self::Input,
         Self::Draw,
         Self::Notifications,
+        Self::Tasks,
     ];
 
     /// Its key in the agent's table.
@@ -69,6 +73,7 @@ impl Right {
             Self::Input => "input",
             Self::Draw => "draw",
             Self::Notifications => "notifications",
+            Self::Tasks => "tasks",
         }
     }
 
@@ -80,6 +85,7 @@ impl Right {
             Self::Input => words::INPUT,
             Self::Draw => words::DRAW,
             Self::Notifications => words::NOTIFICATIONS,
+            Self::Tasks => words::TASKS,
         }
     }
 
@@ -90,19 +96,23 @@ impl Right {
             Self::Settings => Some(words::SETTINGS_LINE),
             Self::Input => Some(words::INPUT_LINE),
             Self::Draw => Some(words::DRAW_LINE),
-            Self::Notifications => None,
+            Self::Notifications | Self::Tasks => None,
         }
     }
 
     /// What it is when the table does not say (the compositor's).
     pub const fn default(self) -> bool {
-        !matches!(self, Self::Settings | Self::Draw | Self::Notifications)
+        !matches!(
+            self,
+            Self::Settings | Self::Draw | Self::Notifications | Self::Tasks
+        )
     }
 
     /// Whether it is only for an agent that acts: inert while it only
-    /// looks. Reading the notifications is a right of its own (#923).
+    /// looks. Reading the notifications (#923) or the tasks (#1015) is a
+    /// right of its own.
     pub const fn acting(self) -> bool {
-        !matches!(self, Self::Notifications)
+        !matches!(self, Self::Notifications | Self::Tasks)
     }
 }
 
@@ -119,6 +129,8 @@ pub struct Agent {
     pub draw: bool,
     /// Reading and sorting the notifications (#923).
     pub notifications: bool,
+    /// Reading and changing the user's tasks (#1015).
+    pub tasks: bool,
     pub apps: Vec<String>,
     pub client: Option<String>,
     /// `"2026-11-12"`.
@@ -134,6 +146,7 @@ impl Agent {
             Right::Input => self.input,
             Right::Draw => self.draw,
             Right::Notifications => self.notifications,
+            Right::Tasks => self.tasks,
         }
     }
 
@@ -177,6 +190,7 @@ impl Agent {
             input: flag("input", Right::Input),
             draw: flag("draw", Right::Draw),
             notifications: flag("notifications", Right::Notifications),
+            tasks: flag("tasks", Right::Tasks),
             apps: texts(table.get("apps")).unwrap_or_default(),
             client: text("client"),
             since: text("since"),
