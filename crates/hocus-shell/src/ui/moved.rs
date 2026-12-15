@@ -1,12 +1,12 @@
 //! A widget drawn moved by an offset that changes with time (a field
 //! shaking at a wrong password), drawn again each frame while it moves,
 //! and only then: its surface alone. Laid out, hit and read where it
-//! rests.
+//! rests. [`grown`] does the same with a scale (a menu opening).
 
 use std::time::Instant;
 
 use iced::{
-    Element, Event, Length, Rectangle, Size, Vector,
+    Element, Event, Length, Rectangle, Size, Transformation, Vector,
     advanced::{
         Clipboard, Layout, Shell, Widget, layout, mouse, renderer,
         widget::{Operation, Tree, tree},
@@ -14,8 +14,8 @@ use iced::{
     window,
 };
 
-/// What it is moved by at a moment.
-type Offset<'a> = Box<dyn Fn(Instant) -> Vector + 'a>;
+/// How it is drawn at a moment, given where it rests.
+type Offset<'a> = Box<dyn Fn(Instant, Rectangle) -> Transformation + 'a>;
 /// Whether it moves at a moment.
 type Moving<'a> = Box<dyn Fn(Instant) -> bool + 'a>;
 
@@ -28,7 +28,29 @@ pub fn moved<'a, M: 'a>(
 ) -> Element<'a, M> {
     Element::new(Moved {
         content: content.into(),
-        offset: Box::new(offset),
+        offset: Box::new(move |now, _| {
+            let by = offset(now);
+            Transformation::translate(by.x, by.y)
+        }),
+        moving: Box::new(moving),
+    })
+}
+
+/// `content` drawn scaled by `scale` about its top left at the moment it
+/// draws (a menu opening from where it was asked), drawn again each frame
+/// while `moving` says so then.
+pub fn grown<'a, M: 'a>(
+    content: impl Into<Element<'a, M>>,
+    scale: impl Fn(Instant) -> f32 + 'a,
+    moving: impl Fn(Instant) -> bool + 'a,
+) -> Element<'a, M> {
+    Element::new(Moved {
+        content: content.into(),
+        offset: Box::new(move |now, at: Rectangle| {
+            Transformation::translate(at.x, at.y)
+                * Transformation::scale(scale(now))
+                * Transformation::translate(-at.x, -at.y)
+        }),
         moving: Box::new(moving),
     })
 }
@@ -83,9 +105,9 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for Moved<'_, M> {
     ) {
         use iced::advanced::Renderer as _;
         let now = tree.state.downcast_ref::<Frame>().0;
-        let by = (self.offset)(now.unwrap_or_else(Instant::now));
+        let by = (self.offset)(now.unwrap_or_else(Instant::now), layout.bounds());
         let content = &self.content;
-        renderer.with_translation(by, |renderer| {
+        renderer.with_transformation(by, |renderer| {
             content.as_widget().draw(
                 &tree.children[0],
                 renderer,

@@ -89,12 +89,41 @@ pub fn mark(key: &Key) -> Option<Mark> {
     others(|o| o.marks.get(id).cloned())
 }
 
-/// Whether task `key` wears an agent's tint now.
-pub fn tinted(key: &Key) -> bool {
+/// An agent's tint on a line it touched (spec §6.3): full as the change
+/// lands, fading over [`TINT`]; a step with reduced motion (spec §1).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Tint {
+    since: Instant,
+    fades: bool,
+}
+
+impl Tint {
+    /// How much of it shows at `now`, 0 to 1.
+    pub fn value(&self, now: Instant) -> f32 {
+        let t = now.saturating_duration_since(self.since).as_secs_f32() / TINT.as_secs_f32();
+        match (t >= 1.0, self.fades) {
+            (true, _) => 0.0,
+            (false, true) => 1.0 - t,
+            (false, false) => 1.0,
+        }
+    }
+
+    /// Whether it changes at `now`: what draws it asks for frames.
+    pub fn goes(&self, now: Instant) -> bool {
+        self.fades && now < self.since + TINT
+    }
+}
+
+/// Task `key`'s tint, while it wears one.
+pub fn tint(key: &Key) -> Option<Tint> {
     let Key::Task(id) = key else {
-        return false;
+        return None;
     };
-    others(|o| o.tints.get(id).is_some_and(|at| at.elapsed() < TINT))
+    let since = others(|o| o.tints.get(id).copied()).filter(|at| at.elapsed() < TINT)?;
+    Some(Tint {
+        since,
+        fades: super::motion(),
+    })
 }
 
 /// Whether an agent ticked task `key`: its box violet.
@@ -132,8 +161,16 @@ pub fn ask(token: u64, agent: String, ask: TasksAsk) {
     }
 }
 
+/// What waited for the user is done, if they let go of the list (a
+/// drop, a rename ended, a menu closed).
+pub fn let_go_if_free() {
+    if others(|o| !o.held.is_empty()) && !super::held() {
+        let_go();
+    }
+}
+
 /// The user let go of the list: what waited is done.
-pub fn let_go() {
+fn let_go() {
     let held = others(|o| std::mem::take(&mut o.held));
     for (token, agent, ask, since) in held {
         if since.elapsed() > HELD_AT_MOST {
@@ -145,8 +182,15 @@ pub fn let_go() {
     }
 }
 
-/// A task as an agent reads it.
-fn said(task: &Task, position: Option<usize>, projects: &[String], whole: bool) -> Value {
+/// A task as an agent reads it; `server` the Planka server its card's
+/// page is on, if it has one.
+fn said(
+    task: &Task,
+    position: Option<usize>,
+    projects: &[String],
+    whole: bool,
+    server: Option<&str>,
+) -> Value {
     let mut said = json!({
         "id": task.id.0,
         "title": task.title,
@@ -158,6 +202,10 @@ fn said(task: &Task, position: Option<usize>, projects: &[String], whole: bool) 
     }
     if whole {
         said["description"] = json!(task.description);
+    }
+    // Its card's own page, when the source has one (Planka's).
+    if let Some(server) = server {
+        said["url"] = json!(super::card_page(server, &task.id));
     }
     said
 }
@@ -205,6 +253,7 @@ fn answer_of(token: u64, agent: &str, ask: TasksAsk) -> Option<TasksAnswer> {
                 // "En cours" is T3's: none set yet.
                 TaskColumn::Doing => &[],
             };
+            let server = super::card_server();
             let listed: Vec<Value> = cards
                 .iter()
                 .enumerate()
@@ -217,7 +266,7 @@ fn answer_of(token: u64, agent: &str, ask: TasksAsk) -> Option<TasksAnswer> {
                     due_before.is_none_or(|ms| t.due.is_some_and(|d| d.as_millisecond() < ms))
                 })
                 .take(limit as usize)
-                .map(|(i, t)| said(t, Some(i), &projects, false))
+                .map(|(i, t)| said(t, Some(i), &projects, false, server.as_deref()))
                 .collect();
             tracing::info!(count = listed.len(), "an agent reads the tasks");
             Some(TasksAnswer::Done {
@@ -238,7 +287,7 @@ fn answer_of(token: u64, agent: &str, ask: TasksAsk) -> Option<TasksAnswer> {
                 },
             };
             Some(TasksAnswer::Done {
-                value: json!({ "task": said(task, position, &projects, true) }).to_string(),
+                value: json!({ "task": said(task, position, &projects, true, super::card_server().as_deref()) }).to_string(),
                 count: 1,
                 project: None,
                 task: None,
@@ -448,8 +497,8 @@ fn answer_of(token: u64, agent: &str, ask: TasksAsk) -> Option<TasksAnswer> {
 fn touched(id: &TaskId) {
     others(|o| o.tints.insert(id.clone(), Instant::now()));
     super::wake();
-    // The tint is a step: the views draw again once it is over, nothing
-    // in between.
+    // Faded by the views' own frames (none with reduced motion, where
+    // it is a step); they draw again once it is over, whichever.
     let spawned = std::thread::Builder::new()
         .name("tasks-tint".into())
         .spawn(|| {
@@ -495,7 +544,7 @@ fn settle() {
                 });
                 touched(&task.id);
                 TasksAnswer::Done {
-                    value: json!({ "task": said(&task, position, &projects, false) }).to_string(),
+                    value: json!({ "task": said(&task, position, &projects, false, super::card_server().as_deref()) }).to_string(),
                     count: 1,
                     project: adding.project.clone(),
                     task: Some(task.id.0.clone()),
@@ -592,4 +641,19 @@ pub fn undo(befores: Vec<TaskBefore>) {
         }
     }
     super::wake();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_task_read_gives_its_cards_page_when_its_source_has_one() {
+        let task = Task::new("42", "Relire la spec", 0.0);
+        let planka = said(&task, Some(0), &[], false, Some("https://planka.example/"));
+        assert_eq!(planka["url"], "https://planka.example/cards/42", "{planka}");
+        assert_eq!(planka["position"], 1);
+        let local = said(&task, Some(0), &[], false, None);
+        assert!(local.get("url").is_none(), "{local}");
+    }
 }

@@ -19,6 +19,7 @@ use iced::{
     widget::{button, column, container, pin, row, space},
 };
 use jiff::{Zoned, civil::Weekday};
+use std::time::{Duration, Instant};
 
 use super::{El, MONO, Msg, Target};
 use crate::{
@@ -26,7 +27,7 @@ use crate::{
     tasks::{Key, Words},
     theme::Ink,
     ui::{
-        control,
+        control, moved,
         style::{self, said},
     },
     windows::draw::CLOSE_INK,
@@ -113,6 +114,21 @@ pub struct Menu {
     pub ring: Option<usize>,
     /// "Échéance ▸"'s or "Projet ▸"'s, open.
     pub sub: Option<Sub>,
+    /// When it opened, growing and coming in over [`OPENING`]; `None`:
+    /// at once (reduced motion).
+    pub opened: Option<Instant>,
+}
+
+/// The menu's opening (spec §3.1): 120 ms, from 0.96 of its size and
+/// clear.
+pub const OPENING: Duration = Duration::from_millis(120);
+
+/// How far open a menu opened `at` is at `now`, 0 to 1, eased out.
+pub fn opening(at: Option<Instant>, now: Instant) -> f32 {
+    let t = at.map_or(1.0, |at| {
+        (now.saturating_duration_since(at).as_secs_f32() / OPENING.as_secs_f32()).min(1.0)
+    });
+    1.0 - (1.0 - t) * (1.0 - t)
 }
 
 /// What a source that can do `caps` offers (spec §3.1); a Planka board
@@ -246,6 +262,7 @@ fn due_named(words: Words, due: Due) -> String {
 
 /// A row: its words, its key at its right; lit under the pointer or the
 /// ring.
+#[allow(clippy::too_many_arguments)]
 fn entry_row<'a>(
     name: String,
     key: &'static str,
@@ -254,15 +271,22 @@ fn entry_row<'a>(
     id: String,
     message: Msg,
     mono: Option<El<'a>>,
+    opened: Option<Instant>,
 ) -> El<'a> {
+    // Its words come in with the menu, read at each frame it draws.
+    let shown = move |ink: Color| {
+        move |_: &iced::Theme| iced::widget::text::Style {
+            color: Some(ink.scale_alpha(opening(opened, Instant::now()))),
+        }
+    };
     let mut words = row![].spacing(MONO_GAP);
     if let Some(mono) = mono {
         words = words.push(mono);
     }
     let words = words
-        .push(said(name.clone(), TEXT_SIZE, MANROPE, ink))
+        .push(said(name.clone(), TEXT_SIZE, MANROPE, ink).style(shown(ink)))
         .push(space::horizontal())
-        .push(said(key, KEY_SIZE, MONO, FAINT.get()))
+        .push(said(key, KEY_SIZE, MONO, FAINT.get()).style(shown(FAINT.get())))
         .align_y(Vertical::Center)
         .height(ROW)
         .padding(Padding::from([0.0, 10.0]));
@@ -282,25 +306,32 @@ fn entry_row<'a>(
         .into()
 }
 
-fn panel<'a>(rows: El<'a>) -> El<'a> {
-    container(rows)
-        .padding(PAD)
-        .width(WIDTH)
-        .style(|_| container::Style {
-            background: Some(Background::Color(PANEL.get())),
+/// A panel of `rows`, coming in from `opened` (spec §3.1): its glass,
+/// rim and shadow faded in, the whole grown from 0.96 about its top left,
+/// drawn again only while it opens.
+fn panel<'a>(rows: El<'a>, opened: Option<Instant>) -> El<'a> {
+    let panel = container(rows).padding(PAD).width(WIDTH).style(move |_| {
+        let a = opening(opened, Instant::now());
+        container::Style {
+            background: Some(Background::Color(PANEL.get().scale_alpha(a))),
             border: Border {
-                color: EDGE.get(),
+                color: EDGE.get().scale_alpha(a),
                 width: 1.0,
                 radius: RADIUS.into(),
             },
             shadow: Shadow {
-                color: Color::from_rgba8(0, 0, 0, 0.5),
+                color: Color::from_rgba8(0, 0, 0, 0.5 * a),
                 offset: Vector::new(0.0, 14.0),
                 blur_radius: 40.0,
             },
             ..container::Style::default()
-        })
-        .into()
+        }
+    });
+    moved::grown(
+        panel,
+        move |now| 0.96 + 0.04 * opening(opened, now),
+        move |now| opened.is_some_and(|at| now < at + OPENING),
+    )
 }
 
 fn rule<'a>() -> El<'a> {
@@ -319,7 +350,14 @@ fn rule<'a>() -> El<'a> {
 
 /// The menu, and its submenu when open, pinned over a popover `width`
 /// across; a project's monogram drawn by `mono`.
-pub fn view<'a>(menu: &Menu, words: Words, width: f32, mono: impl Fn(&str) -> El<'a>) -> El<'a> {
+pub fn view<'a>(
+    menu: &Menu,
+    words: Words,
+    width: f32,
+    motion: bool,
+    mono: impl Fn(&str) -> El<'a>,
+) -> El<'a> {
+    let opened = menu.opened.filter(|_| motion);
     let mut rows = column![];
     for (i, entry) in menu.entries.iter().enumerate() {
         if rule_at(&menu.entries) == Some(i) {
@@ -341,12 +379,13 @@ pub fn view<'a>(menu: &Menu, words: Words, width: f32, mono: impl Fn(&str) -> El
             Target::Entry(*entry).id(),
             Msg::Entry(*entry),
             None,
+            opened,
         ));
     }
     let mut layers = iced::widget::Stack::new()
         .width(Length::Fill)
         .height(Length::Fill)
-        .push(pin(panel(rows.into())).x(menu.at.x).y(menu.at.y));
+        .push(pin(panel(rows.into(), opened)).x(menu.at.x).y(menu.at.y));
     if let Some(sub) = &menu.sub {
         let mut rows = column![];
         for (i, pick) in sub.picks.iter().enumerate() {
@@ -369,10 +408,11 @@ pub fn view<'a>(menu: &Menu, words: Words, width: f32, mono: impl Fn(&str) -> El
                 target.id(),
                 message,
                 chip,
+                None,
             ));
         }
         let at = menu.sub_at(sub, width);
-        layers = layers.push(pin(panel(rows.into())).x(at.x).y(at.y));
+        layers = layers.push(pin(panel(rows.into(), None)).x(at.x).y(at.y));
     }
     layers.into()
 }

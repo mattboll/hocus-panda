@@ -4162,8 +4162,10 @@ spec (issue #428).
   after its monogram (16 px, 9.5 px bold `text.dim` on `0.08`), a rule,
   "Aucun"; one is `Change::Project` (the label put on, the one it had
   taken off), shown at once. The arrows go through them (`→` in, `←`
-  out), `Enter` acts, `Esc` or a click elsewhere closes it. Not built
-  yet: its 120 ms opening, "Choisir…" (Day.5's grid).
+  out), `Enter` acts, `Esc` or a click elsewhere closes it. It opens in
+  120 ms, grown from 0.96 about its top left and faded in (`ui::grown`,
+  its colours read at each frame; at once with reduced motion), drawn
+  again only while it opens. Not built yet: "Choisir…" (Day.5's grid).
 - **Projects** (spec §3.8): a task's project is its label named as a
   project (case and accents ignored). On a project's desktop the bar's
   group lists that project's tasks only (`tasks::lines_at`), and so does
@@ -4204,12 +4206,15 @@ spec (issue #428).
 - **Other hands** (spec §6, as built): an agent's change (mcp.md
   "Tasks") rings the group 2 px outside in violet `#B69CFF`, and the
   line it names, in the bar and the popover, for `show-before-ms`; the
-  lines it touched wear `rgba(182,156,255,0.20)` for 2 s (a step, no
-  fade drawn); a task it added carries its mark, its initial on violet
-  14 px round, before the title for the session (said "Ajoutée par
+  lines it touched wear `rgba(182,156,255,0.20)` fading over 2 s (a
+  step with reduced motion; drawn again only while it fades,
+  `agents::Tint`); a task it added carries its mark, its initial on
+  violet 14 px round, before the title for the session, the title's
+  first row wrapping after it (`draw::mark_room`; said "Ajoutée par
   Claude · 10:42" to screen readers); a task it ticked shows its box in
-  violet, then goes as the user's tick. While a line is dragged, its
-  change waits for the drop.
+  violet, then goes as the user's tick. While the user holds the tasks
+  (a line dragged, a title renamed, a task's menu open: `tasks::held`),
+  its change waits until they let go (`agents::let_go_if_free`).
 - **The keyboard in the bar**: the `+`, each box and "+ N autres" are the
   bar's items: `Tab` and `Shift+Tab` (or the arrows) go through them with
   the bar's others, from the `+` down; `Space` or `Enter` on a box ticks
@@ -4239,8 +4244,9 @@ spec (issue #428).
   it (0.6 and out, 180 ms), the fourth rising into the three. While a
   line is held, the views show the lines as they were (`tasks::hold`): a
   sync waits for the drop. Let go, it lands in the room left for it and
-  is written at once (`tasks::drop`); dropped where it was taken, nothing
-  is written; `Esc` puts it back.
+  is written at once (`tasks::drop`), its lift, glass and shadow going in
+  120 ms as it lands (`ui::spring::Raise`, timed, not sprung); dropped
+  where it was taken, nothing is written; `Esc` puts it back.
   Only the hand's and the keys' moves slide, in the view they were made
   in (`tasks::Slide`; a drop in the popover shows in the group at once):
   the kit's springs (`ui::spring`: settle, land with the hand's speed,
@@ -4252,7 +4258,9 @@ spec (issue #428).
   position sur 7", "Déjà en tête", "Déjà en dernier". The order shown is
   the user's moves over the source's (`tasks::Moved`) until the source
   has them; offline they stay, sent when it answers; a move refused (a
-  viewer's `403`) travels back to its place and, once there, shows "Pas
+  viewer's `403`) lifts again in 90 ms, travels back to its place (its
+  land spring starting once lifted), lets its lift go there and, once
+  there, shows "Pas
   enregistré" 3 s, an amber (`#F5C46E`) label at its line's top right
   over a fade of the glass, its title kept (`tasks::draw::unmoved`; "Pas
   enregistré : « … » revient en 4e position" said), not retried. Written

@@ -69,7 +69,7 @@ use crate::{
         held::{self, EDGE, Hold},
         moved,
         parts::{Segment, drawn, drawn_out, gap, list_by, segmented},
-        spring::{LAND, LIFT, PX, SCALE, SETTLE, Spring},
+        spring::{LAND, LIFT, PX, RAISE_UP, Raise, SCALE, SETTLE, Spring},
         style::{self, said},
     },
 };
@@ -205,7 +205,10 @@ fn due_of(line: &tasks::Line) -> Option<(String, f32, hocus_day::due::Said)> {
 /// A line's title's rows: whole, wrapped before its due date.
 fn rows_of(line: &tasks::Line) -> Vec<String> {
     // Only the first row makes room for the date (spec §3.3).
-    let first = title_room() - due_of(line).map_or(0.0, |(_, width, _)| width + DUE_GAP);
+    // So does an agent's mark (spec §6.6).
+    let first = title_room()
+        - due_of(line).map_or(0.0, |(_, width, _)| width + DUE_GAP)
+        - crate::tasks::draw::mark_room(&line.key);
     title_rows(&line.title, title_room(), first, None, |t| {
         kit::measure(t, LINE_TEXT, MANROPE)
     })
@@ -563,9 +566,17 @@ pub fn opening() {
 /// It closes: its field with it, and a line held goes back.
 pub fn closing() {
     tasks::drop_field_at(&At::Popover);
+    ui(|ui| ui.menu = None);
     if ui(|ui| matches!(std::mem::take(&mut ui.grip), Grip::Lifted(_))) {
         tasks::hold(false);
     }
+    tasks::agents::let_go_if_free();
+}
+
+/// Whether a task's menu is open: another hand's change waits (spec
+/// §6.3).
+pub fn menu_open() -> bool {
+    ui(|ui| ui.menu.is_some())
 }
 
 /// The popover on its surface.
@@ -596,6 +607,9 @@ struct Ui {
     menu: Option<Menu>,
     /// "Fait · N" open.
     done_open: bool,
+    /// Lines let go, or refused and going back, still lifted (spec
+    /// §2.3): how, and where the hand had them from their top left.
+    raised: HashMap<Key, (Raise, Point)>,
     /// The last click on a title: a second soon after renames.
     clicked: Option<(Key, Instant)>,
 }
@@ -737,7 +751,7 @@ fn box_key(pressed: &Pressed, key: Key) -> Option<Msg> {
 /// The popover on its surface.
 pub fn view<'a>(panel: &Panel) -> Element<'a, crate::Message> {
     let words = panel.words;
-    Around::new(panel.id, build(words), handle, Msg::Stale)
+    Around::new(panel.id, build(words), handled, Msg::Stale)
         .rebuild(move || build(words))
         .stale_when(|| tasks::peek_at(&At::Popover).moving())
         .keys(|pressed: &Pressed| {
@@ -810,7 +824,7 @@ fn build<'a>(words: Words) -> El<'a> {
         match &ui.menu {
             Some(menu) => stack![
                 all,
-                menu::view(menu, words, WIDTH as f32, |name| mono_chip(
+                menu::view(menu, words, WIDTH as f32, motion, |name| mono_chip(
                     hocus_link::projects::monogram(name)
                 ))
             ]
@@ -868,20 +882,25 @@ fn slide(ui: &mut Ui, lines: &Lines, rows: &[(Option<usize>, f32)], motion: bool
             if let Some(old) = ui.tops.get(key).filter(|old| (**old - top).abs() > 0.01) {
                 if sliding {
                     // The one moved by the keys lands; the others settle.
-                    let kind = match fresh {
-                        Some(s) if *key == Key::Task(s.task.clone()) && s.by != tasks::By::Hand => {
-                            LAND
-                        }
+                    let its = fresh.filter(|s| *key == Key::Task(s.task.clone()));
+                    let kind = match its {
+                        Some(s) if s.by != tasks::By::Hand => LAND,
                         _ => SETTLE,
                     };
+                    // Refused, it lifts again before it travels back.
+                    let back = its.is_some_and(|s| s.by == tasks::By::Back);
+                    let start = if back { now + RAISE_UP } else { now };
                     let (by, speed) = ui
                         .slides
                         .get(key)
                         .map_or((0.0, 0.0), |s| (s.value(now), s.velocity(now)));
-                    ui.slides.insert(
-                        key.clone(),
-                        Spring::from(old + by - top, speed, 0.0, kind, PX, now),
-                    );
+                    let spring = Spring::from(old + by - top, speed, 0.0, kind, PX, start);
+                    if back {
+                        let about = Point::new(BUTTON + TITLE_GAP, *height / 2.0);
+                        ui.raised
+                            .insert(key.clone(), (Raise::back(now, spring.rested()), about));
+                    }
+                    ui.slides.insert(key.clone(), spring);
                 } else {
                     ui.slides.remove(key);
                 }
@@ -898,6 +917,8 @@ fn slide(ui: &mut Ui, lines: &Lines, rows: &[(Option<usize>, f32)], motion: bool
     }
     ui.slides
         .retain(|key, s| tops.contains_key(key) && !s.rests(now));
+    ui.raised
+        .retain(|key, (r, _)| tops.contains_key(key) && !r.rests(now));
     ui.tops = tops;
     if let Some(s) = slide {
         ui.slide_seen = ui.slide_seen.max(s.n);
@@ -1046,7 +1067,9 @@ fn content<'a>(
                 continue;
             };
             let slid = ui.slides.get(&line.key).copied();
+            let raised = ui.raised.get(&line.key).copied();
             let extra = Extra {
+                raised: raised.map(|r| r.0),
                 renaming: renamed
                     .as_ref()
                     .filter(|(id, _)| line.key == Key::Task(id.clone()))
@@ -1058,10 +1081,20 @@ fn content<'a>(
                 mono: mono_of(line, shown.projects),
                 height: *height,
             };
+            // A fading tint asks for frames as it fades (spec §6.3).
+            let tint = tasks::agents::tint(&line.key);
+            let mut shown = line_of(words, line, focus, slid, extra);
+            if let Some(raised) = raised {
+                shown = stack![shown, raised_of(line, raised, *height)].into();
+            }
             list = list.push(moved(
-                line_of(words, line, focus, slid, extra),
+                shown,
                 move |now| Vector::new(0.0, slid.map_or(0.0, |s| s.value(now))),
-                move |now| slid.is_some_and(|s| !s.rests(now)),
+                move |now| {
+                    slid.is_some_and(|s| !s.rests(now))
+                        || raised.is_some_and(|r| !r.0.rests(now))
+                        || tint.is_some_and(|t| t.goes(now))
+                },
             ));
         }
         let look = match ui.grip {
@@ -1107,30 +1140,107 @@ fn lifted_of<'a>(lines: &Lines, lift: &Lift, rows: &[(Option<usize>, f32)]) -> E
     };
     let others: f32 = rows.iter().filter(|r| r.0.is_some()).map(|r| r.1).sum();
     let top = banded(lift.y - lift.grab.y, others) - lift.view.y;
-    let said = rows_of(line);
-    let ticked = line.look.ticked();
+    let carried = Carried::of(line);
     let (height, grab, spring) = (lift.height, lift.grab, lift.lift);
     let width = BUTTON + TITLE_GAP + title_room();
     let drawn = drawn_out(width, height, LIFT_OUT, move |f, _| {
         let up = spring.value(Instant::now()).clamp(0.0, 1.2);
         let rect = Rectangle::new(Point::ORIGIN, Size::new(width, height));
-        lifted(f, rect, POPOVER_LIFT, up, grab, |f| {
-            let button = Rectangle::new(
-                Point::new(0.0, (LINE - BUTTON) / 2.0),
-                Size::new(BUTTON, BUTTON),
-            );
-            tick_box(f, button, ticked, false, 1.0);
-            for (i, row) in said.iter().enumerate() {
-                let at = Point::new(BUTTON + TITLE_GAP, LINE / 2.0 + i as f32 * TITLE_ROW);
-                title(f, row, at, LINE_TEXT, ticked, 1.0);
-            }
-        });
+        lifted(f, rect, POPOVER_LIFT, up, grab, |f| carried.draw(f));
     });
     moved(
         drawn,
         move |_| Vector::new(0.0, top),
         move |now| !spring.rests(now),
     )
+}
+
+/// What a lifted line carries: its box, mark, title and due, drawn as
+/// its widgets draw them, so that it lands without a change of look.
+#[derive(Debug, Clone)]
+struct Carried {
+    said: Vec<String>,
+    ticked: bool,
+    violet: bool,
+    mark: Option<tasks::agents::Mark>,
+    due: Option<(String, hocus_day::due::Said)>,
+}
+
+impl Carried {
+    fn of(line: &tasks::Line) -> Self {
+        let ticked = line.look.ticked();
+        Self {
+            said: rows_of(line),
+            ticked,
+            violet: ticked && tasks::agents::violet(&line.key),
+            mark: tasks::agents::mark(&line.key),
+            due: due_of(line)
+                .filter(|_| !ticked)
+                .map(|(text, _, when)| (text, when)),
+        }
+    }
+
+    fn draw(&self, f: &mut iced::widget::canvas::Frame) {
+        let button = Rectangle::new(
+            Point::new(0.0, (LINE - BUTTON) / 2.0),
+            Size::new(BUTTON, BUTTON),
+        );
+        if self.violet {
+            tick_box(f, button, false, false, 1.0);
+            crate::tasks::draw::agent_tick(f, button, 1.0);
+        } else {
+            tick_box(f, button, self.ticked, false, 1.0);
+        }
+        let mut at = Point::new(BUTTON + TITLE_GAP, LINE / 2.0);
+        if let Some(mark) = &self.mark {
+            let m = crate::tasks::draw::MARK;
+            crate::tasks::draw::agent_mark(f, mark, Point::new(at.x + m / 2.0, at.y), 1.0);
+            at.x += m + 4.0;
+        }
+        for (i, row) in self.said.iter().enumerate() {
+            let at = crate::tasks::draw::row_at(at, BUTTON + TITLE_GAP, i);
+            title(f, row, at, LINE_TEXT, self.ticked, 1.0);
+        }
+        if let Some((text, when)) = &self.due {
+            f.fill_text(kit::text_in(
+                MONO,
+                kit::text(
+                    text.clone(),
+                    Point::new(BUTTON + TITLE_GAP + title_room(), LINE / 2.0),
+                    DUE_TEXT,
+                    due_ink(*when),
+                    iced::widget::text::Alignment::Right,
+                ),
+            ));
+        }
+    }
+}
+
+/// A due date's ink (spec §3.3): late amber, today's the text's, the
+/// others dim.
+fn due_ink(when: hocus_day::due::Said) -> iced::Color {
+    if when.late() {
+        DUE_LATE_INK.get()
+    } else if when == hocus_day::due::Said::Today {
+        TEXT.get()
+    } else {
+        DIM.get()
+    }
+}
+
+/// A line still lifted (let go, or refused going back), over its own
+/// widgets, which draw nothing while it is: its lift and shadow going
+/// (spec §2.3).
+fn raised_of<'a>(line: &tasks::Line, (raise, about): (Raise, Point), height: f32) -> El<'a> {
+    let carried = Carried::of(line);
+    let width = BUTTON + TITLE_GAP + title_room();
+    drawn_out(width, height, LIFT_OUT, move |f, _| {
+        let up = raise.value(Instant::now());
+        if up > 0.0 {
+            let rect = Rectangle::new(Point::ORIGIN, Size::new(width, height));
+            lifted(f, rect, POPOVER_LIFT, up, about, |f| carried.draw(f));
+        }
+    })
 }
 
 /// A task's line: its box, a button, and its title (struck through when
@@ -1155,11 +1265,17 @@ fn line_of<'a>(
     // tint where it changed, the line ringed before it does.
     let violet = ticked && tasks::agents::violet(&line.key);
     let mark = tasks::agents::mark(&line.key);
-    let tinted = tasks::agents::tinted(&line.key);
+    let tint = tasks::agents::tint(&line.key);
     let ringed = crate::mcp::tasks_ringed()
         .flatten()
         .is_some_and(|id| line.key == tasks::Key::Task(hocus_day::model::TaskId::new(id)));
+    // Still lifted: [`raised_of`] draws it over, these nothing.
+    let raised = extra.raised;
+    let hidden = move || raised.is_some_and(|r| r.value(Instant::now()) > 0.0);
     let tick = button(drawn(BUTTON, BUTTON, move |f, s| {
+        if hidden() {
+            return;
+        }
         let rect = Rectangle::new(Point::ORIGIN, s);
         if violet {
             tick_box(f, rect, false, false, alpha);
@@ -1209,11 +1325,17 @@ fn line_of<'a>(
     let due = due_of(line).filter(|_| !look.ticked());
     // The first row beside the box, the others under it.
     let shown = drawn(title_room(), height, move |f, size| {
+        if hidden() {
+            return;
+        }
         let mut at = Point::new(0.0, LINE / 2.0);
-        if tinted {
+        if let Some(tint) = tint {
             f.fill(
                 &kit::rounded(Rectangle::new(Point::ORIGIN, size), 6.0),
-                faded(iced::Color::from_rgba8(0xB6, 0x9C, 0xFF, 0.20), alpha),
+                faded(
+                    iced::Color::from_rgba8(0xB6, 0x9C, 0xFF, 0.20),
+                    alpha * tint.value(Instant::now()),
+                ),
             );
         }
         if ringed {
@@ -1239,17 +1361,11 @@ fn line_of<'a>(
             Look::Unsaved { .. } => unsaved(f, words, at, alpha),
             look => {
                 for (i, said) in said.iter().enumerate() {
-                    let at = at + iced::Vector::new(0.0, i as f32 * TITLE_ROW);
+                    let at = crate::tasks::draw::row_at(at, 0.0, i);
                     title(f, said, at, LINE_TEXT, look.ticked(), alpha);
                 }
                 if let Some((text, _, when)) = &due {
-                    let ink = if when.late() {
-                        DUE_LATE_INK.get()
-                    } else if *when == hocus_day::due::Said::Today {
-                        TEXT.get()
-                    } else {
-                        DIM.get()
-                    };
+                    let ink = due_ink(*when);
                     f.fill_text(kit::text_in(
                         MONO,
                         kit::text(
@@ -1423,6 +1539,8 @@ fn detail_rows_of<'a>(
 /// What a line shows besides its task: its editor, its detail; its
 /// height.
 struct Extra {
+    /// Still lifted: drawn by [`raised_of`] over it while it is.
+    raised: Option<Raise>,
     renaming: Option<tasks::Field>,
     detail: Option<Vec<DetailRow>>,
     /// Its project's monogram, when everything shows.
@@ -1594,6 +1712,13 @@ fn acts(look: Look, key: &Key) -> bool {
 }
 
 // --- What a message does -------------------------------------------------------
+
+/// `message` handled; then what another hand asked meanwhile is done if
+/// the user let go (a menu closed, a rename ended).
+fn handled(message: Msg) {
+    handle(message);
+    tasks::agents::let_go_if_free();
+}
 
 fn handle(message: Msg) {
     match message {
@@ -1885,6 +2010,10 @@ fn menu_for(key: Key, by_keys: bool) -> Option<Menu> {
         entries,
         ring: by_keys.then_some(0),
         sub: None,
+        // It opens over 120 ms; at once with reduced motion (spec §3.1),
+        // which its view knows (asked here, it would wait on the bar's
+        // own hold on the popover).
+        opened: Some(Instant::now()),
     })
 }
 
@@ -2027,6 +2156,9 @@ fn land(lift: Lift, lines: &Lines, heights: &[f32], motion: bool) {
         ui.hand = true;
         ui.tops.insert(lift.key.clone(), to);
         if motion {
+            // Its lift and shadow go as it lands (spec §2.3).
+            ui.raised
+                .insert(lift.key.clone(), (Raise::dropped(now), lift.grab));
             // It lands with the hand's speed: a flick lands with momentum.
             ui.slides.insert(
                 lift.key.clone(),

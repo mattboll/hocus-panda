@@ -2161,3 +2161,64 @@ fn an_agents_task_lands_at_the_bottom_with_its_desktops_project_and_goes_with_an
     assert_eq!(bed.todo(), ["Relire la spec", "Payer le loyer"]);
     Ok(())
 }
+
+/// Spec #1003 §6.3: an agent's change waits while the user holds the
+/// tasks, a task's menu open or a title being renamed, as during a drag
+/// (the user wins); it is done once they let go.
+#[test]
+fn an_agents_change_waits_while_a_tasks_menu_or_its_rename_is_open() -> anyhow::Result<()> {
+    const BTN_RIGHT: u32 = 0x111;
+    const KEY_ENTER: u32 = 28;
+    let mut bed = bed_listing(true, TASKS, None, false, &["1920x1080"], Some(LOCAL))?;
+    let log = bed.log.clone();
+    let logged = |hp: &mut Headless, from: usize, what: &str| -> anyhow::Result<()> {
+        let seen = hp.dispatch_until(WAIT, |_| {
+            crate::tasks::plain(&log)
+                .get(from..)
+                .is_some_and(|l| l.contains(what))
+        })?;
+        anyhow::ensure!(seen, "never logged: {what}");
+        Ok(())
+    };
+    // A right click on the bar's first task: its menu, in the popover.
+    let found = bed.hp.dispatch_until(WAIT, |_| {
+        crate::tasks::logged_item(&crate::tasks::plain(&log), "Task(0)").is_some()
+    })?;
+    anyhow::ensure!(found, "no task in the bar");
+    let (x, y) =
+        crate::tasks::logged_item(&crate::tasks::plain(&log), "Task(0)").unwrap_or_default();
+    let right = f64::from(bed.hp.outputs()[0].1.width) - 8.0;
+    let from = crate::tasks::plain(&log).len();
+    common::over(
+        &mut bed.hp,
+        (right + x, 8.0 + y),
+        hocus_link::TASKS_NAMESPACE,
+    )?;
+    bed.hp.button(BTN_RIGHT, true);
+    bed.hp.button(BTN_RIGHT, false);
+    logged(&mut bed.hp, from, "a task's menu opens")?;
+    // The agent ticks a task meanwhile: it waits.
+    let mut claude = mcp(&bed.hp, "Claude")?;
+    let id = claude.send(
+        "tools/call",
+        json!({ "name": "tick_task", "arguments": { "id": "b", "intent": "Cocher le loyer" } }),
+    )?;
+    common::wait(&mut bed.hp, std::time::Duration::from_millis(1500))?;
+    assert_eq!(bed.todo().len(), 2, "done under the open menu");
+    // "Renommer": the title in its field; it still waits.
+    let from = crate::tasks::plain(&log).len();
+    for key in [common::KEY_DOWN, KEY_ENTER] {
+        bed.hp.key(key, true);
+        bed.hp.key(key, false);
+    }
+    logged(&mut bed.hp, from, "a task is renamed in its line")?;
+    common::wait(&mut bed.hp, std::time::Duration::from_millis(1500))?;
+    assert_eq!(bed.todo().len(), 2, "done under the rename");
+    // Let go (`Esc` puts the title back): done.
+    bed.hp.key(KEY_ESC, true);
+    bed.hp.key(KEY_ESC, false);
+    let ticked = claude.answer(&mut bed.hp, id)?["result"].clone();
+    assert_eq!(ticked["isError"], false, "{ticked}");
+    assert_eq!(bed.todo(), ["Relire la spec"]);
+    Ok(())
+}
