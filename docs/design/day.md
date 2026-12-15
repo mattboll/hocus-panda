@@ -159,6 +159,27 @@ change, as any account.
   is half the first card's; after a card, halfway to the one that follows
   it in the column as last read (whatever a filtered view hid between),
   or the last's + 65536 at the bottom. Planka renumbers when two meet.
+- **The list is the user's** (#1015, as built in its first lot): a
+  source says what it can (`KanbanSource::can() -> Caps`: add, tick,
+  order, rename, due, description, project, delete, note); a board where
+  the token's user is a `viewer` (`included.boardMemberships`) can
+  nothing. Rename, due date, description: `PATCH /api/cards/{id}`
+  `{name, dueDate, description}` (`dueDate: null` removes it). A
+  project: the board's label named as it (case and accents ignored),
+  made when missing (`POST /api/boards/{id}/labels`, colour
+  `lagoon-blue`), put on the card (`POST /api/cards/{id}/card-labels`
+  on Planka 2, `/labels` on Planka 1) and taken off
+  (`DELETE …/card-labels/labelId:{id}`, Planka 1 `…/labels/{id}`).
+  Delete: to Planka 2's trash list (`PATCH {listId}`, restorable), else
+  `DELETE /api/cards/{id}`. Each is one call; refused, it is put back
+  and dropped, as a move. The snapshot carries the done column's first
+  five (`Snapshot::done`, "Fait · N") and the source's `caps`. The local
+  list and the fixture keep the same fields (`description`, `labels`:
+  the project's; a fixture's `[tasks] cannot = [...]`). A due date
+  typed at the end of the field's title (`hocus_day::due::typed`: "…
+  demain", "… vendredi 14h", "… le 22/01", "… tomorrow 2pm") is taken
+  out of the title and set; a date without a time is the end of that
+  day.
 - **Errors**: `401` is `SignIn` ("Jeton refusé ou expiré : colle un
   nouveau jeton.", Day.1); no token kept is `SignIn` too. A `404` on the
   board or a card is `Gone` (Planka says the same of a board not shared

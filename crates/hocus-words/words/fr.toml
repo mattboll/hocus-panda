@@ -2944,6 +2944,10 @@ moved = "« {title} » déplacée en {rank} position sur {count}"
 already_first = "Déjà en tête"
 already_last = "Déjà en dernier"
 not_moved = "Pas enregistré : « {title} » revient en {rank} position"
+due_today = "aujourd’hui"
+due_tomorrow = "demain"
+due_yesterday = "hier"
+due_late = { one = "{n} j de retard", other = "{n} j de retard" }
 
 [shell.weather]
 weather = "Météo"

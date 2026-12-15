@@ -34,6 +34,7 @@ use std::{
 
 use hocus_day::{
     Change, ChangeId, Day, Kind, Snapshot,
+    due::Said,
     model::{Task, TaskId, move_task},
 };
 use hocus_link::{POPOVER_NAMESPACE, TASKS_NAMESPACE};
@@ -110,6 +111,8 @@ pub struct Line {
     pub look: Look,
     /// While it goes (with motion): its close's share of its way, 0 to 1.
     pub going: Option<f32>,
+    /// Its due date, said against today (#1015, spec §3.3).
+    pub due: Option<Said>,
 }
 
 /// What the views show now.
@@ -468,11 +471,13 @@ fn lines_of(ui: &Ui, day: &Day, now: Instant) -> Lines {
         return Lines::default();
     };
     let mut lines: Vec<Line> = Vec::new();
+    let wall = crate::notifications::wall();
     // Tasks added here, their cards not made yet: the latest first, as
     // the source puts them at its column's top.
     for pending in tasks.pending.iter().rev() {
         if let Change::Add { card, .. } = &pending.change {
             let title = &card.title;
+            let due = card.due.map(|d| hocus_day::due::said(d, &wall));
             let unsaved = ui
                 .adds_unsaved
                 .get(&pending.id)
@@ -486,6 +491,7 @@ fn lines_of(ui: &Ui, day: &Day, now: Instant) -> Lines {
                     Look::Adding
                 },
                 going: None,
+                due,
             });
         }
     }
@@ -498,6 +504,7 @@ fn lines_of(ui: &Ui, day: &Day, now: Instant) -> Lines {
             title: task.title.clone(),
             look,
             going: None,
+            due: task.due.map(|d| hocus_day::due::said(d, &wall)),
         };
         match ui.marks.get(&task.id) {
             None | Some(Mark::Back { .. }) => lines.push(line(Look::Open)),
@@ -540,6 +547,7 @@ fn lines_of(ui: &Ui, day: &Day, now: Instant) -> Lines {
                     title: task.title.clone(),
                     look,
                     going,
+                    due: task.due.map(|d| hocus_day::due::said(d, &wall)),
                 },
             ))
         })
@@ -1490,6 +1498,32 @@ impl Words {
         }
     }
 
+    /// A due date, terse: "aujourd'hui", "ven.", "12 janv.", "hier",
+    /// "3 j de retard".
+    pub fn due(self, said: Said) -> String {
+        let name = |list: hocus_words::List, i: usize| {
+            list.get(self.lang).get(i).copied().unwrap_or_default()
+        };
+        match said {
+            Said::Today => txt::DUE_TODAY.get(self.lang).to_owned(),
+            Said::Tomorrow => txt::DUE_TOMORROW.get(self.lang).to_owned(),
+            Said::Yesterday => txt::DUE_YESTERDAY.get(self.lang).to_owned(),
+            Said::Late(n) => txt::due_late(self.lang, usize::try_from(n).unwrap_or(0)),
+            Said::Weekday(day) => name(
+                hocus_words::date::SHORT_WEEKDAYS,
+                usize::try_from(day.to_monday_zero_offset()).unwrap_or(0),
+            )
+            .to_owned(),
+            Said::Date { day, month } => format!(
+                "{day} {}",
+                name(
+                    hocus_words::date::SHORT_MONTHS,
+                    usize::try_from(month - 1).unwrap_or(0)
+                )
+            ),
+        }
+    }
+
     /// A box's name: what a click does.
     pub fn tick(self, title: &str, ticked: bool) -> String {
         match ticked {
@@ -1554,6 +1588,18 @@ impl Words {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn due_dates_said_tersely_late_ones_in_amber() {
+        let fr = Words::new(Lang::French);
+        assert_eq!(fr.due(Said::Yesterday), "hier");
+        assert_eq!(fr.due(Said::Today), "aujourd’hui");
+        assert_eq!(fr.due(Said::Late(3)), "3 j de retard");
+        assert_eq!(fr.due(Said::Weekday(jiff::civil::Weekday::Friday)), "ven.");
+        assert_eq!(fr.due(Said::Date { day: 12, month: 1 }), "12 janv.");
+        assert_eq!(Words::new(Lang::English).due(Said::Tomorrow), "tomorrow");
+        assert!(Said::Yesterday.late() && !Said::Today.late());
+    }
 
     #[test]
     fn a_day_typed_at_the_end_is_the_tasks_due_date_not_its_title() {
