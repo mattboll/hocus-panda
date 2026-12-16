@@ -210,6 +210,17 @@ it says what is there now; closed, what will come back.
   conversation's first prompt (the hook's `UserPromptSubmit`, the first
   of its session, cut at 60 characters), and, closed, the command that
   will resume it.
+- **TÂCHES · N** (#1016, spec #1003 §4.2): the project's tasks not
+  ticked (those with its label), in the user's order, the "En cours"
+  column's first when that column is set; N is their count, and the
+  section is hidden when N is 0. Four rows, then "N de plus" / "Moins",
+  as the tabs. A row is its title on one line, cut with an ellipsis, and,
+  when an agent works on it, the agent's panda (20 px) and "Claude · au
+  travail" in its mood's colour, as the task's line says it; no check
+  box, no due date. A click on the panda goes to the agent's window, as
+  the task line's panda does; on the title, the tasks' popover opens on
+  that task, its detail open. A closed project's card shows its tasks
+  too; the closing's confirmation (§5) does not change.
 - "Les fenêtres privées ne sont jamais lues ni gardées." / "Private
   windows are never read nor kept."
 - "Fermer le projet…" (open) or "Rouvrir" (closed).

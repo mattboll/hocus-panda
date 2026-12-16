@@ -663,6 +663,13 @@ fn under_row<'a>(
     under.height(height).align_y(Vertical::Center).into()
 }
 
+/// Line `key`'s title brought into the list's view, once it is laid
+/// out (a task opened from its project's card, #1016).
+pub fn reveal(key: &Key) {
+    let target = Target::Title(key.clone());
+    LATER.push(ui::reveal(Id::new(LIST_ID), Id::from(target.id())));
+}
+
 /// The panda on task `key`'s line clicked: the popover closes and the
 /// compositor goes to its agent's window, the streak from the line.
 fn go_to_agent(key: &Key) {
