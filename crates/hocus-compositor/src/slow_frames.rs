@@ -10,7 +10,9 @@
 //!   at most ([`UNSEEN_EVERY`]); it was answered at every refresh
 //!   of every screen, a browser under another window committed at 165 Hz
 //!   for nothing. (A window on a desktop not shown, or minimised, is not
-//!   in the space: no refresh answers it, as before.)
+//!   in the space: no refresh answers it, as before.) Its commits ask
+//!   for no scene either, new content or not, as long as its surfaces
+//!   stay where they were (#1023): a scene would come out as it was.
 //! - **Quiet**: shown, but committing nothing new (#840) for
 //!   [`QUIET_AFTER`] with no input, as a browser whose page runs a loop
 //!   that draws nothing. Answered ten times a second at most

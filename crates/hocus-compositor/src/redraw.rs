@@ -6,15 +6,22 @@
 //!
 //! What the compositor changes itself asks every screen for a frame
 //! (`State::redraw`), but for a motion of one screen alone, as the
-//! garland across its top (`State::redraw_on`); so does a commit whenever its surface may show
-//! elsewhere than where it is: the overview, Alt+Tab's thumbnails, the
-//! actions palette, a window moving, the lock, or a surface the desktop
-//! does not place itself.
+//! garland across its top (`State::redraw_on`), and the pointer's: a
+//! motion draws again the screens the cursor was on and is on, its reach
+//! around it, not every one (#1023; what the motion changes besides, a
+//! hover, the overview, asks for its own frames). A commit asks every
+//! screen whenever its surface may show elsewhere than where it is: the
+//! overview, Alt+Tab's thumbnails, the actions palette, a window moving,
+//! the lock, or a surface the desktop does not place itself.
 //!
 //! A window's commit that changes nothing it shows (#840: an application
 //! committing hundreds of times a second, its frame callbacks alone or
 //! its buffer again without damage) asks for no scene: its screens answer
-//! its frame callbacks at their next refresh, without building one.
+//! its frame callbacks at their next refresh, without building one. Nor
+//! does the commit of a window the last frames drew none of, covered
+//! whole where it stays (#1023): its frame callbacks come at the unseen
+//! pace (`crate::slow_frames`); unless it is shared or recorded, or the
+//! windows are drawn elsewhere, which ask as before.
 
 use smithay::{
     backend::renderer::utils::{CommitCounter, RendererSurfaceStateUserData, SurfaceView},
@@ -162,7 +169,24 @@ struct Drawn(RefCell<Option<Covered>>);
 #[derive(Debug)]
 struct Covered {
     visual: Rectangle<f64, Logical>,
+    /// What its surfaces covered, around `visual`.
+    area: Rectangle<f64, Logical>,
     screens: Vec<Output>,
+}
+
+/// The screens a commit shows on.
+#[derive(Debug)]
+struct Reach {
+    screens: Vec<Output>,
+    /// A window's surfaces cover what they covered at its last commit:
+    /// none of them comes out from under what covered them (#1023).
+    in_place: bool,
+}
+
+/// Where a cursor at `at` may draw.
+fn cursor_area(at: Point<f64, Logical>) -> Rectangle<f64, Logical> {
+    let reach = Point::from((CURSOR_REACH, CURSOR_REACH));
+    Rectangle::new(at - reach, Size::from((2.0, 2.0)).upscale(CURSOR_REACH))
 }
 
 impl State {
@@ -321,17 +345,30 @@ impl State {
         }
     }
 
-    /// `surface` committed: the screens it shows on draw again.
+    /// `surface` committed: the screens it shows on draw again, but for a
+    /// window the last frames drew none of (#1023).
     pub(crate) fn redraw_for(&mut self, surface: &WlSurface) {
         self.commits.any = true;
         let root = self.root_surface(surface);
-        if let Some(id) = self.window_of_surface(&root) {
+        let window = self.window_of_surface(&root);
+        if let Some(id) = window {
             self.something_new(id);
         }
-        match self.commit_screens(surface) {
+        let reach = self.commit_screens(surface);
+        // Covered whole where it was and still is, shown nowhere else: a
+        // scene would come out as it was. Its frame callbacks wait for the
+        // unseen pace (`something_new` set the timer); a cover that moves
+        // or goes draws its screens again, which judge it anew.
+        if let (Some(id), Some(reach)) = (window, &reach)
+            && reach.in_place
+            && self.covered_unshown(id)
+        {
+            return;
+        }
+        match reach {
             Some(_) if self.redraw => {}
-            Some(screens) => {
-                for output in screens {
+            Some(reach) => {
+                for output in reach.screens {
                     self.commits.on(output);
                 }
             }
@@ -340,7 +377,7 @@ impl State {
     }
 
     /// The screens `surface` shows on; `None` when it may show on any.
-    fn commit_screens(&self, surface: &WlSurface) -> Option<Vec<Output>> {
+    fn commit_screens(&self, surface: &WlSurface) -> Option<Reach> {
         let root = self.root_surface(surface);
         // Looked at first, whatever else is drawn: where a window's
         // surfaces are is kept for its next commit.
@@ -351,19 +388,23 @@ impl State {
         if self.drawn_elsewhere() {
             return None;
         }
-        if let Some(screens) = window {
-            return screens;
+        if let Some(reach) = window {
+            return reach;
         }
+        let screens = |screens| {
+            Some(Reach {
+                screens,
+                in_place: false,
+            })
+        };
         if let CursorImageStatus::Surface(cursor) = &self.pointer.cursor
             && *cursor == root
         {
             let at = self.seat.get_pointer()?.current_location();
-            let reach = Point::from((CURSOR_REACH, CURSOR_REACH));
-            let around = Rectangle::new(at - reach, Size::from((2.0, 2.0)).upscale(CURSOR_REACH));
-            return Some(self.screens_over(around));
+            return screens(self.screens_over(cursor_area(at)));
         }
         if self.drag_icon_surface() == Some(&root) {
-            return Some(
+            return screens(
                 self.drag_icon_area()
                     .map(|area| self.screens_over(area.to_f64()))
                     .unwrap_or_default(),
@@ -376,7 +417,36 @@ impl State {
                     .layer_for_surface(&root, WindowSurfaceType::TOPLEVEL)
                     .is_some()
             })
-            .map(|o| vec![o.clone()])
+            .and_then(|o| screens(vec![o.clone()]))
+    }
+
+    /// The screens the cursor reaches where the pointer is, and the drag's
+    /// icon: those a motion of the pointer draws again (#1023).
+    pub(crate) fn cursor_screens(&self) -> Vec<Output> {
+        let Some(pointer) = self.seat.get_pointer() else {
+            return Vec::new();
+        };
+        let mut screens = self.screens_over(cursor_area(pointer.current_location()));
+        if let Some(area) = self.drag_icon_area() {
+            for output in self.screens_over(area.to_f64()) {
+                if !screens.contains(&output) {
+                    screens.push(output);
+                }
+            }
+        }
+        screens
+    }
+
+    /// The pointer moved: the screens the cursor was on (`was`, from
+    /// [`Self::cursor_screens`] before the motion) and those it is on now
+    /// draw again, not every one: the pointer on one screen had the
+    /// others build a scene at each of their refreshes to find nothing
+    /// new (#1023).
+    pub(crate) fn redraw_cursor(&mut self, was: Vec<Output>) {
+        let now = self.cursor_screens();
+        for output in was.into_iter().chain(now) {
+            self.redraw_on(output);
+        }
     }
 
     /// Whether windows are drawn now other than at their place on their
@@ -407,7 +477,7 @@ impl State {
     /// subsurfaces, a shadow it draws itself), and those it covered at
     /// its last commit; `None` when it is drawn elsewhere than then: its
     /// frame and its shadow moved with it.
-    fn window_screens(&self, id: WindowId, window: &Window) -> Option<Vec<Output>> {
+    fn window_screens(&self, id: WindowId, window: &Window) -> Option<Reach> {
         let visual = self.window_area(id, self.now());
         let data = window.user_data();
         data.insert_if_missing(Drawn::default);
@@ -415,7 +485,10 @@ impl State {
         let before = drawn.take();
         let Some(visual) = visual else {
             // Out of sight: where it last was, once.
-            return Some(before.map(|b| b.screens).unwrap_or_default());
+            return Some(Reach {
+                screens: before.map(|b| b.screens).unwrap_or_default(),
+                in_place: false,
+            });
         };
         // Its surfaces reach past its geometry by as much as they do at
         // its place.
@@ -435,15 +508,18 @@ impl State {
         let now_on = self.screens_over(area);
         *drawn = Some(Covered {
             visual,
+            area,
             screens: now_on.clone(),
         });
-        let mut screens = before.filter(|b| b.visual == visual)?.screens;
+        let before = before.filter(|b| b.visual == visual)?;
+        let in_place = before.area == area;
+        let mut screens = before.screens;
         for output in now_on {
             if !screens.contains(&output) {
                 screens.push(output);
             }
         }
-        Some(screens)
+        Some(Reach { screens, in_place })
     }
 
     /// The screens `area` (global) overlaps.
