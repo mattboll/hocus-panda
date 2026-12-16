@@ -474,7 +474,10 @@ fn at_rest_no_screen_draws() -> anyhow::Result<()> {
     open(&mut hp, "test.laptop", (500, 400))?;
     chord(&mut hp, &[KEY_LEFTMETA, KEY_2]);
     all_on(&mut hp, 1)?;
-    wait(&mut hp, Duration::from_millis(800))?;
+    // The strips are on desktop 2 by the clock, not yet in what was drawn:
+    // on a loaded machine the slide's last frame and the dots' fade come
+    // well after (#1031).
+    common::at_rest(&mut hp)?;
     let before = (hp.frames_on(0), hp.frames_on(1));
     wait(&mut hp, Duration::from_millis(500))?;
     assert_eq!((hp.frames_on(0), hp.frames_on(1)), before);

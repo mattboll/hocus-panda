@@ -306,6 +306,9 @@ fn the_handle_shows_near_a_snapped_pairs_seam_only_and_then_rests() -> anyhow::R
     hp.pointer_move(300.0, 300.0);
     wait(&mut hp, Duration::from_millis(700))?;
     assert!(hp.state().snap.seam_handle.is_none(), "faded");
+    // Faded by the clock; its last frame drawn once the loop came to it
+    // (#1031).
+    common::at_rest(&mut hp)?;
     let frames = hp.frames();
     wait(&mut hp, Duration::from_millis(300))?;
     assert_eq!(hp.frames(), frames, "no frame at rest");
