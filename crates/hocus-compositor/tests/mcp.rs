@@ -2305,6 +2305,45 @@ fn a_second_claim_on_a_held_task_is_refused_naming_the_first() -> anyhow::Result
     Ok(())
 }
 
+/// Spec #1003 §6 7: « Annuler » on a claim's toast releases the task.
+#[test]
+fn undoing_a_claim_releases_the_task() -> anyhow::Result<()> {
+    let mut bed = bed_listing(true, TASKS, None, false, &["1920x1080"], Some(LOCAL))?;
+    let mut claude = mcp(&bed.hp, "Claude")?;
+    let claimed = claude.tool(
+        &mut bed.hp,
+        "claim_task",
+        json!({ "id": "a", "intent": "Je relis la spec" }),
+    )?;
+    assert_eq!(claimed["isError"], false, "{claimed}");
+    assert_eq!(
+        bed.hp.task_agents(),
+        [("a".to_owned(), "Claude".to_owned())]
+    );
+    let toasted = bed
+        .hp
+        .dispatch_until(WAIT, |hp| hp.mcp_shown().toast.is_some())?;
+    anyhow::ensure!(toasted, "no toast");
+    let toast = bed
+        .hp
+        .mcp_shown()
+        .toast
+        .ok_or_else(|| anyhow::anyhow!("no toast"))?;
+    assert!(toast.undo, "{toast:?}");
+    let at = control_at(&mut bed, hocus_link::MCP_TOAST_NAMESPACE, "mcp-toast:Undo")?;
+    common::click_on(&mut bed.hp, at, hocus_link::MCP_TOAST_NAMESPACE)?;
+    let released = bed
+        .hp
+        .dispatch_until(WAIT, |hp| hp.task_agents().is_empty())?;
+    anyhow::ensure!(released, "still held: {:?}", bed.hp.task_agents());
+    let file = bed._dir.path().join("state/hocuspanda/task-agents.json");
+    let kept = bed.hp.dispatch_until(WAIT, |_| {
+        std::fs::read_to_string(&file).is_ok_and(|t| !t.contains("\"Claude\""))
+    })?;
+    anyhow::ensure!(kept, "the release is not kept");
+    Ok(())
+}
+
 /// Spec #1003 §11 T3: `note_task` writes a line under the agent's name,
 /// kept with the task (the local list's file), read back by `get_task`
 /// and `list_tasks`; its toast says it cannot be undone. A `read` agent

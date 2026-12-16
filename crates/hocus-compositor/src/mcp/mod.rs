@@ -244,6 +244,9 @@ struct Before {
     notes: Vec<hocus_link::NoteBefore>,
     /// The tasks added, ticked, moved or edited, as they were (#1015).
     tasks: Vec<hocus_link::TaskBefore>,
+    /// The tasks claimed, and by which session (#1016): undone, released
+    /// if that session holds them still.
+    claims: Vec<(String, crate::task_agents::Session)>,
 }
 
 impl Before {
@@ -253,6 +256,7 @@ impl Before {
             || !self.settings.is_empty()
             || !self.notes.is_empty()
             || !self.tasks.is_empty()
+            || !self.claims.is_empty()
     }
 }
 
@@ -1852,6 +1856,7 @@ impl State {
         if !before.tasks.is_empty() {
             self.tell_shell(ToShell::AgentTasksUndo(before.tasks));
         }
+        self.mcp_claims_undone(&before.claims);
         if !before.settings.is_empty()
             && let Some(file) = self.config.file.clone()
         {

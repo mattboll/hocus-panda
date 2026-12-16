@@ -218,12 +218,23 @@ impl State {
     }
 
     /// A claim or a release the shell found its task for: the link kept.
-    fn mcp_task_linked(&mut self, agent: &str, call: &Call) -> Result<(), String> {
+    /// A claim that took the task is given back, for « Annuler » to
+    /// release it (spec #1003 §6 7).
+    fn mcp_task_linked(
+        &mut self,
+        agent: &str,
+        call: &Call,
+    ) -> Result<Option<(String, Session)>, String> {
+        let mut taken = None;
         let changed = match call {
             Call::ClaimTask(c) => {
                 let (session, name) = self.mcp_task_session(agent, &c.from);
                 let claimed = self.projects.task_agents.claim(&c.id, &session, &name);
-                claimed.map_err(|r| r.says(&c.id))?
+                let claimed = claimed.map_err(|r| r.says(&c.id))?;
+                if claimed {
+                    taken = Some((c.id.clone(), session));
+                }
+                claimed
             }
             Call::ReleaseTask(c) => {
                 let (session, _) = self.mcp_task_session(agent, &c.from);
@@ -239,7 +250,25 @@ impl State {
             tracing::info!(agent, tool = call.tool(), "a task's agent");
             self.task_agents_changed();
         }
-        Ok(())
+        Ok(taken)
+    }
+
+    /// « Annuler » on claims (spec #1003 §6 7): each task let go, unless
+    /// it changed hands since (released, then taken by another).
+    pub(super) fn mcp_claims_undone(&mut self, claims: &[(String, Session)]) {
+        let links = &mut self.projects.task_agents;
+        let mut released = 0;
+        for (task, session) in claims {
+            if links.holder(task).is_some_and(|l| l.session == *session) && links.release(task) {
+                released += 1;
+            }
+        }
+        if !claims.is_empty() {
+            tracing::info!(asked = claims.len(), released, "an agent's claims undone");
+        }
+        if released > 0 {
+            self.task_agents_changed();
+        }
     }
 
     /// Whether `agent` added its [`ADDS_AN_HOUR`] tasks in the last hour.
@@ -387,12 +416,15 @@ impl State {
                         before,
                     } => {
                         // Held by another meanwhile: refused still.
-                        if let Err(why) = self.mcp_task_linked(&agent, &waiting.call) {
-                            self.mcp_answer(waiting.session, waiting.id, Err(why));
-                            self.mcp_after(&agent);
-                            self.mcp_next();
-                            return;
-                        }
+                        let claimed = match self.mcp_task_linked(&agent, &waiting.call) {
+                            Ok(claimed) => claimed,
+                            Err(why) => {
+                                self.mcp_answer(waiting.session, waiting.id, Err(why));
+                                self.mcp_after(&agent);
+                                self.mcp_next();
+                                return;
+                            }
+                        };
                         if matches!(waiting.call, Call::AddTask(_)) {
                             let now = Instant::now();
                             let times = self.mcp.added.entry(agent.clone()).or_default();
@@ -432,6 +464,7 @@ impl State {
                                 _ => s.tasks_edited += count,
                             }
                             request.before.tasks.extend(before);
+                            request.before.claims.extend(claimed);
                         }
                         let what = format!("{count} tasks");
                         let result = serde_json::from_str::<Value>(&value)

@@ -283,8 +283,9 @@ fn wrap_beside(
 const DUE_TEXT: f32 = 11.0;
 const DUE_GAP: f32 = 8.0;
 /// A task's agent's panda at its first row's right, before the due date:
-/// 20 px, 6 px from the title (spec #1003 §4.2).
-const PANDA: f32 = 20.0;
+/// 24 px as in the popover (the maintainer, 2026-12-16; spec #1003 §4.2
+/// said 20), 6 px from the title, centred on the 22 px line.
+const PANDA: f32 = 24.0;
 const PANDA_GAP: f32 = 6.0;
 
 /// Where row `row`'s agent's panda is in the group, if it has one.

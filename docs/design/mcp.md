@@ -420,8 +420,10 @@ deleting is the user's.
   agent no hook follows is its own session. One task a session: taking
   another lets the first go. The shell is told each agent's task
   (`agents-on-tasks`, after the agents' line); the agent's row names the
-  task instead of its folder. The toast says "a pris « … »". Not built
-  yet: undoing a claim, "En cours".
+  task instead of its folder. The toast says "a pris « … »"; its
+  « Annuler » lets the task go, unless it changed hands since. A project
+  closed keeps its agents' links: its agents resumed are the same
+  sessions. Not built yet: "En cours".
 - **Notes (#1016, as built)**: `note_task` writes a line on a task, to
   do or done, under the agent's name ("Claude · PR #1022 ouverte"); no
   claim is needed. Planka keeps it as a comment of the card
