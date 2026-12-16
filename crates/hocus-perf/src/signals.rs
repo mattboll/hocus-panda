@@ -9,7 +9,7 @@
 //! | frames at rest | more than 1 frame/s for 1 min, no input, no application drawing, beside the desktop's motions |
 //! | wakeups | more than 5 loop wakeups/s in at least 80 % of the samples over 10 min, no input, no application drawing |
 //! | spin | more than 50 loop turns per input event, application commit or scene, and more than 500 turns/s, in each sample for 1 min, input or not |
-//! | memory only growing | a rise over more than 3 h, more than 2 MB/h, never more than 5 % back |
+//! | memory only growing | a rise of at least 2 MB in each of the last 6 hours, never more than 5 % back |
 //! | slow moment | a frame or a loop turn over 50 ms |
 //!
 //! Runs of sustained CPU that overlap are one signal, and so are slow
@@ -46,9 +46,11 @@ pub const SPIN_TURNS_PER_THING: f64 = 50.0;
 pub const SPIN_PER_S: f64 = 500.0;
 /// …in each sample for this long.
 pub const SPIN_OVER_MS: u32 = 60 * 1000;
-/// Memory only growing: rising for this long…
-pub const GROWTH_OVER_S: i64 = 3 * 3600;
-/// …faster than this, kilobytes an hour (2 MB/h)…
+/// Memory only growing: rising in each hour of this long (a step then a
+/// plateau, a wallpaper drawn once and kept, rises in one hour only)…
+pub const GROWTH_OVER_S: i64 = 6 * 3600;
+/// …by at least this much each hour, kilobytes (2 MB: a leak this fast
+/// rises by as much in every hour)…
 pub const GROWTH_KB_PER_H: f64 = 2048.0;
 /// …never back by more than this share of its highest.
 pub const GROWTH_BACK: f64 = 0.05;
@@ -163,13 +165,13 @@ impl Window {
     }
 }
 
-/// A process's memory since it last went back: where it began, its
-/// highest, and where it was each hour since (a step up, a screen
-/// plugged, rises in one hour only: not a leak).
+/// The hourly marks a rise is judged on: one more than its hours.
+const GROWTH_MARKS: usize = (GROWTH_OVER_S / 3600) as usize + 1;
+
+/// A process's memory since it last went back: its highest, and where it
+/// was each hour since, the last [`GROWTH_MARKS`] of them.
 #[derive(Debug, Default, Clone)]
 struct Growth {
-    from: i64,
-    from_kb: u32,
     highest: u32,
     hours: VecDeque<(i64, u32)>,
 }
@@ -177,8 +179,6 @@ struct Growth {
 impl Growth {
     fn new(t: i64, kb: u32) -> Self {
         Self {
-            from: t,
-            from_kb: kb,
             highest: kb,
             hours: [(t, kb)].into(),
         }
@@ -189,22 +189,32 @@ impl Growth {
         self.highest = self.highest.max(kb);
         if self.hours.back().is_none_or(|h| t - h.0 >= 3600) {
             self.hours.push_back((t, kb));
-            if self.hours.len() > 4 {
+            if self.hours.len() > GROWTH_MARKS {
                 self.hours.pop_front();
             }
         }
     }
 
-    /// Risen each of its last three hours, by a quarter of the slope at
-    /// least.
-    fn rising(&self) -> bool {
-        let rose = |a: u32, b: u32| f64::from(b) - f64::from(a) >= GROWTH_KB_PER_H / 4.0;
-        self.hours.len() >= 4
+    /// Risen by [`GROWTH_KB_PER_H`] at least in each of its last hours:
+    /// the first of their marks and its kilobytes, and their mean rise,
+    /// kilobytes an hour.
+    fn rising(&self) -> Option<(i64, u32, f64)> {
+        let rose = |a: u32, b: u32| f64::from(b) - f64::from(a) >= GROWTH_KB_PER_H;
+        let (first, last) = (self.hours.front()?, self.hours.back()?);
+        let all = self.hours.len() == GROWTH_MARKS
             && self
                 .hours
                 .iter()
                 .zip(self.hours.iter().skip(1))
-                .all(|(a, b)| rose(a.1, b.1))
+                .all(|(a, b)| rose(a.1, b.1));
+        let hours = (last.0 - first.0) as f64 / 3600.0;
+        all.then(|| {
+            (
+                first.0,
+                first.1,
+                (f64::from(last.1) - f64::from(first.1)) / hours,
+            )
+        })
     }
 }
 
@@ -393,28 +403,26 @@ impl Watch {
                     Growth::new(s.t, kb)
                 }
             };
-            // Once raised, it holds until the memory goes back or slows.
-            let rising =
-                growth.rising() || self.open_of(SignalKind::MemoryGrowing, Some(who)).is_some();
-            let (from, from_kb) = (growth.from, growth.from_kb);
+            // It holds while each hour rises: one that does not ends it.
+            let rising = growth.rising();
             if let Some(kept) = self.growth.get_mut(i) {
                 *kept = Some(growth);
             }
-            let hours = (s.t - from) as f64 / 3600.0;
-            let slope = (f64::from(kb) - f64::from(from_kb)) / hours.max(f64::EPSILON);
-            if s.t - from >= GROWTH_OVER_S && slope > GROWTH_KB_PER_H && rising {
+            if let Some((from, from_kb, per_h)) = rising {
                 let new = self.hold(
                     SignalKind::MemoryGrowing,
                     from,
                     s.t,
-                    slope / 1024.0,
+                    per_h / 1024.0,
                     Some(who),
                 );
+                // Its start stays the first mark of the hours that raised it.
                 if let Some(open) = self
                     .open_of(SignalKind::MemoryGrowing, Some(who))
                     .and_then(|at| self.open.get_mut(at))
                 {
-                    open.kb = Some([from_kb, kb]);
+                    let start = open.kb.map_or(from_kb, |[start, _]| start);
+                    open.kb = Some([start, kb]);
                 }
                 raise(new, SignalKind::MemoryGrowing);
             } else {
@@ -645,46 +653,71 @@ mod tests {
         assert!(judge(&day(60, |i| woke(if i % 2 == 0 { 80 } else { 0 }))).is_empty());
     }
 
-    /// Every 10 min for `hours`, the shell's memory from 62 MB rising by
-    /// `per_hour` KB an hour; a fall of `back` (a share) at the middle.
-    fn growing(hours: i64, per_hour: f64, back: f64) -> Vec<Sample> {
-        let n = (hours * 6 + 1) as usize;
-        (0..n)
-            .map(|i| {
-                let h = i as f64 / 6.0;
-                let mut kb = 62_000.0 + per_hour * h;
-                if i == n / 2 {
-                    kb *= 1.0 - back;
-                }
-                Sample {
-                    t: T0 + 600 * i as i64,
-                    d: INTERVAL_MS,
-                    c: vec![1, 1],
-                    m: vec![120_000, kb as u32],
-                    ..Sample::default()
-                }
+    /// Every 10 min for `hours`, the shell's memory, `kb` of the hours
+    /// gone by.
+    fn memory(hours: i64, kb: impl Fn(f64) -> f64) -> Vec<Sample> {
+        (0..=hours * 6)
+            .map(|i| Sample {
+                t: T0 + 600 * i,
+                d: INTERVAL_MS,
+                c: vec![1, 1],
+                m: vec![120_000, kb(i as f64 / 6.0) as u32],
+                ..Sample::default()
             })
             .collect()
     }
 
+    /// When the memory signal was first raised, fed sample after sample.
+    fn raised_at(samples: &[Sample]) -> Option<i64> {
+        let mut watch = Watch::new();
+        samples
+            .iter()
+            .find(|s| watch.feed(s).contains(&SignalKind::MemoryGrowing))
+            .map(|s| s.t)
+    }
+
     #[test]
-    fn memory_only_growing_over_three_hours() {
-        let signals = judge(&growing(9, 5_120.0, 0.0));
+    fn a_step_then_a_plateau_is_no_leak() {
+        // 200 MB in the first hour (a wallpaper drawn once), then 1 MB an
+        // hour for 8 hours.
+        let step = |h: f64| 62_000.0 + 204_800.0 * h.min(1.0) + 1_024.0 * (h - 1.0).max(0.0);
+        assert!(judge(&memory(9, step)).is_empty());
+    }
+
+    #[test]
+    fn six_rising_hours_raise_it() {
+        let samples = memory(8, |h| 62_000.0 + 3_072.0 * h);
+        assert_eq!(raised_at(&samples), Some(T0 + 6 * 3600));
+        let signals = judge(&samples);
         assert_eq!(kinds(&signals), [SignalKind::MemoryGrowing]);
         let s = &signals[0];
         assert_eq!(s.who, Some(Who::Shell));
         assert_eq!(s.from, T0);
-        assert!((s.value - 5.0).abs() < 0.01, "{s:?}");
-        assert_eq!(s.kb, Some([62_000, 62_000 + 9 * 5_120]));
-        // Under 2 MB/h, under 3 h, or back by 10 % halfway: none.
-        assert!(judge(&growing(9, 2_000.0, 0.0)).is_empty());
-        assert!(judge(&growing(2, 5_120.0, 0.0)).is_empty());
-        assert!(judge(&growing(5, 5_120.0, 0.10)).is_empty());
-        // Back by less than 5 %: still growing.
-        assert_eq!(
-            kinds(&judge(&growing(9, 5_120.0, 0.04))),
-            [SignalKind::MemoryGrowing]
-        );
+        assert!((s.value - 3.0).abs() < 0.01, "{s:?}");
+        assert_eq!(s.kb, Some([62_000, 62_000 + 8 * 3_072]));
+        // 1.9 MB an hour, or back by less than 5 % once in an hour: not
+        // a leak, and still one.
+        assert!(judge(&memory(8, |h| 62_000.0 + 1_946.0 * h)).is_empty());
+        let dip = |h: f64| (62_000.0 + 3_072.0 * h) * if h == 2.5 { 0.96 } else { 1.0 };
+        assert_eq!(raised_at(&memory(8, dip)), Some(T0 + 6 * 3600));
+    }
+
+    #[test]
+    fn a_fall_starts_it_again() {
+        // 3 MB an hour, back by 10 % in hour 4: six more rising hours.
+        let fall = |h: f64| (62_000.0 + 3_072.0 * h) * if h >= 4.0 { 0.9 } else { 1.0 };
+        let samples = memory(12, fall);
+        assert_eq!(raised_at(&samples), Some(T0 + 10 * 3600));
+        assert_eq!(judge(&samples)[0].from, T0 + 4 * 3600);
+    }
+
+    #[test]
+    fn a_flat_hour_ends_it() {
+        // 3 MB an hour, but 1 MB from hour 7 to 8.
+        let flat = |h: f64| 62_000.0 + 3_072.0 * h - 2_048.0 * (h - 7.0).clamp(0.0, 1.0);
+        let signals = judge(&memory(10, flat));
+        assert_eq!(kinds(&signals), [SignalKind::MemoryGrowing]);
+        assert_eq!((signals[0].from, signals[0].to), (T0, T0 + 8 * 3600 - 600));
     }
 
     /// Calm samples, but those `slow` says: its loop turn and frame, µs.

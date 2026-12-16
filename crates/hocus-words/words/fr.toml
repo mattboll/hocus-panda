@@ -75,7 +75,7 @@ wakeups_line = "{rate} réveils par seconde pendant {long}, sans geste ni fenêt
 spin = "{span} : le bureau tourne à vide"
 spin_line = "{rate} tours de boucle par seconde pendant {long}, pour presque rien à faire. Signal : plus de 500 tours par seconde, et plus de 50 par geste, fenêtre qui se dessine ou scène, pendant 1 min."
 memory = "La mémoire du {whose} ne fait que monter"
-memory_line = "{start} → {end}, +{rate} Mo par heure depuis {since}, sans jamais redescendre. Signal : une hausse continue sur plus de 3 heures."
+memory_line = "{start} → {end}, +{rate} Mo par heure depuis {since}, sans jamais redescendre. Signal : une hausse de 2 Mo ou plus à chacune des 6 dernières heures."
 slow_moment = "{span} : un moment lent"
 slow_moment_line = "Un tour de la boucle ou une image de {ms} ms. Signal : une image ou un tour de boucle de plus de 50 ms."
 
