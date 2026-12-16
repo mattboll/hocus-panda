@@ -182,6 +182,10 @@ pub enum ToShell {
     /// changes. The agent's row names the task; the task's line wears its
     /// panda.
     AgentsOnTasks(Vec<(u64, String)>),
+    /// The tasks an agent holds (#1016), whether its agent runs or not:
+    /// sent as the shell connects and when they change. A task taken goes
+    /// to the "En cours" column, one let go comes back.
+    TasksHeld(Vec<String>),
     /// An agent's panda peeks out of the bar's edge (4.5): it started waiting,
     /// finished, or waits still at its reminder. Sent after the
     /// [`ToShell::Agents`](crate::ToShell::Agents) line that says so; one at a time, in turn.

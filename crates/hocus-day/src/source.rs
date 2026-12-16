@@ -238,6 +238,9 @@ pub struct Columns {
     pub done: Column,
     /// `+` adds at its top.
     pub add: Column,
+    /// "En cours" (#1016): a task an agent takes goes to its top; none
+    /// unless the configuration names one.
+    pub doing: Option<Column>,
 }
 
 /// The names the configuration gives; empty: the default.
@@ -246,13 +249,16 @@ pub struct ColumnNames {
     pub tasks: String,
     pub done: String,
     pub add: String,
+    /// "En cours": empty, none.
+    pub doing: String,
 }
 
 impl ColumnNames {
     /// The columns of `board` these names say (case-insensitively): the
     /// tasks' column is the one named TODO, else the first; the done one
     /// the one named DONE, else the last; adding goes to the tasks'
-    /// column. A name given that no column has is an error.
+    /// column; "En cours" only when named. A name given that no column has
+    /// is an error.
     pub fn find(&self, board: &TaskBoard) -> Result<Columns> {
         let named = |name: &str, default: &str, fallback: Option<&Column>| -> Result<Column> {
             if name.trim().is_empty() {
@@ -272,7 +278,17 @@ impl ColumnNames {
         } else {
             named(&self.add, "", None)?
         };
-        Ok(Columns { tasks, done, add })
+        let doing = if self.doing.trim().is_empty() {
+            None
+        } else {
+            Some(named(&self.doing, "", None)?)
+        };
+        Ok(Columns {
+            tasks,
+            done,
+            add,
+            doing,
+        })
     }
 }
 
@@ -335,6 +351,8 @@ mod tests {
             ),
             ("Todo", "Done", "Todo")
         );
+        // "En cours" only when named.
+        assert_eq!(found.doing, None);
         let found = defaults
             .find(&board(&["Inbox", "Doing", "Shipped"]))
             .expect("found");
@@ -346,6 +364,7 @@ mod tests {
             tasks: "doing".to_owned(),
             done: "SHIPPED".to_owned(),
             add: "inbox".to_owned(),
+            doing: String::new(),
         };
         let found = named
             .find(&board(&["Inbox", "Doing", "Shipped"]))

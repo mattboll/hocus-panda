@@ -124,6 +124,12 @@ pub enum Change {
     /// A task deleted: sent once the user's 5 s to take it back are over
     /// (the shell holds it until then).
     Delete { task: TaskId },
+    /// A task an agent took (#1016): to the top of the "En cours" column,
+    /// when the account has one.
+    Start { task: TaskId },
+    /// A task its agent let go: back where it was in the tasks' column
+    /// (else to its top), when it is in "En cours".
+    Stop { task: TaskId },
     /// A line written on a task (#1016): `text` whole, its author's name
     /// first. Never undone.
     Note { task: TaskId, text: String },
@@ -151,6 +157,8 @@ impl Change {
             | Self::Edit { task, .. }
             | Self::Project { task, .. }
             | Self::Delete { task }
+            | Self::Start { task }
+            | Self::Stop { task }
             | Self::Note { task, .. } => Some(task),
         }
     }
@@ -193,8 +201,13 @@ pub struct Snapshot {
     pub months: BTreeMap<Date, MonthState>,
     /// A tasks' account's board.
     pub board: Option<TaskBoard>,
-    /// The tasks' column's cards, in its order.
+    /// The open tasks: the "En cours" column's cards first (#1016), then
+    /// the tasks' column's, each in its order.
     pub tasks: Vec<Task>,
+    /// The "En cours" column's tasks, those at the head of
+    /// [`Self::tasks`]; `None`: the account has no such column, and a
+    /// task an agent takes stays where it is.
+    pub doing: Option<Vec<TaskId>>,
     /// The done column's first cards (the latest ticked), [`DONE_KEPT`]
     /// at most (#1015, "Fait · N").
     pub done: Vec<Task>,
@@ -215,6 +228,19 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    /// How many of [`Self::tasks`] are in "En cours": those first.
+    pub fn doing_count(&self) -> usize {
+        self.tasks
+            .iter()
+            .take_while(|t| self.is_doing(&t.id))
+            .count()
+    }
+
+    /// Whether `task` is in the "En cours" column.
+    pub fn is_doing(&self, task: &TaskId) -> bool {
+        self.doing.as_ref().is_some_and(|d| d.contains(task))
+    }
+
     /// Nothing yet.
     pub fn loading(account: Account) -> Self {
         Self {
@@ -225,6 +251,7 @@ impl Snapshot {
             months: BTreeMap::new(),
             board: None,
             tasks: Vec::new(),
+            doing: None,
             done: Vec::new(),
             caps: Caps::NONE,
             pending: Vec::new(),

@@ -152,6 +152,9 @@ pub struct TaskEntry {
     pub done: String,
     #[serde(default)]
     pub add: String,
+    /// "En cours" (#1016), where a task an agent takes goes: empty, none.
+    #[serde(default)]
+    pub doing: String,
     #[serde(default)]
     pub file: Option<PathBuf>,
 }
@@ -162,6 +165,7 @@ impl TaskEntry {
             tasks: self.tasks.clone(),
             done: self.done.clone(),
             add: self.add.clone(),
+            doing: self.doing.clone(),
         }
     }
 }
@@ -468,6 +472,7 @@ mod tests {
             tasks: String::new(),
             done: String::new(),
             add: String::new(),
+            doing: String::new(),
             file: None,
         };
         let a = planka.account(None, &mut taken);

@@ -1468,11 +1468,14 @@ on La barre, whose "Agenda et tâches ›" leads here.
 - **TÂCHES**: the board's card, its head a "P" tile (`#6CC287`), the
   board's name over "Planka · host · N cartes à faire" (or the refusal,
   step 2's words), "Changer de tableau…" and "Retirer"; then "Colonne des
-  tâches" ("Ce que la barre liste dans « À faire »"), "Colonne des
+  tâches" ("Ce que la barre liste dans « À faire »"), "Colonne en
+  cours" ("Où va une tâche qu'un agent prend", #1016), "Colonne des
   terminées" ("Où va une tâche cochée"), "Ajout dans" ("Où va une tâche
   ajoutée avec +"), each a menu of the board's columns, unfolded under
   its row (28 px items, the chosen one checked); "Ajout dans" follows
-  the tasks' column until chosen apart. "Changer de tableau…" unfolds,
+  the tasks' column until chosen apart. "Colonne en cours" starts at
+  "Aucune", its menu's first item (`doing` left out of `[[day.tasks]]`):
+  then a task an agent takes stays where it is. "Changer de tableau…" unfolds,
   under the rows, "Adresse du tableau" and "Jeton d'accès", step 2's
   help line, "Annuler" and "Se connecter" (green, inert until both hold
   something), with step 2's errors; a server's address alone lists its

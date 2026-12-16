@@ -943,6 +943,10 @@ impl Shell {
                 agents::set_on_tasks(list);
                 Task::none()
             }
+            ToShell::TasksHeld(held) => {
+                tasks::agents::held(held);
+                Task::none()
+            }
             ToShell::Mcp(shown) => Task::batch(
                 popover::messages(mcp::set(*shown))
                     .into_iter()
@@ -2146,6 +2150,10 @@ fn link(socket: &String) -> impl iced::futures::Stream<Item = Message> + use<> {
                         }
                         ToShell::AgentsOnTasks(list) => {
                             agents::set_on_tasks(list);
+                            continue;
+                        }
+                        ToShell::TasksHeld(held) => {
+                            tasks::agents::held(held);
                             continue;
                         }
                         // The panda peeking out: its own surfaces only.
