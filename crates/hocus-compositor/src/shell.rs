@@ -411,6 +411,7 @@ impl State {
             // A stream of its own, under the compositor's name (#965).
             env.output.desktop().on(&mut command);
             hand_socket(&mut command, &theirs);
+            end_with_compositor(&mut command);
             command.env(hocus_link::SOCKET_ENV, &socket);
             match &bus {
                 Some(bus) => command.env(hocus_link::NOTIFICATIONS_BUS_ENV, bus.word()),
@@ -1244,6 +1245,34 @@ fn hand_socket(command: &mut std::process::Command, socket: &UnixStream) {
         command.pre_exec(move || {
             let fd = rustix::fd::BorrowedFd::borrow_raw(fd);
             rustix::io::fcntl_setfd(fd, rustix::io::FdFlags::empty())?;
+            Ok(())
+        });
+    }
+}
+
+/// The shell is sent SIGTERM as the compositor goes, whatever ends it (a
+/// crash, SIGKILL, a test's process ending): the shell ends on it once
+/// what it keeps is written, as when a session ends. Its connections
+/// closing ended it too, but not one whose own end hung: that shell ran
+/// on, orphaned, for hours (#1033). The kernel sends it as the thread
+/// that started the shell ends, and that thread waits for the shell: it
+/// ends with the compositor's process, not before.
+#[allow(unsafe_code)]
+fn end_with_compositor(command: &mut std::process::Command) {
+    use rustix::process::{Signal, getpid, getppid, set_parent_process_death_signal};
+    use std::os::unix::process::CommandExt;
+    let compositor = getpid();
+    // SAFETY: the closure runs in the child between fork and exec, and
+    // only makes system calls (prctl, getppid), which are
+    // async-signal-safe; it allocates nothing, its error included (an OS
+    // error's number).
+    unsafe {
+        command.pre_exec(move || {
+            set_parent_process_death_signal(Some(Signal::TERM))?;
+            // Gone between the fork and the prctl: no signal will come.
+            if getppid() != Some(compositor) {
+                return Err(std::io::Error::from_raw_os_error(libc::ESRCH));
+            }
             Ok(())
         });
     }
