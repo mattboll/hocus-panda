@@ -465,6 +465,14 @@
 # peek = "waiting-and-done"
 # pandas = true
 #
+# "Lancer un agent" on a task with a project (Settings › Agents): the
+# agent it starts in a terminal in the project's folder, the task as its
+# first prompt: "claude-code", "codex", or "command", launch-command then
+# getting the prompt as its last argument. Unset: the first of Claude Code
+# and Codex that is followed, else Claude Code.
+#   launch = "claude-code"
+# launch-command = ""
+#
 # The agents that act on the desktop through `hocus mcp --agent NAME`
 # (docs/design/mcp.md), one [[agents.mcp]] each, followed live; Settings ›
 # Act on the desktop writes them. Its name, what it may do ("read": look

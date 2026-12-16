@@ -707,6 +707,41 @@ pub fn give(key: &Key, agent: u64) {
     });
 }
 
+/// The project "Lancer un agent" opens for task `key`: its own, only
+/// (spec #1003 §10 13).
+pub fn launch_project(key: &Key) -> Option<String> {
+    let Key::Task(id) = key else {
+        return None;
+    };
+    let projects = projects();
+    task(id)?.project_in(&projects).map(str::to_owned)
+}
+
+/// "Lancer un agent" (#1016, spec #1003 §4.1) on task `key`: the
+/// compositor opens its project if it is closed and a terminal in its
+/// folder, running the agent the Settings choose with the task as its
+/// first prompt, which asks a coding agent to note, not tick.
+pub fn launch(key: &Key) {
+    let Key::Task(id) = key else {
+        return;
+    };
+    let (Some(task), Some(project)) = (task(id), launch_project(key)) else {
+        return;
+    };
+    let lang = crate::clock::time::Lang::of_messages();
+    let prompt = format!(
+        "{} — {}",
+        prompt(&task, card_address(key).as_deref()),
+        hocus_words::shell::tasks::LAUNCH_NOTE.get(lang)
+    );
+    tracing::info!(task = id.0, "an agent launched on a task");
+    crate::popover::tell(hocus_link::ToCompositor::LaunchTask {
+        task: id.0.clone(),
+        project,
+        prompt,
+    });
+}
+
 /// A task as an agent's prompt (spec #1003 §4.1): its title, its
 /// description, its card's address and "task id: …", on one line, since
 /// a line break would send it.

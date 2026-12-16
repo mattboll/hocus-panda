@@ -204,6 +204,16 @@ pub enum ToCompositor {
         task: String,
         prompt: String,
     },
+    /// "Lancer un agent" (#1016, spec #1003 §4.1): task `task` of project
+    /// `project` (its name) started in a new agent: the project opened if
+    /// closed, a terminal on its desktop in its folder running the
+    /// configured agent with `prompt` as its first prompt; the task linked
+    /// to the agent once it shows up.
+    LaunchTask {
+        task: String,
+        project: String,
+        prompt: String,
+    },
     /// An emoji chosen in the picker or the launcher (5.7): it goes into the
     /// window that had the keyboard, through its text input when it has one,
     /// else pasted, the clipboard given back after. With `keep` the picker

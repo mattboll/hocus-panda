@@ -380,7 +380,18 @@ deleting is the user's.
   …`, on one line: a line break is typed as a space, never `Enter`; a
   character no key of the layout types is left out), and the task linked
   to its session, taken from another agent's if one held it
-  (`give-task`).
+  (`give-task`). "Lancer un agent", on a task with a project only
+  (`launch-task`): the project opens if it is closed (else it shows), and
+  a terminal (`[programs] terminal`, else the first found) opens on its
+  desktop in its folder running `$SHELL -c 'AGENT; exec $SHELL'`, AGENT
+  being `claude 'PROMPT'`, `codex 'PROMPT'` or `[agents] launch-command`
+  and the prompt last, as `[agents] launch` says (Settings › Agents
+  "Lancer un agent avec"; unset, the first of Claude Code and Codex
+  followed, else Claude Code). The prompt is the one above and a sentence
+  asking the agent to note with `note_task`, not tick. Its terminal is
+  started off the loop; the task is linked to the first agent reported
+  under that terminal's process (its pids or its ancestors) within 10
+  minutes, taken from another agent's if one held it.
 - **What shows**: before a change, for `show-before-ms`, the bar's tasks'
   group ringed in violet 2 px outside, and the task's line when it names
   one; the tag at the top of the focused screen. Its row says "range tes
@@ -409,8 +420,7 @@ deleting is the user's.
   another lets the first go. The shell is told each agent's task
   (`agents-on-tasks`, after the agents' line); the agent's row names the
   task instead of its folder. The toast says "a pris « … »". Not built
-  yet: undoing a claim, "En cours", `note_task`, the panda on the line,
-  "Lancer un agent" and "Donner à ▸".
+  yet: undoing a claim, "En cours", `note_task`, the panda on the line.
 
 ## The journal
 

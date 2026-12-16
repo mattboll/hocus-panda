@@ -210,6 +210,18 @@ impl App {
         }
     }
 
+    /// "Lancer un agent" runs a command of the user's.
+    fn agents_launches_a_command(&self) -> bool {
+        self.agents_slot(model::LAUNCH).and_then(|s| self.value(s)) == Some(Value::Word("command"))
+    }
+
+    /// What applies to a row of the page the file leaves unset: "Lancer
+    /// un agent avec" follows the tools followed, as the compositor.
+    pub(super) fn agents_default(&self, slot: Slot) -> Option<Value> {
+        (slot.setting == model::LAUNCH)
+            .then(|| Value::Word(model::launch_default(self.agents.tools.as_ref())))
+    }
+
     fn agents_pandas(&self) -> bool {
         self.agents_slot(model::PANDAS)
             .and_then(|s| self.value(s))
@@ -257,6 +269,9 @@ impl App {
         }
         out.push(Control::Agents(Stop::Copy));
         for setting in crate::agents::settings() {
+            if setting.id == model::LAUNCH_COMMAND && !self.agents_launches_a_command() {
+                continue;
+            }
             out.push(Control::Setting(Slot::of(setting, self.source)));
             if setting.id == model::REMIND {
                 out.push(Control::Agents(Stop::Preview));
@@ -698,6 +713,17 @@ impl App {
                 .into(),
             ),
         );
+        // LES TÂCHES: what "Lancer un agent" starts; the command, when it
+        // is one.
+        let mut launch = column![model_row(model::LAUNCH)];
+        if self.agents_launches_a_command() {
+            launch = launch.push(divided(true, model_row(model::LAUNCH_COMMAND)));
+        }
+        page = page.push(self.agents_group(
+            model::TASKS_GROUP.label.get(lang),
+            String::new(),
+            launch.into(),
+        ));
         container(page).id("page:agents".to_owned()).into()
     }
 

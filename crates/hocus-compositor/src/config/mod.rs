@@ -465,6 +465,21 @@ pub struct Agents {
     /// usual password managers by default.
     #[serde(rename = "confirm-apps")]
     pub confirm_apps: Vec<String>,
+    /// What "Lancer un agent" starts on a task (#1016); unset, the first
+    /// of Claude Code and Codex followed ([`Agents::launch_with`]).
+    pub launch: Option<LaunchWith>,
+    /// The command `launch = "command"` runs, the prompt its last argument.
+    #[serde(rename = "launch-command")]
+    pub launch_command: String,
+}
+
+/// The agent "Lancer un agent" starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LaunchWith {
+    ClaudeCode,
+    Codex,
+    Command,
 }
 
 /// `[agents] confirm-apps`' default.
@@ -479,6 +494,32 @@ pub const CONFIRM_APPS: [&str; 7] = [
 ];
 
 impl Agents {
+    /// What "Lancer un agent" starts, `followed` saying whether Claude
+    /// Code and Codex are followed: the file's choice, else the first of
+    /// them followed, else Claude Code.
+    pub fn launch_with(&self, followed: (bool, bool)) -> LaunchWith {
+        match (self.launch, followed) {
+            (Some(LaunchWith::Command), _) if self.launch_command.trim().is_empty() => {
+                LaunchWith::ClaudeCode
+            }
+            (Some(with), _) => with,
+            (None, (false, true)) => LaunchWith::Codex,
+            (None, _) => LaunchWith::ClaudeCode,
+        }
+    }
+
+    /// The command that starts the agent on `prompt`, as a shell's words:
+    /// `claude 'PROMPT'`, `codex 'PROMPT'`, or the configured command and
+    /// the prompt last.
+    pub fn launch_line(&self, with: LaunchWith, prompt: &str) -> String {
+        let prompt = crate::terminals::shell_words(&[prompt.to_owned()]);
+        match with {
+            LaunchWith::ClaudeCode => format!("claude {prompt}"),
+            LaunchWith::Codex => format!("codex {prompt}"),
+            LaunchWith::Command => format!("{} {prompt}", self.launch_command.trim()),
+        }
+    }
+
     /// Whether an agent's input into `app_id` waits for the user.
     pub fn confirms(&self, app_id: &str) -> bool {
         self.confirm_apps.iter().any(|glob| app_glob(glob, app_id))
@@ -514,6 +555,8 @@ impl Default for Agents {
             show_before_ms: 600,
             mcp: Vec::new(),
             confirm_apps: CONFIRM_APPS.iter().map(|a| (*a).to_owned()).collect(),
+            launch: None,
+            launch_command: String::new(),
         }
     }
 }
@@ -686,6 +729,30 @@ fn record_format<'de, D: Deserializer<'de>>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn launching_an_agent_follows_the_file_else_the_tools_followed() {
+        let mut agents = Agents::default();
+        assert_eq!(agents.launch_with((false, false)), LaunchWith::ClaudeCode);
+        assert_eq!(agents.launch_with((false, true)), LaunchWith::Codex);
+        assert_eq!(agents.launch_with((true, true)), LaunchWith::ClaudeCode);
+        assert_eq!(
+            agents.launch_line(LaunchWith::Codex, "Relire l'aide — task id: 7"),
+            "codex 'Relire l'\\''aide — task id: 7'"
+        );
+        // A command without its words is Claude Code.
+        agents.launch = Some(LaunchWith::Command);
+        assert_eq!(agents.launch_with((false, true)), LaunchWith::ClaudeCode);
+        let read: Config = toml::from_str(
+            "[agents]\nlaunch = \"command\"\nlaunch-command = \"aider --message\"\n",
+        )
+        .expect("reads");
+        assert_eq!(read.agents.launch_with((true, false)), LaunchWith::Command);
+        assert_eq!(
+            read.agents.launch_line(LaunchWith::Command, "go"),
+            "aider --message 'go'"
+        );
+    }
 
     #[test]
     fn a_layout_and_its_variant() {

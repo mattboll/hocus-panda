@@ -36,6 +36,7 @@ pub const UNSET: &[&[&str]] = &[
     &["appearance", "cursor-size"],
     &["locale", "time"],
     &["touchpad", "right-click"],
+    &["agents", "launch"],
 ];
 
 /// `path` is a key of the configuration: with a default, or unset by
