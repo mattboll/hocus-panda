@@ -93,7 +93,12 @@ pub enum FromStreams {
 #[derive(Clone)]
 pub struct StreamsSender {
     to: pw::channel::Sender<ToStreams>,
-    back: Sender<FromStreams>,
+    /// Shared, never cloned: each calloop `Sender` dropped wakes the loop
+    /// (so that it hears when the last one goes), and this handle is
+    /// cloned for every frame and every turn of the loop while a share
+    /// streams; a clone of its own made the loop wake itself again at
+    /// every turn, at a whole core (#1017).
+    back: Arc<Sender<FromStreams>>,
     /// The bytes of frames read on the loop: none, ever.
     copies: Arc<LoopCopies>,
 }
@@ -176,7 +181,7 @@ pub fn start(remote: Option<PathBuf>, back: Sender<FromStreams>) -> Option<Strea
         Ok(_) => Some(Streams {
             sender: StreamsSender {
                 to,
-                back: tell,
+                back: Arc::new(tell),
                 copies: LoopCopies::here(),
             },
         }),

@@ -104,7 +104,9 @@ pub struct Job {
 pub struct RecordSender {
     pub(crate) id: u64,
     to: mpsc::Sender<ToRecorder>,
-    back: Sender<FromRecorder>,
+    /// Shared, never cloned: each calloop `Sender` dropped wakes the loop,
+    /// and this handle is cloned for every frame (#1017).
+    back: Arc<Sender<FromRecorder>>,
     copies: Arc<LoopCopies>,
 }
 
@@ -155,7 +157,7 @@ pub fn start(job: Job, back: Sender<FromRecorder>) -> anyhow::Result<RecordSende
     let sender = RecordSender {
         id: job.id,
         to,
-        back: back.clone(),
+        back: Arc::new(back.clone()),
         copies: LoopCopies::here(),
     };
     let id = job.id;
