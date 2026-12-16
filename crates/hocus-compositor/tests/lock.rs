@@ -120,6 +120,38 @@ fn black(hp: &mut Headless, index: usize) -> anyhow::Result<bool> {
 /// The lock's plain dark (`lock/draw.rs`), before its picture.
 const PLAIN_RGB: [u8; 3] = [14, 15, 18];
 
+/// Waits until output `index` shows the lock's background as `wanted`
+/// has it: what it shows then, or at the end of the wait. Read on its
+/// left, halfway down: clear of the clock, the form and the pandas, and
+/// of the screen's rounded corners, black. An error once the screen is
+/// off (7.2: 30 s after the lock): its scene is empty, the compositor's
+/// clear colour, the very plain dark the lock shows before its picture
+/// (#1035).
+fn background_until(
+    hp: &mut Headless,
+    index: usize,
+    wanted: impl Fn([u8; 3]) -> bool,
+) -> anyhow::Result<[u8; 3]> {
+    let name = hp.outputs().get(index).context("no such screen")?.0.clone();
+    let since = Instant::now();
+    loop {
+        anyhow::ensure!(
+            hp.screens_on().contains(&name),
+            "{name} is off: what it shows is no longer the lock"
+        );
+        let (width, height, px) = hp.screenshot(index)?;
+        let at = usize::try_from((height / 2) * width + width / 8)? * 4;
+        let rgb = px
+            .get(at..at + 3)
+            .map(|p| [p[2], p[1], p[0]])
+            .context("no pixel")?;
+        if wanted(rgb) || since.elapsed() > WAIT {
+            return Ok(rgb);
+        }
+        wait(hp, Duration::from_millis(50))?;
+    }
+}
+
 const WINDOW_RGB: [u8; 3] = [
     (WINDOW_COLOUR >> 16) as u8,
     (WINDOW_COLOUR >> 8) as u8,
@@ -869,24 +901,44 @@ fn a_second_lock_draws_its_background_again() -> anyhow::Result<()> {
         let from = bed.mark();
         bed.lock()?;
         bed.logged_after(from, &drawn)?;
-        // Drawn, it wakes the lock's surfaces: its corner is the
-        // wallpaper's (Nuit's), no longer the plain dark.
-        let since = Instant::now();
-        let shown = loop {
-            common::wait(&mut bed.hp, Duration::from_millis(50))?;
-            let (_, _, px) = bed.hp.screenshot(0)?;
-            if [px[2], px[1], px[0]] != PLAIN_RGB {
-                break true;
-            }
-            if since.elapsed() > WAIT {
-                break false;
-            }
-        };
-        assert!(shown, "the lock never showed its picture");
+        // Drawn, it wakes the lock's surfaces: they show the wallpaper
+        // (Nuit), no longer the plain dark.
+        let seen = background_until(&mut bed.hp, 0, |rgb| rgb != PLAIN_RGB)?;
+        assert_ne!(seen, PLAIN_RGB, "the lock never showed its picture");
         let from = bed.mark();
         unlock(&mut bed.hp)?;
         bed.logged_after(from, &["the lock's wallpapers are let go"])?;
     }
+    Ok(())
+}
+
+/// A picture wallpaper (`[wallpaper] picture = "…"`) shows on the lock
+/// under its veil, as the built-in does (lock.md "The background", #1035).
+#[test]
+fn a_picture_wallpaper_shows_under_the_veil() -> anyhow::Result<()> {
+    let pictures = tempfile::tempdir()?;
+    let red = pictures.path().join("red.png");
+    image::RgbaImage::from_pixel(64, 40, image::Rgba([200, 40, 40, 255])).save(&red)?;
+    let file = hocus_link::wallpaper::Picture::File(red.display().to_string());
+    let Some(mut bed) = Bed::start_configured(&["1280x800"], None, &["us"], |config| {
+        config.wallpaper.picture = file;
+    })?
+    else {
+        return Ok(());
+    };
+    let from = bed.mark();
+    bed.lock()?;
+    bed.logged_after(from, &["the lock's wallpaper is drawn", "red.png"])?;
+    // The red under the veil (5,7,12 at 45 %).
+    let veiled = |c: u8, v: u8| (f32::from(c) * 0.55 + f32::from(v) * 0.45).round() as i32;
+    let want = [veiled(200, 5), veiled(40, 7), veiled(40, 12)];
+    let near = |rgb: [u8; 3]| {
+        rgb.iter()
+            .zip(want)
+            .all(|(c, w)| (i32::from(*c) - w).abs() <= 4)
+    };
+    let seen = background_until(&mut bed.hp, 0, near)?;
+    assert!(near(seen), "the lock shows {seen:?}, not {want:?}");
     Ok(())
 }
 

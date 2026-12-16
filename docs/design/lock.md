@@ -285,6 +285,7 @@ it draws:
 | `caps_lock_shows_as_it_locks_and_from_the_first_key` | On as it locks, off and on at once as keys come |
 | `too_many_attempts_wait_30_seconds_then_the_field_again` | PAM's refusal after three wrong: 30 s counting down on the compositor's clock, nothing typed, then the field |
 | `a_second_screen_shows_the_clock_alone` | The form on the bar's screen, the clock alone on the other |
+| `a_picture_wallpaper_shows_under_the_veil` | A picture wallpaper (`[wallpaper] picture`) on the lock, under its veil (#1035); read before the screens go off, whose empty scene is the plain dark's colour |
 | `a_shell_crash_keeps_the_session_locked` | The shell killed: locked, black, no key to a window; back, it draws the lock, which opens |
 | `unlocking_gives_the_desktop_back` | The shell told, its surfaces gone, the window drawn and holding the keyboard, the bar's clock drawing again |
 | `at_rest_while_locked_nothing_wakes_but_the_minute` | No frame, no commit of the lock or the bar at rest; the minute draws the lock once |
