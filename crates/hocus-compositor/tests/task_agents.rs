@@ -19,7 +19,7 @@ use serde_json::json;
 const KEY_ENTER: u32 = 28;
 
 /// `hocus ARGS` on `hp`'s control socket, `input` on its standard input.
-fn hocus(hp: &Headless, args: &[&str], input: &str) -> anyhow::Result<()> {
+pub(crate) fn hocus(hp: &Headless, args: &[&str], input: &str) -> anyhow::Result<()> {
     let socket = hp
         .control_socket()
         .ok_or_else(|| anyhow::anyhow!("no control socket"))?;
@@ -39,7 +39,7 @@ fn hocus(hp: &Headless, args: &[&str], input: &str) -> anyhow::Result<()> {
 
 /// Claude Code's session `s1` says the user sent a prompt: it works, in
 /// the test's process, whose window is the agent's.
-fn working(hp: &Headless) -> anyhow::Result<()> {
+pub(crate) fn working(hp: &Headless) -> anyhow::Result<()> {
     let payload = json!({ "session_id": "s1", "cwd": "/home/alex/site",
         "hook_event_name": "UserPromptSubmit", "prompt": "go" });
     hocus(hp, &["agent-hook", "claude-code"], &payload.to_string())
@@ -60,7 +60,7 @@ fn start(state: &Path) -> anyhow::Result<Headless> {
 }
 
 /// The agent's id once it is known with a window.
-fn agent_with_window(hp: &mut Headless) -> anyhow::Result<u64> {
+pub(crate) fn agent_with_window(hp: &mut Headless) -> anyhow::Result<u64> {
     let step = Duration::from_millis(20);
     let mut waited = Duration::ZERO;
     while waited < WAIT {

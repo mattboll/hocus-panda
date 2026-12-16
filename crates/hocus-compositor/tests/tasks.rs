@@ -2241,3 +2241,70 @@ fn a_details_description_shows_3_rows_then_more_its_links_buttons() -> anyhow::R
     bed.logged_after(from, &["the tasks' popover shows it", "| Trois | Quatre]"])?;
     Ok(())
 }
+
+/// Spec #1003 §4.2 and §11 T3 (#1016): a task an agent works on wears
+/// the agent's panda in its state, "Claude · au travail", in the group
+/// and in the popover; it follows the agent's state; a click on it goes
+/// to the agent's window. With `HOCUS_SHOTS`, `agent-panda-bar.png` and
+/// `agent-panda-popover.png`.
+#[test]
+fn a_task_an_agent_works_on_wears_its_panda_in_its_state() -> anyhow::Result<()> {
+    use crate::task_agents::{agent_with_window, hocus, working};
+    let Some(mut bed) = Bed::start("agent-panda", "1920x1080", WITH_TASKS, SEVEN)? else {
+        return Ok(());
+    };
+    bed.group_after(0, &["form=full", "more=+ 4 autres"])?;
+    let (_, _terminal) = common::open_showing(
+        &mut bed.hp,
+        "test.terminal",
+        common::Shows::Listening {
+            app_id: "test.terminal",
+            size: (640, 320),
+        },
+    )?;
+    working(&bed.hp)?;
+    let agent = agent_with_window(&mut bed.hp)?;
+    // Nothing linked: no panda.
+    let line = bed.group_after(0, &["titles=["])?;
+    assert!(!line.contains('<'), "{line}");
+
+    let from = bed.mark();
+    bed.hp.give_task(agent, "t1", "Relire la spec task id: t1");
+    bed.group_after(from, &["titles=[1 <Claude · au travail>,"])?;
+    let item = format!("TaskAgent({agent})");
+    bed.item(&item)?;
+    bed.shot("bar")?;
+
+    // Its state follows the agent's.
+    let from = bed.mark();
+    let asks = serde_json::json!({ "session_id": "s1", "cwd": "/home/alex/site",
+        "hook_event_name": "PermissionRequest", "tool_name": "Bash",
+        "tool_input": { "command": "ls" } });
+    hocus(&bed.hp, &["agent-hook", "claude-code"], &asks.to_string())?;
+    bed.group_after(from, &["titles=[1 <Claude · t'attend>,"])?;
+
+    // The popover's line, on the row under its title.
+    let from = bed.mark();
+    bed.click_item("TasksMore")?;
+    bed.popover()?;
+    bed.logged_after(
+        from,
+        &[
+            "the tasks' popover shows it",
+            "titles=[1 <Claude · t'attend>,",
+        ],
+    )?;
+    bed.hp.pointer_move(400.0, 300.0);
+    bed.shot_in("popover", (560, 900))?;
+    bed.click((400.0, 300.0))?;
+    bed.closed()?;
+
+    // A click on it goes to the agent's window: its rim pulses.
+    anyhow::ensure!(bed.hp.pulse("test.terminal").is_none(), "a pulse already");
+    bed.click_item(&item)?;
+    let gone = bed
+        .hp
+        .dispatch_until(WAIT, |hp| hp.pulse("test.terminal").is_some())?;
+    anyhow::ensure!(gone, "the panda did not go to the agent's window");
+    Ok(())
+}

@@ -89,6 +89,95 @@ pub fn mark(key: &Key) -> Option<Mark> {
     others(|o| o.marks.get(id).cloned())
 }
 
+/// The agent working on a task (#1016, spec #1003 §4.2), as its line
+/// shows it: its panda in its mood, "Claude · au travail"; a click on the
+/// panda goes to the agent's window.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OnIt {
+    pub id: u64,
+    /// Its tool's short name ("Claude"), else its own.
+    pub who: String,
+    /// Its own name: its folder.
+    pub name: String,
+    /// The compositor's word for its state, and as its row looks.
+    pub state: String,
+    pub look: crate::agents::Look,
+    /// Its panda: it arrives with its hop the first time it shows on the
+    /// task, plays its mood as it changes, then holds still.
+    pub panda: crate::pandas::Played,
+}
+
+impl OnIt {
+    /// "Claude · au travail".
+    pub fn said(&self, lang: hocus_words::Lang) -> String {
+        format!("{} · {}", self.who, super::mood_word(lang, &self.state))
+    }
+}
+
+/// An agent's panda on a task drops into its place from this high, in
+/// drawing units: one panda's height.
+const DROP: f32 = 120.0;
+
+/// The pandas on the tasks' lines, by task and agent: its mood and its
+/// rig, shared by the bar and the popover.
+static PANDAS: Mutex<Vec<OnTask>> = Mutex::new(Vec::new());
+
+/// A panda on a task: the task's id and its agent's, its mood, its rig.
+type OnTask = ((String, u64), crate::pandas::Mood, crate::pandas::Played);
+
+/// The agent on task `key`, if one works on it.
+pub fn on_it(key: &Key) -> Option<OnIt> {
+    let Key::Task(id) = key else {
+        return None;
+    };
+    let agent = crate::agents::on_task(&id.0)?;
+    let look = crate::agents::Look::of(&agent.state);
+    let mood = crate::pandas::mood(look);
+    let at = (id.0.clone(), agent.id);
+    let mut pandas = PANDAS.lock().unwrap_or_else(PoisonError::into_inner);
+    let panda = match pandas.iter_mut().find(|(k, ..)| *k == at) {
+        Some((_, m, panda)) if *m == mood => panda.clone(),
+        Some((_, m, panda)) => {
+            // A new mood plays once, as in the agents' group.
+            let mut actor = hocus_pandas::rig::Actor::still(mood);
+            if crate::pandas::lively() {
+                actor.replay();
+            }
+            *m = mood;
+            *panda = crate::pandas::Played::new(actor, Instant::now());
+            panda.clone()
+        }
+        None => {
+            let mut actor = hocus_pandas::rig::Actor::still(mood);
+            if crate::pandas::lively() {
+                actor.arrive(DROP);
+            }
+            tracing::debug!(task = id.0, agent = agent.id, "a panda arrives on a task");
+            let panda = crate::pandas::Played::new(actor, Instant::now());
+            pandas.push((at, mood, panda.clone()));
+            panda
+        }
+    };
+    Some(OnIt {
+        id: agent.id,
+        who: crate::agents::who(&agent),
+        name: agent.name,
+        state: agent.state,
+        look,
+        panda,
+    })
+}
+
+/// The compositor said which agent works on which task, or an agent on
+/// one changed: the pandas of links gone are let go, the lines drawn again.
+pub fn on_tasks_changed(on_tasks: &[(u64, String)]) {
+    PANDAS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .retain(|((task, agent), ..)| on_tasks.iter().any(|(a, t)| a == agent && t == task));
+    super::wake();
+}
+
 /// An agent's tint on a line it touched (spec §6.3): full as the change
 /// lands, fading over [`TINT`]; a step with reduced motion (spec §1).
 #[derive(Debug, Clone, Copy, PartialEq)]

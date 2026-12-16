@@ -485,6 +485,13 @@ fn change(with: impl FnOnce(&mut Said)) {
     if before == after {
         return;
     }
+    // The tasks' lines wear their agents' pandas, in their moods.
+    if before.on_tasks != after.on_tasks
+        || (!after.on_tasks.is_empty()
+            && (before.agents != after.agents || before.mcp != after.mcp))
+    {
+        crate::tasks::agents::on_tasks_changed(&after.on_tasks);
+    }
     let shows = after.shows(now_us());
     let brief = Brief::of(&after.all());
     tracing::debug!(
@@ -599,6 +606,33 @@ pub fn set_agents(agents: Vec<AgentShown>) {
 pub fn set_on_tasks(on_tasks: Vec<(u64, String)>) {
     tracing::debug!(agents = on_tasks.len(), "the agents' tasks");
     change(|said| said.on_tasks = on_tasks);
+}
+
+/// The agent working on task `task` (its id), as the compositor said it:
+/// its own name (its folder), not the task's (spec #1003 §4.2).
+pub fn on_task(task: &str) -> Option<AgentShown> {
+    let said = SAID.lock().unwrap_or_else(PoisonError::into_inner);
+    let said = said.as_ref()?;
+    let (id, _) = said.on_tasks.iter().find(|(_, t)| t == task)?;
+    said.agents
+        .iter()
+        .chain(&said.mcp)
+        .find(|a| a.id == *id)
+        .cloned()
+}
+
+/// Who an agent is in a few letters: its tool's short name ("Claude",
+/// "Codex"), else its own name.
+pub fn who(agent: &AgentShown) -> String {
+    agent
+        .source
+        .split('+')
+        .find_map(|s| match s {
+            "claude-code" => Some("Claude"),
+            "codex" => Some("Codex"),
+            _ => None,
+        })
+        .map_or_else(|| agent.name.clone(), str::to_owned)
 }
 
 /// The halo's reminders of a waiting agent (§6, 5 min by default), as
@@ -1521,6 +1555,17 @@ mod tests {
 
     fn agent() -> AgentShown {
         shown(1, "working", 0, "build")
+    }
+
+    #[test]
+    fn an_agent_on_a_task_is_its_tools_short_name_else_its_own() {
+        let mut a = shown(1, "working", 0, "site");
+        a.source = "claude-code".into();
+        assert_eq!(who(&a), "Claude");
+        a.source = "herdr+codex".into();
+        assert_eq!(who(&a), "Codex");
+        a.source = "command".into();
+        assert_eq!(who(&a), "site");
     }
 
     fn shown(id: u64, state: &str, since: u64, name: &str) -> AgentShown {

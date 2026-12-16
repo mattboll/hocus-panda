@@ -625,6 +625,7 @@ impl<Message> canvas::Program<Message> for Connections {
                             | Item::TasksMore
                             | Item::TaskAdd
                             | Item::Task(_)
+                            | Item::TaskAgent(_)
                             | Item::DayChoose
                             | Item::DayLater
                             | Item::Window(_)

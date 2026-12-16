@@ -648,6 +648,7 @@ impl Shell {
             | popover::Item::TodayMore
             | popover::Item::TaskAdd
             | popover::Item::Task(_)
+            | popover::Item::TaskAgent(_)
             | popover::Item::DayLater
             | popover::Item::Window(_)
             | popover::Item::WindowClose(_)
