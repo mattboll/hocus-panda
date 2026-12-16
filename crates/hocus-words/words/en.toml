@@ -82,7 +82,7 @@ wakeups_line = "{rate} wakeups a second for {long}, untouched, no window drawing
 spin = "{span}: the desktop spinning idle"
 spin_line = "{rate} loop turns a second for {long}, for next to nothing to do. Signal: more than 500 turns a second, and more than 50 for each input, window drawing or scene, for 1 min."
 memory = "The {whose}'s memory only grows"
-memory_line = "{start} → {end}, +{rate} MB an hour since {since}, never coming back down. Signal: a steady rise over more than 3 hours."
+memory_line = "{start} → {end}, +{rate} MB an hour since {since}, never coming back down. Signal: a rise of 2 MB or more in each of the last 6 hours."
 slow_moment = "{span}: a slow moment"
 slow_moment_line = "A turn of the loop or a frame of {ms} ms. Signal: a frame or a loop turn over 50 ms."
 

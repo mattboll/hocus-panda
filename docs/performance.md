@@ -210,7 +210,7 @@ way while recording and when a day is read:
 | frames at rest | more than 1 frame a second for 1 min, with no input, no application's window drawing, beside the desktop's own motions |
 | wakeups | more than 5 loop wakeups a second in at least 80 % of the samples over 10 min, with no input and no application drawing |
 | spin | more than 50 loop turns for each input event, application commit or scene built, and more than 500 turns a second, in each sample for 1 min, with input or without (a normal working session is 4 to 7 turns a thing) |
-| memory only growing | the compositor's or the shell's, rising for more than 3 h at more than 2 MB an hour, each of its last three hours higher than the one before, never more than 5 % back |
+| memory only growing | the compositor's or the shell's, rising by 2 MB or more in each of its last 6 hours, never more than 5 % back (a step then a plateau, a wallpaper drawn once and kept, is not a leak); its rate is the mean of those 6 hours, and it ends with the first hour that rises less |
 | slow moment | a frame or a loop turn over 50 ms (not in the first 30 s, while the session starts); those a minute apart or less are one, with their worst |
 
 A gap (the machine asleep, the session off) ends what was running. A
