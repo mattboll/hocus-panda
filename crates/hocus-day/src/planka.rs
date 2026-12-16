@@ -10,6 +10,12 @@
 //! - **Move**: `PATCH /api/cards/{id}` with `listId` and `position`: the
 //!   top's (half the first's), or halfway between the card it goes after
 //!   and the next as last read, the last's + 65536 at the bottom (#1003).
+//! - **Notes** (#1016): a card's comments. Written with
+//!   `POST /api/cards/{id}/comments` (Planka 2) or `…/comment-actions`
+//!   (Planka 1), `{"text"}`. Read with `GET /api/cards/{id}/comments`, the
+//!   latest first, only for a card of the tasks' or the done column whose
+//!   `commentsTotal` changed since (Planka 2's; Planka 1 says none: its
+//!   notes shown are those written from here).
 //! - **Sign-in**: a token pasted from the server (Planka's `accessToken`
 //!   cookie, the server may sign in through SSO only, #425's amendment),
 //!   sent as a bearer token. Planka 2's web sessions pair it with an
@@ -34,8 +40,8 @@ use serde_json::{Value, json};
 
 use crate::{
     model::{
-        AccountId, BoardId, Caps, Column, ColumnId, Edit, NewCard, Place, Spot, Task, TaskBoard,
-        TaskId, after_position, name_key, sort_tasks,
+        AccountId, BoardId, Caps, Column, ColumnId, Edit, NOTES_READ, NewCard, Note, Place, Spot,
+        Task, TaskBoard, TaskId, after_position, name_key, sort_tasks,
     },
     secrets::{Secrets, Token},
     snapshot::Login,
@@ -380,6 +386,17 @@ pub struct Planka {
     trash: Option<String>,
     /// What the token's user may do on the board (#1015).
     caps: Caps,
+    /// Each card's `commentsTotal` as the board last said it (Planka 2).
+    comments: HashMap<String, u32>,
+    /// The notes read or written of each card, and the total they were
+    /// read at: read again when the board says another.
+    notes: HashMap<String, Noted>,
+}
+
+#[derive(Debug, Default)]
+struct Noted {
+    total: Option<u32>,
+    notes: Vec<Note>,
 }
 
 impl Planka {
@@ -398,6 +415,8 @@ impl Planka {
             labels: Vec::new(),
             trash: None,
             caps: Caps::BASIC,
+            comments: HashMap::new(),
+            notes: HashMap::new(),
         }
     }
 
@@ -522,6 +541,12 @@ impl KanbanSource for Planka {
             self.me.as_deref() == Some(m.user_id.0.as_str()) && m.role.as_deref() == Some("viewer")
         });
         self.caps = if viewer { Caps::NONE } else { Caps::ALL };
+        self.comments = answer
+            .included
+            .cards
+            .iter()
+            .filter_map(|c| Some((c.id.0.clone(), c.comments_total?)))
+            .collect();
         let mut card_labels: HashMap<String, Vec<String>> = HashMap::new();
         for cl in &answer.included.card_labels {
             if let Some((_, name)) = self.labels.iter().find(|(id, _)| *id == cl.label_id.0) {
@@ -701,6 +726,60 @@ impl KanbanSource for Planka {
             })?;
         }
         Ok(())
+    }
+
+    fn note(&mut self, card: &TaskId, text: &str, at: jiff::Timestamp) -> Result<Note> {
+        let path = if self.trash.is_some() {
+            format!("/api/cards/{card}/comments")
+        } else {
+            format!("/api/cards/{card}/comment-actions")
+        };
+        let body = json!({ "text": text });
+        let answer: Answer<Comment> = self.signed(|client, credentials| {
+            client.send("POST", &path, &body, credentials, Not::Gone)
+        })?;
+        let note = answer.item.note().unwrap_or_else(|| Note {
+            text: text.to_owned(),
+            at,
+        });
+        let noted = self.notes.entry(card.0.clone()).or_default();
+        noted.notes.insert(0, note.clone());
+        noted.notes.truncate(NOTES_READ);
+        Ok(note)
+    }
+
+    fn read_notes(&mut self, tasks: &mut [Task]) {
+        for task in tasks {
+            let id = task.id.0.clone();
+            let total = self.comments.get(&id).copied();
+            if total == Some(0) {
+                self.notes.remove(&id);
+                continue;
+            }
+            let known = self.notes.get(&id);
+            // Planka 1 says no total: the notes written from here.
+            let fresh = total.is_none() || known.is_some_and(|n| n.total == total);
+            if !fresh {
+                let path = format!("/api/cards/{id}/comments");
+                let read: Result<Items<Comment>> = self
+                    .signed(|client, credentials| client.get(&path, Some(credentials), Not::Found));
+                match read {
+                    Ok(read) => {
+                        let mut notes: Vec<Note> =
+                            read.items.into_iter().filter_map(Comment::note).collect();
+                        notes.sort_by_key(|n| std::cmp::Reverse(n.at));
+                        notes.truncate(NOTES_READ);
+                        self.notes.insert(id.clone(), Noted { total, notes });
+                    }
+                    Err(error) => {
+                        tracing::debug!(account = %self.account, card = id, %error, "a card's notes not read");
+                    }
+                }
+            }
+            if let Some(noted) = self.notes.get(&id) {
+                task.notes.clone_from(&noted.notes);
+            }
+        }
     }
 
     fn delete(&mut self, card: &TaskId) -> Result<()> {
@@ -1021,6 +1100,42 @@ struct Card {
     due_date: Option<String>,
     #[serde(default)]
     description: Option<String>,
+    /// Planka 2's count of its comments.
+    #[serde(default)]
+    comments_total: Option<u32>,
+}
+
+/// Planka's `{"items": […]}`.
+#[derive(Deserialize)]
+struct Items<T> {
+    items: Vec<T>,
+}
+
+/// A card's comment: Planka 2's, its `text`; Planka 1's comment action,
+/// its `data.text`.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Comment {
+    #[serde(default)]
+    text: Option<String>,
+    #[serde(default)]
+    data: Option<CommentData>,
+    #[serde(default)]
+    created_at: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct CommentData {
+    #[serde(default)]
+    text: Option<String>,
+}
+
+impl Comment {
+    fn note(self) -> Option<Note> {
+        let text = self.text.or(self.data.and_then(|d| d.text))?;
+        let at = self.created_at?.parse().ok()?;
+        Some(Note { text, at })
+    }
 }
 
 impl Card {

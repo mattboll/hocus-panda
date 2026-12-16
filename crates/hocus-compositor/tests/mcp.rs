@@ -2047,6 +2047,10 @@ fn the_tasks_right_a_looking_agent_and_the_hours_additions() -> anyhow::Result<(
             "edit_task",
             json!({ "id": "a", "title": "y", "intent": "x" }),
         ),
+        (
+            "note_task",
+            json!({ "id": "a", "text": "y", "intent": "x" }),
+        ),
     ] {
         let refused = other.tool(&mut bed.hp, tool, args)?;
         assert_eq!(refused["isError"], true, "{tool}: {refused}");
@@ -2298,5 +2302,92 @@ fn a_second_claim_on_a_held_task_is_refused_naming_the_first() -> anyhow::Result
     )?;
     assert_eq!(none["isError"], true, "{none}");
     assert_eq!(bed.hp.task_agents().len(), 1);
+    Ok(())
+}
+
+/// Spec #1003 §11 T3: `note_task` writes a line under the agent's name,
+/// kept with the task (the local list's file), read back by `get_task`
+/// and `list_tasks`; its toast says it cannot be undone. A `read` agent
+/// cannot note; an unknown task or an empty note is refused.
+#[test]
+fn a_note_is_kept_under_the_agents_name_and_read_back() -> anyhow::Result<()> {
+    let mut bed = bed_listing(true, TASKS, None, false, &["1920x1080"], Some(LOCAL))?;
+    let mut claude = mcp(&bed.hp, "Claude")?;
+    let noted = claude.tool(
+        &mut bed.hp,
+        "note_task",
+        json!({ "id": "a", "text": "PR #1022 ouverte,\n tests verts", "intent": "Je note où j'en suis" }),
+    )?;
+    assert_eq!(noted["isError"], false, "{noted}");
+    let said = "Claude · PR #1022 ouverte, tests verts";
+    assert_eq!(noted["structuredContent"]["note"]["text"], said, "{noted}");
+    assert!(
+        noted["structuredContent"]["note"]["at"].is_string(),
+        "{noted}"
+    );
+    let file = bed._dir.path().join("state/hocuspanda/tasks.json");
+    let note_of = |file: &Path| {
+        std::fs::read_to_string(file)
+            .ok()
+            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+            .map(|l| l["todo"][0]["notes"][0]["text"].clone())
+            .unwrap_or_default()
+    };
+    let kept = bed.hp.dispatch_until(WAIT, |_| note_of(&file) == said)?;
+    anyhow::ensure!(kept, "not kept: {:?}", bed.local()?);
+    // The toast: one task noted, nothing to undo.
+    let toasted = bed
+        .hp
+        .dispatch_until(WAIT, |hp| hp.mcp_shown().toast.is_some())?;
+    anyhow::ensure!(toasted, "no toast");
+    let toast = bed
+        .hp
+        .mcp_shown()
+        .toast
+        .ok_or_else(|| anyhow::anyhow!("gone"))?;
+    assert_eq!(toast.summary.tasks_noted, 1);
+    assert_eq!(toast.summary.task_title.as_deref(), Some("Relire la spec"));
+    assert!(!toast.undo);
+    // Read back, once the day's snapshot has it.
+    let until = std::time::Instant::now() + WAIT;
+    let read = loop {
+        let read = claude.tool(&mut bed.hp, "get_task", json!({ "id": "a" }))?;
+        if read["structuredContent"]["task"]["notes"][0]["text"] == said
+            || std::time::Instant::now() > until
+        {
+            break read;
+        }
+        bed.hp.dispatch(std::time::Duration::from_millis(50))?;
+    };
+    assert_eq!(
+        read["structuredContent"]["task"]["notes"][0]["text"], said,
+        "{read}"
+    );
+    let listed = claude.tool(&mut bed.hp, "list_tasks", json!({}))?;
+    assert_eq!(
+        listed["structuredContent"]["tasks"][0]["note"]["text"], said,
+        "{listed}"
+    );
+    assert!(
+        listed["structuredContent"]["tasks"][1]["note"].is_null(),
+        "{listed}"
+    );
+    // A looking agent reads but does not note; nor is a task that is not.
+    let mut looker = mcp(&bed.hp, "Looker")?;
+    let refused = looker.tool(
+        &mut bed.hp,
+        "note_task",
+        json!({ "id": "a", "text": "x", "intent": "x" }),
+    )?;
+    assert_eq!(refused["isError"], true, "{refused}");
+    for args in [
+        json!({ "id": "zz", "text": "x", "intent": "x" }),
+        json!({ "id": "a", "text": "  ", "intent": "x" }),
+    ] {
+        let refused = claude.tool(&mut bed.hp, "note_task", args)?;
+        assert_eq!(refused["isError"], true, "{refused}");
+    }
+    let notes = bed.local()?["todo"][0]["notes"].clone();
+    assert_eq!(notes.as_array().map(Vec::len), Some(1), "{notes}");
     Ok(())
 }

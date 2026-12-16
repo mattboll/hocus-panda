@@ -64,6 +64,10 @@ struct Board {
     /// bodies.
     asked: Vec<(String, Value)>,
     next: u64,
+    /// Its cards' comments (card, text, time), the oldest first; how many
+    /// times a card's were read.
+    comments: Vec<(String, String, String)>,
+    comments_read: u32,
 }
 
 impl Board {
@@ -88,7 +92,7 @@ impl Board {
             "dueDate": card.due,
             "isDueCompleted": false,
             "stopwatch": null,
-            "commentsTotal": 0,
+            "commentsTotal": self.comments.iter().filter(|c| c.0 == card.id).count(),
             "isClosed": false,
             "listChangedAt": "2026-11-01T09:00:00.000Z",
             "createdAt": "2026-11-01T09:00:00.000Z",
@@ -229,6 +233,8 @@ impl Fake {
             card_labels: Vec::new(),
             asked: Vec::new(),
             next: 0,
+            comments: Vec::new(),
+            comments_read: 0,
         }));
         let served = board.clone();
         std::thread::Builder::new()
@@ -485,6 +491,34 @@ fn answer(
                 return not_found("Card label not found");
             }
             (200, json!({"item": {"cardId": id, "labelId": label}}))
+        }
+        ("POST", ["api", "cards", id, "comments"]) => {
+            board
+                .asked
+                .push((format!("POST /api/cards/{id}/comments"), body.clone()));
+            let Some(text) = body["text"].as_str() else {
+                return (400, json!({"code": "E_MISSING_OR_INVALID_PARAMS"}));
+            };
+            board.next += 1;
+            let at = format!("2026-11-04T14:{:02}:00.000Z", board.next);
+            board
+                .comments
+                .push(((*id).to_owned(), text.to_owned(), at.clone()));
+            (
+                200,
+                json!({"item": {"id": format!("m{}", board.next), "cardId": id, "userId": "100", "text": text, "createdAt": at, "updatedAt": null}}),
+            )
+        }
+        ("GET", ["api", "cards", id, "comments"]) => {
+            board.comments_read += 1;
+            let items: Vec<Value> = board
+                .comments
+                .iter()
+                .rev()
+                .filter(|c| c.0 == *id)
+                .map(|c| json!({"id": "m", "cardId": c.0, "userId": "100", "text": c.1, "createdAt": c.2, "updatedAt": null}))
+                .collect();
+            (200, json!({"items": items, "included": {"users": []}}))
         }
         ("DELETE", ["api", "cards", id]) => {
             board
@@ -1056,7 +1090,7 @@ fn rename_due_project_and_delete_are_one_call_each() -> anyhow::Result<()> {
     let fake = sprint()?;
     let mut run = start(&planka(&fake, ""), Some(TOKEN))?;
     let read = run.until(fresh)?;
-    // A board this user edits: everything offered, notes aside (T3).
+    // A board this user edits: everything offered.
     assert!(read.caps.rename && read.caps.due && read.caps.project && read.caps.delete);
 
     run.change(Change::Edit {
@@ -1196,5 +1230,55 @@ fn a_refused_edit_is_put_back_and_dropped() -> anyhow::Result<()> {
         tasks.dropped[0].refused,
         Some(SourceError::Refused(_))
     ));
+    Ok(())
+}
+
+/// #1016: a note is one comment on its card, shown at once; a comment
+/// written elsewhere is read when the board's count says so, and only
+/// then; the last 5, the latest first.
+#[test]
+fn a_note_is_a_comment_and_comments_are_read_when_their_count_changes() -> anyhow::Result<()> {
+    let fake = sprint()?;
+    let mut run = start(&planka(&fake, ""), Some(TOKEN))?;
+    let read = run.until(fresh)?;
+    assert!(read.caps.note);
+    assert_eq!(fake.with(|b| b.comments_read), 0, "no comment, none read");
+    run.change(Change::Note {
+        task: TaskId::new("c1"),
+        text: "Claude · PR ouverte".to_owned(),
+    });
+    let noted = run.until(|s| s.pending.is_empty() && s.tasks[0].notes.len() == 1)?;
+    assert_eq!(noted.tasks[0].notes[0].text, "Claude · PR ouverte");
+    let asked = fake.asked();
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert_eq!(asked[0].0, "POST /api/cards/c1/comments");
+    assert_eq!(asked[0].1["text"], "Claude · PR ouverte");
+    // Six comments on c2 from elsewhere: its last 5 read, once.
+    fake.with(|b| {
+        for n in 1..=6 {
+            let at = format!("2026-11-03T09:0{n}:00.000Z");
+            b.comments.push(("c2".to_owned(), format!("Vu {n}"), at));
+        }
+    });
+    run.workers.refresh();
+    let read = run.until(|s| fresh(s) && s.tasks[1].notes.len() == 5)?;
+    let notes: Vec<&str> = read.tasks[1]
+        .notes
+        .iter()
+        .map(|n| n.text.as_str())
+        .collect();
+    assert_eq!(notes, ["Vu 6", "Vu 5", "Vu 4", "Vu 3", "Vu 2"]);
+    assert_eq!(read.tasks[0].notes[0].text, "Claude · PR ouverte");
+    let reads = fake.with(|b| b.comments_read);
+    run.workers.refresh();
+    run.until(fresh)?;
+    run.workers.refresh();
+    let again = run.until(fresh)?;
+    assert_eq!(
+        fake.with(|b| b.comments_read),
+        reads,
+        "read again unchanged"
+    );
+    assert_eq!(again.tasks[1].notes.len(), 5);
     Ok(())
 }

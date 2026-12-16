@@ -1,8 +1,9 @@
 //! The user's tasks' tools (#1015, docs/design/mcp.md "Tasks"):
 //! `list_tasks`, `get_task`, `add_task`, `tick_task`, `untick_task`,
 //! `move_task` and `edit_task`; `claim_task` and `release_task` (#1016),
-//! whose link the compositor keeps ([`crate::task_agents`]). No deleting:
-//! that is the user's.
+//! whose link the compositor keeps ([`crate::task_agents`]), and
+//! `note_task`, a line on the task under the agent's name, never undone.
+//! No deleting: that is the user's.
 //!
 //! The shell holds the tasks (the day's tasks' account): the loop checks
 //! the right and the hour's additions, shows, journals and undoes as for
@@ -14,7 +15,9 @@
 
 use std::time::{Duration, Instant};
 
-use hocus_agents::mcp::{ADDS_AN_HOUR, Call, MAX_DESCRIPTION, MAX_TASKS, MAX_TITLE, TASKS, TaskAt};
+use hocus_agents::mcp::{
+    ADDS_AN_HOUR, Call, MAX_DESCRIPTION, MAX_NOTE, MAX_TASKS, MAX_TITLE, TASKS, TaskAt,
+};
 use hocus_link::{McpKind, McpSaid, TaskDue, TaskTo, TasksAnswer, TasksAsk, ToShell};
 use serde_json::Value;
 use smithay::reexports::calloop::{
@@ -62,6 +65,16 @@ fn title(text: &str) -> Result<String, String> {
     match line.chars().count() {
         0 => Err("a task needs a title".to_owned()),
         n if n > MAX_TITLE => Err(format!("a title is {MAX_TITLE} characters at most")),
+        _ => Ok(line),
+    }
+}
+
+/// A note as it goes in: one line, not empty, not too long.
+fn note(text: &str) -> Result<String, String> {
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    match line.chars().count() {
+        0 => Err("note_task: say what you note".to_owned()),
+        n if n > MAX_NOTE => Err(format!("a note is {MAX_NOTE} characters at most")),
         _ => Ok(line),
     }
 }
@@ -125,6 +138,10 @@ pub(super) fn ask_of(call: &Call, project: Option<String>) -> Result<TasksAsk, S
         }
         Call::ClaimTask(c) => TasksAsk::Claim { id: c.id.clone() },
         Call::ReleaseTask(c) => TasksAsk::Release { id: c.id.clone() },
+        Call::NoteTask(c) => TasksAsk::Note {
+            id: c.id.clone(),
+            text: note(&c.text)?,
+        },
         _ => return Err("not a tool of the tasks".to_owned()),
     })
 }
@@ -392,6 +409,7 @@ impl State {
                                 + s.tasks_edited
                                 + s.tasks_claimed
                                 + s.tasks_released
+                                + s.tasks_noted
                                 == 0;
                             // One project for the whole request, else none
                             // said; a title only for a request of one task.
@@ -410,6 +428,7 @@ impl State {
                                 Call::MoveTask(_) => s.tasks_moved += count,
                                 Call::ClaimTask(_) => s.tasks_claimed += count,
                                 Call::ReleaseTask(_) => s.tasks_released += count,
+                                Call::NoteTask(_) => s.tasks_noted += count,
                                 _ => s.tasks_edited += count,
                             }
                             request.before.tasks.extend(before);
@@ -476,5 +495,18 @@ mod tests {
         assert!(check(&nothing).is_err());
         let late = Call::of("add_task", &json!({ "title": "a", "due": "vendredi" })).unwrap();
         assert!(check(&late).is_err());
+        let noted = Call::of("note_task", &json!({ "id": "3", "text": " PR\n ouverte " })).unwrap();
+        assert_eq!(
+            ask_of(&noted, None),
+            Ok(TasksAsk::Note {
+                id: "3".into(),
+                text: "PR ouverte".into(),
+            })
+        );
+        let blank = Call::of("note_task", &json!({ "id": "3", "text": " " })).unwrap();
+        assert!(check(&blank).is_err());
+        let long = "a".repeat(MAX_NOTE + 1);
+        let long = Call::of("note_task", &json!({ "id": "3", "text": long })).unwrap();
+        assert!(check(&long).is_err());
     }
 }

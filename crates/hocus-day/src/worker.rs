@@ -472,6 +472,22 @@ impl Worker {
                 self.snapshot.tasks = columns.into_values().next().unwrap_or_default();
                 labelled.or(Ok(()))
             }
+            Change::Note { task, text } => {
+                let note = source.note(task, text, self.clock.now().timestamp())?;
+                // Shown so until the next read.
+                for t in self
+                    .snapshot
+                    .tasks
+                    .iter_mut()
+                    .chain(&mut self.snapshot.done)
+                    .filter(|t| t.id == *task)
+                {
+                    if !t.notes.contains(&note) {
+                        t.notes.insert(0, note.clone());
+                    }
+                }
+                Ok(())
+            }
             Change::Delete { task } => {
                 source.delete(task)?;
                 self.snapshot.tasks.retain(|t| t.id != *task);
@@ -1013,6 +1029,8 @@ fn read_tasks(
     let mut done = source.cards(&columns.done.id)?;
     sort_tasks(&mut done);
     done.truncate(crate::snapshot::DONE_KEPT);
+    source.read_notes(&mut tasks);
+    source.read_notes(&mut done);
     Ok((board, columns, tasks, done))
 }
 

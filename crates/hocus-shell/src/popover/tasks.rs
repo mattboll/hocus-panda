@@ -252,16 +252,22 @@ enum DetailRow {
     Planka,
 }
 
-/// Words of a detail's row, and the address they open if a link's.
+/// Words of a detail's row, and the address they open if a link's;
+/// `by`: a note's author, in the agents' violet.
 #[derive(Debug, Clone, PartialEq)]
 struct Piece {
     text: String,
     link: Option<String>,
+    by: bool,
 }
 
 impl DetailRow {
     fn plain(text: String) -> Self {
-        Self::Text(vec![Piece { text, link: None }])
+        Self::Text(vec![Piece {
+            text,
+            link: None,
+            by: false,
+        }])
     }
 
     /// For the log: a link's words between `<>`.
@@ -322,11 +328,13 @@ fn detail_text(paragraph: &str, room: f32, width: impl Fn(&str) -> f32) -> Vec<V
                     pieces.push(Piece {
                         text: paragraph[at..from].to_owned(),
                         link: None,
+                        by: false,
                     });
                 }
                 pieces.push(Piece {
                     text: paragraph[from..to].to_owned(),
                     link: Some(paragraph[link.clone()].to_owned()),
+                    by: false,
                 });
                 at = to;
             }
@@ -334,6 +342,7 @@ fn detail_text(paragraph: &str, room: f32, width: impl Fn(&str) -> f32) -> Vec<V
                 pieces.push(Piece {
                     text: paragraph[at..row.end].to_owned(),
                     link: None,
+                    by: false,
                 });
             }
             pieces
@@ -343,7 +352,8 @@ fn detail_text(paragraph: &str, room: f32, width: impl Fn(&str) -> f32) -> Vec<V
 
 /// Task `id`'s detail, read only (spec §3.5): its description (3 rows,
 /// then "Plus", unless shown whole), its links clickable, its due date,
-/// its project, "Ouvrir dans Planka" on a Planka board.
+/// its project, its latest note (#1016), "Ouvrir dans Planka" on a Planka
+/// board.
 fn detail_rows(id: &TaskId, words: Words) -> Vec<DetailRow> {
     let Some(task) = tasks::task(id) else {
         return Vec::new();
@@ -371,8 +381,57 @@ fn detail_rows(id: &TaskId, words: Words) -> Vec<DetailRow> {
     if let Some(project) = task.labels.first() {
         rows.push(DetailRow::plain(words.detail_project(project)));
     }
+    if let Some(note) = task.notes.first() {
+        rows.extend(
+            note_rows(note, &wall, words, title_room(), |t| {
+                kit::measure(t, DETAIL_TEXT, MANROPE)
+            })
+            .into_iter()
+            .map(DetailRow::Text),
+        );
+    }
     if tasks::card_address(&Key::Task(id.clone())).is_some() {
         rows.push(DetailRow::Planka);
+    }
+    rows
+}
+
+/// A note as its detail's rows say it (the s1003 mockup): "Claude · PR
+/// ouverte · 14:32", its author in the agents' violet, its links
+/// clickable; its time of day today, else its day.
+fn note_rows(
+    note: &hocus_day::model::Note,
+    wall: &jiff::Zoned,
+    words: Words,
+    room: f32,
+    width: impl Fn(&str) -> f32,
+) -> Vec<Vec<Piece>> {
+    use hocus_day::due::Said;
+    let at = note.at.to_zoned(wall.time_zone().clone());
+    let when = match hocus_day::due::said(note.at, wall) {
+        Said::Today => at.strftime("%H:%M").to_string(),
+        Said::Yesterday => words.due(Said::Yesterday),
+        _ => words.due(Said::Date {
+            day: at.day(),
+            month: at.month(),
+        }),
+    };
+    let (by, _) = note.by();
+    let line = format!("{} · {when}", note.text);
+    let mut rows = detail_text(&line, room, width);
+    if let (Some(by), Some(first)) = (by, rows.first_mut())
+        && let Some(piece) = first.first_mut()
+        && piece.link.is_none()
+        && let Some(rest) = piece.text.strip_prefix(by)
+    {
+        let rest = Piece {
+            text: rest.to_owned(),
+            link: None,
+            by: false,
+        };
+        piece.text = by.to_owned();
+        piece.by = true;
+        first.insert(1, rest);
     }
     rows
 }
@@ -1644,6 +1703,9 @@ fn detail_rows_of<'a>(
                             focus,
                         )
                     }
+                    None if p.by => {
+                        said(p.text, DETAIL_TEXT, MANROPE_BOLD, tasks::draw::AGENT).into()
+                    }
                     None => said(p.text, DETAIL_TEXT, MANROPE, DIM.get()).into(),
                 }))
                 .into(),
@@ -2420,6 +2482,44 @@ mod tests {
         assert!(
             linked.iter().filter(|l| **l == whole).count() >= 2,
             "{rows:?}"
+        );
+    }
+
+    #[test]
+    fn a_note_says_its_author_apart_and_its_time_or_its_day() {
+        let wall: jiff::Zoned = "2026-12-16T15:00:00[UTC]".parse().unwrap();
+        let words = Words::new(crate::clock::time::Lang::French);
+        let note = |text: &str, at: &str| hocus_day::model::Note {
+            text: text.to_owned(),
+            at: at.parse().unwrap(),
+        };
+        let said = |rows: Vec<Vec<Piece>>| -> Vec<(String, bool)> {
+            rows.into_iter().flatten().map(|p| (p.text, p.by)).collect()
+        };
+        let today = note_rows(
+            &note("Claude · PR ouverte", "2026-12-16T14:32:00Z"),
+            &wall,
+            words,
+            1000.0,
+            |t| t.chars().count() as f32,
+        );
+        assert_eq!(
+            said(today),
+            [
+                ("Claude".to_owned(), true),
+                (" · PR ouverte · 14:32".to_owned(), false)
+            ]
+        );
+        let older = note_rows(
+            &note("vu sur le téléphone", "2026-12-12T09:00:00Z"),
+            &wall,
+            words,
+            1000.0,
+            |t| t.chars().count() as f32,
+        );
+        assert_eq!(
+            said(older),
+            [("vu sur le téléphone · 12 déc.".to_owned(), false)]
         );
     }
     use crate::tasks::Line;

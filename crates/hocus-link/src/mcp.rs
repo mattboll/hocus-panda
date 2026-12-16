@@ -269,6 +269,9 @@ pub struct McpSummary {
     pub tasks_claimed: u32,
     #[serde(default)]
     pub tasks_released: u32,
+    /// Noted on (#1016): never undone.
+    #[serde(default)]
+    pub tasks_noted: u32,
     #[serde(default, serialize_with = "tidy::maybe_name")]
     pub tasks_project: Option<String>,
     #[serde(default)]

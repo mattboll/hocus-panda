@@ -82,6 +82,11 @@ pub enum TasksAsk {
     Release {
         id: String,
     },
+    /// A line written on it (#1016), on one line, under the agent's name.
+    Note {
+        id: String,
+        text: String,
+    },
 }
 
 /// A task as it was before an agent changed it, for « Annuler ».

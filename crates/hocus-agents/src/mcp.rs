@@ -455,6 +455,8 @@ pub const MAX_TITLE: usize = 200;
 pub const MAX_DESCRIPTION: usize = 4_000;
 /// Tasks an agent may add in an hour (spec #1003 §5).
 pub const ADDS_AN_HOUR: usize = 20;
+/// A note's length at most, in characters (#1016).
+pub const MAX_NOTE: usize = 1_000;
 
 /// The user's tasks (#1015, docs/design/mcp.md "Tasks").
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -530,6 +532,16 @@ pub struct ClaimTask {
     /// the agent, to find the agent's session it runs under.
     #[serde(default)]
     pub from: Vec<u32>,
+}
+
+/// A line an agent writes on a task (#1016): where it stands.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NoteTask {
+    pub id: String,
+    pub text: String,
+    #[serde(default)]
+    pub intent: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -639,6 +651,7 @@ pub enum Call {
     EditTask(EditTask),
     ClaimTask(ClaimTask),
     ReleaseTask(ClaimTask),
+    NoteTask(NoteTask),
 }
 
 impl Call {
@@ -680,6 +693,7 @@ impl Call {
                 | Self::EditTask(_)
                 | Self::ClaimTask(_)
                 | Self::ReleaseTask(_)
+                | Self::NoteTask(_)
         )
     }
 
@@ -697,6 +711,7 @@ impl Call {
                 | Self::EditTask(_)
                 | Self::ClaimTask(_)
                 | Self::ReleaseTask(_)
+                | Self::NoteTask(_)
         )
     }
 
@@ -707,6 +722,7 @@ impl Call {
             Self::ClaimTask(c) | Self::ReleaseTask(c) => Some(&c.id),
             Self::MoveTask(c) => Some(&c.id),
             Self::EditTask(c) => Some(&c.id),
+            Self::NoteTask(c) => Some(&c.id),
             _ => None,
         }
     }
@@ -763,7 +779,8 @@ impl Call {
             | Self::MoveTask(_)
             | Self::EditTask(_)
             | Self::ClaimTask(_)
-            | Self::ReleaseTask(_) => vec![Right::Tasks],
+            | Self::ReleaseTask(_)
+            | Self::NoteTask(_) => vec![Right::Tasks],
             _ => Vec::new(),
         }
     }
@@ -809,6 +826,7 @@ impl Call {
             Self::MoveTask(c) => c.intent.as_deref(),
             Self::EditTask(c) => c.intent.as_deref(),
             Self::ClaimTask(c) | Self::ReleaseTask(c) => c.intent.as_deref(),
+            Self::NoteTask(c) => c.intent.as_deref(),
             _ => None,
         }
     }
@@ -851,6 +869,7 @@ impl Call {
             Self::EditTask(_) => "edit_task",
             Self::ClaimTask(_) => "claim_task",
             Self::ReleaseTask(_) => "release_task",
+            Self::NoteTask(_) => "note_task",
         }
     }
 }

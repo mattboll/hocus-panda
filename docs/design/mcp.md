@@ -346,13 +346,14 @@ deleting is the user's.
 
 | Tool | Arguments | Result |
 |---|---|---|
-| `list_tasks` | `project` (a name; `""`: those of none; left out: all), `column` (`todo`, the default, `doing`, `done`), `due_before` (a date or RFC 3339), `limit` (50, at most 200) | `tasks`, in the user's order: `id`, `title`, `due` (RFC 3339), `project`, `position` (from 1), `url` (its card's page, when the source has one: Planka's) |
-| `get_task` | `id` | `task`, its `description` whole |
+| `list_tasks` | `project` (a name; `""`: those of none; left out: all), `column` (`todo`, the default, `doing`, `done`), `due_before` (a date or RFC 3339), `limit` (50, at most 200) | `tasks`, in the user's order: `id`, `title`, `due` (RFC 3339), `project`, `position` (from 1), `url` (its card's page, when the source has one: Planka's), `note` (its latest: `text`, `at`) |
+| `get_task` | `id` | `task`, its `description` whole, its last 5 `notes` |
 | `add_task` | `title` (200), `description` (4,000), `due`, `project` (left out: the project of the desktop of the window `hocus mcp` runs in; `""`: none), `at` (`bottom`, the default, or `top`), `intent` | `task`, once its card is made |
 | `tick_task` / `untick_task` | `id`, `intent` | `ticked` / `unticked` (back where it was) |
 | `move_task` | `id`, `after` (a task's id) or `at` (`top`, `bottom`), `intent` | its new `position` |
 | `edit_task` | `id`, any of `title`, `description`, `due` (`null` takes it off), `project` (`""`: none), `intent` | `before`, `after` |
 | `claim_task` / `release_task` (#1016) | `id`, `intent` | `task`; refused when another agent holds it, naming it / when the caller does not |
+| `note_task` (#1016) | `id`, `text` (1,000, on one line), `intent` | `note`: its `text` (the agent's name, ` · `, the words) and `at` |
 
 - **The right**: `tasks`, a check box of the agent's card (Settings ›
   Act on the desktop, "Tasks"), off by default. Without it every one of
@@ -420,7 +421,20 @@ deleting is the user's.
   another lets the first go. The shell is told each agent's task
   (`agents-on-tasks`, after the agents' line); the agent's row names the
   task instead of its folder. The toast says "a pris « … »". Not built
-  yet: undoing a claim, "En cours", `note_task`, the panda on the line.
+  yet: undoing a claim, "En cours".
+- **Notes (#1016, as built)**: `note_task` writes a line on a task, to
+  do or done, under the agent's name ("Claude · PR #1022 ouverte"); no
+  claim is needed. Planka keeps it as a comment of the card
+  (`POST /api/cards/{id}/comments`, Planka 1's `…/comment-actions`); the
+  local list in its task's `notes`. Planka's are read back
+  (`GET /api/cards/{id}/comments`, the last 5) only for a card of the
+  tasks' or the done column whose `commentsTotal` changed since the last
+  read; Planka 1 gives no count, so its notes shown are those written
+  from here. The task's detail shows the latest under its project: the
+  author in the agents' violet, the words, its time today ("14:32"), else
+  its day. The toast says "a noté sur « … »" and that it cannot be undone;
+  the journal "noté sur 1 tâche". A note refused for want of the server is
+  kept and sent again, as a move is.
 
 ## The journal
 
