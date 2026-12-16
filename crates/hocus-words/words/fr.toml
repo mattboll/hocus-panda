@@ -2983,6 +2983,12 @@ detail_due = "Échéance : {when}"
 detail_project = "Projet : {name}"
 rename_field = "Renommer la tâche"
 added_by = "Ajoutée par {agent} · {at}"
+go_to_agent = "Aller à {who} · {name}"
+agent_works_on_it = "{who} y travaille"
+agent_waits_for_you = "{who} t’attend"
+agent_is_stuck = "{who} est bloqué"
+agent_is_done = "{who} a fini"
+agent_rests = "{who} se repose"
 
 [shell.weather]
 weather = "Météo"

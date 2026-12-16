@@ -2474,6 +2474,32 @@ impl Words {
         txt::added_by(self.lang, txt::AddedBy { agent, at })
     }
 
+    /// A task's agent's panda's name (spec #1003 §8): "Aller à Claude ·
+    /// hocus-site".
+    pub fn go_to_agent(self, on: &agents::OnIt) -> String {
+        txt::go_to_agent(
+            self.lang,
+            txt::GoToAgent {
+                who: &on.who,
+                name: &on.name,
+            },
+        )
+    }
+
+    /// How a task's agent is said (spec #1003 §4.2): "Claude y
+    /// travaille", "Claude t'attend".
+    pub fn agent_on_it(self, on: &agents::OnIt) -> String {
+        use crate::agents::Look;
+        let who = on.who.as_str();
+        match on.look {
+            Look::Working => txt::agent_works_on_it(self.lang, who),
+            Look::Waiting => txt::agent_waits_for_you(self.lang, who),
+            Look::Stuck => txt::agent_is_stuck(self.lang, who),
+            Look::ToSee | Look::News => txt::agent_is_done(self.lang, who),
+            Look::Background | Look::Resting => txt::agent_rests(self.lang, who),
+        }
+    }
+
     pub fn already_first(self) -> &'static str {
         txt::ALREADY_FIRST.get(self.lang)
     }

@@ -636,6 +636,12 @@ fn row_dot(look: Look) -> Option<Color> {
     }
 }
 
+/// The colour of a row's word for its state, as a task's line says its
+/// agent's (#1016).
+pub fn mood_ink(look: Look) -> Color {
+    colours(look).0
+}
+
 /// A row's tint and its word's colour. Under high contrast, no tint: the
 /// word in the state's colour at 7:1, and a bar on the row's left
 /// ([`CONTRAST_BAR`]).

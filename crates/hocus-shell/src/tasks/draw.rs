@@ -167,6 +167,9 @@ struct Row {
     /// Its due date at its first row's right, only when late, today or
     /// tomorrow (spec §3.3: the group's lines keep their room for titles).
     due: Option<Said>,
+    /// The agent working on it, its panda before the due date (spec
+    /// #1003 §4.2).
+    agent: Option<Box<super::agents::OnIt>>,
     top: f32,
     /// Its height now (less while it closes), and at rest.
     height: f32,
@@ -279,6 +282,20 @@ fn wrap_beside(
 /// title.
 const DUE_TEXT: f32 = 11.0;
 const DUE_GAP: f32 = 8.0;
+/// A task's agent's panda at its first row's right, before the due date:
+/// 20 px, 6 px from the title (spec #1003 §4.2).
+const PANDA: f32 = 20.0;
+const PANDA_GAP: f32 = 6.0;
+
+/// Where row `row`'s agent's panda is in the group, if it has one.
+fn panda_rect(row: &Row) -> Option<Rectangle> {
+    row.agent.as_ref()?;
+    let due = row.due.map_or(0.0, |d| due_width(d) + DUE_GAP);
+    Some(Rectangle::new(
+        Point::new(WIDTH - due - PANDA, row.top + (LINE - PANDA) / 2.0),
+        Size::new(PANDA, PANDA),
+    ))
+}
 
 /// What of `line`'s due date the group shows: late, today, tomorrow.
 fn bar_due(line: &super::Line) -> Option<Said> {
@@ -357,7 +374,11 @@ fn lay_out(
             continue;
         }
         let due = bar_due(line);
-        let first = room - due.map_or(0.0, |d| due_width(d) + DUE_GAP) - mark_room(&line.key);
+        let agent = super::agents::on_it(&line.key).map(Box::new);
+        let first = room
+            - due.map_or(0.0, |d| due_width(d) + DUE_GAP)
+            - mark_room(&line.key)
+            - agent.as_ref().map_or(0.0, |_| PANDA + PANDA_GAP);
         let (shown, cut) = title_rows(&line.title, room, first, Some(TITLE_ROWS), |t| {
             width(t, TITLE)
         });
@@ -382,6 +403,7 @@ fn lay_out(
             shown,
             cut,
             due,
+            agent,
             top: y,
             height,
             full,
@@ -1276,6 +1298,9 @@ impl Group {
         let boxes = laid.rows.iter().filter(|r| r.acts());
         for (slot, row) in (0..=u8::MAX).zip(boxes) {
             items.push((Item::Task(slot), at(button_rect(row.top))));
+            if let (Some(on), Some(rect)) = (&row.agent, panda_rect(row)) {
+                items.push((Item::TaskAgent(on.id), at(rect)));
+            }
         }
         if let Some((_, rect)) = &laid.more {
             items.push((Item::TasksMore, at(*rect)));
@@ -1468,6 +1493,8 @@ impl Group {
             || (state.lines.lines.iter())
                 .any(|l| super::agents::tint(&l.key).is_some_and(|t| t.goes(now)))
             || state.sent.is_some()
+            || (state.laid.rows.iter())
+                .any(|r| r.agent.as_ref().is_some_and(|a| a.panda.moves(now)))
     }
 
     /// The hand on the group, at `at` on a surface of `size`: a press on a
@@ -1715,7 +1742,15 @@ impl Group {
                 let due = r
                     .due
                     .map_or(String::new(), |d| format!(" ({})", due_words(d)));
-                format!("{}{}{due}", r.shown.len(), if r.cut { "…" } else { "" })
+                let agent = r
+                    .agent
+                    .as_ref()
+                    .map_or(String::new(), |a| format!(" <{}>", a.said(self.words.lang)));
+                format!(
+                    "{}{}{due}{agent}",
+                    r.shown.len(),
+                    if r.cut { "…" } else { "" }
+                )
             })
             .collect();
         let field = laid.field.map_or(0, |f| {
@@ -2031,6 +2066,14 @@ impl Group {
                         ),
                     ));
                 }
+                if let (Some(on), Some(place)) = (&row.agent, panda_rect(row)) {
+                    // `o` is the row's top left; the rect, the group's.
+                    let place = Rectangle::new(
+                        Point::new(o.x + place.x, o.y + place.y - row.top),
+                        place.size(),
+                    );
+                    on.panda.draw(f, place, Instant::now(), a);
+                }
             }
         }
     }
@@ -2074,6 +2117,16 @@ impl Items for Group {
                     let ticked = row.is_some_and(|r| r.look.ticked());
                     Control::new(item, rect, Role::CheckBox, title, BUTTON_RADIUS)
                         .node(|n| n.checked(ticked))
+                }
+                // "Aller à Claude · hocus-site", said "Claude y travaille".
+                Item::TaskAgent(id) => {
+                    let on = boxes
+                        .iter()
+                        .find_map(|r| r.agent.as_ref().filter(|a| a.id == id));
+                    let name = on.map(|a| self.words.go_to_agent(a)).unwrap_or_default();
+                    let state = on.map(|a| self.words.agent_on_it(a)).unwrap_or_default();
+                    Control::new(item, rect, Role::Button, name, PANDA / 2.0)
+                        .node(|n| n.describe(state))
                 }
                 Item::Tasks => {
                     Control::new(item, rect, Role::Button, said.tasks(open), MINI_RADIUS)

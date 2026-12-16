@@ -1324,7 +1324,7 @@ fn acts(bar: String, item: Item, rect: Rectangle) -> Option<Effect> {
             to: DesktopTo::At(index),
         }),
         Item::Decline => Some(Effect::Decline),
-        Item::Agent(id) => Some(Effect::GoToAgent { id, bar, row: rect }),
+        Item::Agent(id) | Item::TaskAgent(id) => Some(Effect::GoToAgent { id, bar, row: rect }),
         Item::Menu => Some(Effect::ToggleLauncher(bar)),
         Item::Tray(key) => Some(Effect::TrayMenu { bar, key, rect }),
         Item::Calendar => None,

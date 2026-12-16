@@ -96,6 +96,14 @@ const MONO_PAD: f32 = 4.0;
 const MONO_RADIUS: f32 = 4.0;
 const MONO_FILL: crate::theme::Ink =
     crate::theme::Ink::Dark(iced::Color::from_rgba8(255, 255, 255, 0.08));
+/// The agent working on a task, on the row under its title (spec #1003
+/// §4.2), which then shows without a monogram too: its panda 24 px, 6 px
+/// after the monogram, then "Claude · au travail" 6 px after it, 11.5 px
+/// bold in its mood's colour; a 28 px row.
+const AGENT_ROW: f32 = 28.0;
+const AGENT_PANDA: f32 = 24.0;
+const AGENT_GAP: f32 = 6.0;
+const AGENT_TEXT: f32 = 11.5;
 const ADD: Size = Size::new(22.0, 18.0);
 const ADD_OUT: f32 = 4.0;
 const ADD_RADIUS: f32 = 6.0;
@@ -154,6 +162,9 @@ pub enum Target {
     Project(usize),
     /// "Donner à ▸"'s agents, by their place in it.
     Agent(usize),
+    /// The panda of the agent working on a line's task: it goes to the
+    /// agent's window.
+    Panda(Key),
 }
 
 impl Target {
@@ -164,6 +175,7 @@ impl Target {
             Self::Box(Key::Adding(n)) => format!("tasks:Adding({n:?})"),
             Self::Title(Key::Task(id)) => format!("tasks:Title({})", id.as_str()),
             Self::Undo(Key::Task(id)) => format!("tasks:Undo({})", id.as_str()),
+            Self::Panda(Key::Task(id)) => format!("tasks:Panda({})", id.as_str()),
             Self::DoneBox(id) => format!("tasks:Done({})", id.as_str()),
             target => format!("tasks:{target:?}"),
         }
@@ -482,12 +494,11 @@ fn heights(lines: &Lines) -> Vec<f32> {
             } else {
                 0.0
             };
-            let mono = if mono_of(l, projects.as_deref()).is_some() {
-                MONO_ROW
-            } else {
-                0.0
-            };
-            line_height(rows_of(l).len()) + mono + more
+            let under = under_height(
+                mono_of(l, projects.as_deref()).is_some(),
+                agent_of(l).is_some(),
+            );
+            line_height(rows_of(l).len()) + under + more
         })
         .collect()
 }
@@ -520,12 +531,103 @@ fn mono_chip<'a>(mono: String) -> El<'a> {
         .into()
 }
 
-/// A project's monogram on its row under a title.
-fn mono_row<'a>(mono: String) -> El<'a> {
-    row![gap(BUTTON + TITLE_GAP), mono_chip(mono)]
-        .height(MONO_ROW)
-        .align_y(Vertical::Center)
-        .into()
+/// The row under a title's height: its agent's, else its monogram's.
+fn under_height(mono: bool, agent: bool) -> f32 {
+    match (mono, agent) {
+        (_, true) => AGENT_ROW,
+        (true, false) => MONO_ROW,
+        (false, false) => 0.0,
+    }
+}
+
+/// The agent working on line `line`'s task, if one does.
+fn agent_of(line: &tasks::Line) -> Option<tasks::agents::OnIt> {
+    if line.look == Look::Deleted {
+        return None;
+    }
+    tasks::agents::on_it(&line.key)
+}
+
+/// The row under a title: its project's monogram, its agent's panda and
+/// how the agent is (spec #1003 §3.8, §4.2).
+fn under_row<'a>(
+    mono: Option<String>,
+    agent: Option<tasks::agents::OnIt>,
+    words: Words,
+    focus: Option<&Target>,
+    key: &Key,
+) -> El<'a> {
+    let height = under_height(mono.is_some(), agent.is_some());
+    let mut under = row![gap(BUTTON + TITLE_GAP)];
+    let mono_shows = mono.is_some();
+    if let Some(mono) = mono {
+        under = under.push(mono_chip(mono));
+    }
+    if let Some(on) = agent {
+        if mono_shows {
+            under = under.push(gap(AGENT_GAP));
+        }
+        let panda = on.panda.clone();
+        // Its rig's frames are wider than its place: they may draw out.
+        let out = hocus_pandas::rig::MARGIN * AGENT_PANDA / crate::pandas::BOX.0;
+        let drawing = drawn_out(AGENT_PANDA, AGENT_PANDA, out, move |f, size| {
+            panda.draw(f, Rectangle::new(Point::ORIGIN, size), Instant::now(), 1.0);
+        });
+        let target = Target::Panda(key.clone());
+        let press = button(drawing)
+            .padding(0)
+            .style(|_, status| {
+                if style::lit(status) {
+                    style::hovered(HOVER.get(), AGENT_PANDA / 2.0)
+                } else {
+                    style::clear()
+                }
+            })
+            .on_press(Msg::Act(target.clone()));
+        let described = words.agent_on_it(&on);
+        let panda = control(press, target.id(), Role::Button, words.go_to_agent(&on))
+            .node(|n| n.describe(described))
+            .focus(
+                focus == Some(&target),
+                Msg::Focus(target.clone()),
+                AGENT_PANDA / 2.0,
+            )
+            .activate(Msg::Act(target));
+        let ink = crate::agents::draw::mood_ink(on.look);
+        under = under.push(panda).push(gap(AGENT_GAP)).push(said(
+            on.said(words.lang),
+            AGENT_TEXT,
+            MANROPE_BOLD,
+            ink,
+        ));
+    }
+    under.height(height).align_y(Vertical::Center).into()
+}
+
+/// The panda on task `key`'s line clicked: the popover closes and the
+/// compositor goes to its agent's window, the streak from the line.
+fn go_to_agent(key: &Key) {
+    let Some(on) = tasks::agents::on_it(key) else {
+        return;
+    };
+    let lines = tasks::peek_at(&At::Popover);
+    let heights = heights(&lines);
+    let words = Words::new(crate::clock::time::Lang::of_messages());
+    let laid = lay_out(&lines, &heights, field_height(), words, done_now());
+    // Scrolled or not, from its place in the list, kept in the viewport.
+    let row = laid.list.map_or(Rectangle::default(), |(view, _)| {
+        let above: f32 = lines
+            .lines
+            .iter()
+            .zip(&heights)
+            .take_while(|(l, _)| l.key != *key)
+            .map(|(_, h)| *h)
+            .sum();
+        let y = (view.y + above).min(view.y + view.height - LINE);
+        Rectangle::new(Point::new(view.x, y), Size::new(view.width, LINE))
+    });
+    tracing::info!(agent = on.id, "a task's panda goes to its agent");
+    super::event(super::Event::GoTo { id: on.id, row });
 }
 
 /// Its height for what it shows now.
@@ -1107,10 +1209,13 @@ fn content<'a>(
                     .filter(|(id, _)| line.key == Key::Task(id.clone()))
                     .map(|(_, rows)| rows.clone()),
                 mono: mono_of(line, shown.projects),
+                agent: agent_of(line),
                 height: *height,
             };
-            // A fading tint asks for frames as it fades (spec §6.3).
+            // A fading tint asks for frames as it fades (spec §6.3), a
+            // panda as it arrives.
             let tint = tasks::agents::tint(&line.key);
+            let panda = extra.agent.as_ref().map(|a| a.panda.clone());
             let mut shown = line_of(words, line, focus, slid, extra);
             if let Some(raised) = raised {
                 shown = stack![shown, raised_of(line, raised, *height)].into();
@@ -1122,6 +1227,7 @@ fn content<'a>(
                     slid.is_some_and(|s| !s.rests(now))
                         || raised.is_some_and(|r| !r.0.rests(now))
                         || tint.is_some_and(|t| t.goes(now))
+                        || panda.as_ref().is_some_and(|p| p.moves(now))
                 },
             ));
         }
@@ -1470,15 +1576,15 @@ fn line_of<'a>(
                     ..Padding::ZERO
                 });
             let mut whole = column![top];
-            if let Some(mono) = extra.mono {
-                whole = whole.push(mono_row(mono));
+            if extra.mono.is_some() || extra.agent.is_some() {
+                whole = whole.push(under_row(extra.mono, extra.agent, words, focus, &key));
             }
             whole.push(row![gap(BUTTON + TITLE_GAP), detail]).into()
         }
-        _ => match extra.mono {
-            Some(mono) => column![top, mono_row(mono)].into(),
-            None => top.into(),
-        },
+        _ if extra.mono.is_some() || extra.agent.is_some() => {
+            column![top, under_row(extra.mono, extra.agent, words, focus, &key)].into()
+        }
+        _ => top.into(),
     };
     if acts && look.open() {
         mouse_area(whole)
@@ -1573,6 +1679,8 @@ struct Extra {
     detail: Option<Vec<DetailRow>>,
     /// Its project's monogram, when everything shows.
     mono: Option<String>,
+    /// The agent working on it.
+    agent: Option<tasks::agents::OnIt>,
     height: f32,
 }
 
@@ -1690,7 +1798,8 @@ fn say(words: Words, lines: &Lines, laid: &Laid, field: Option<&tasks::Field>, u
         .map(|l| {
             let due = due_of(l).map_or(String::new(), |(text, ..)| format!(" ({text})"));
             let mono = mono_of(l, projects.as_deref()).map_or(String::new(), |m| format!(" [{m}]"));
-            format!("{}{due}{mono}", rows_of(l).len())
+            let agent = agent_of(l).map_or(String::new(), |a| format!(" <{}>", a.said(words.lang)));
+            format!("{}{due}{mono}{agent}", rows_of(l).len())
         })
         .collect();
     let scope = match tasks::popover_project() {
@@ -1874,6 +1983,7 @@ fn handle(message: Msg) {
             }
         }
         Msg::Act(Target::Undo(key)) => handle(Msg::Undo(Some(key))),
+        Msg::Act(Target::Panda(key)) => go_to_agent(&key),
         Msg::Detail(key) | Msg::Act(Target::Title(key)) => tasks::show_detail(&key),
         Msg::Link(address) => tasks::open_link(&address),
         Msg::More => tasks::show_whole_detail(),

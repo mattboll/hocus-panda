@@ -189,6 +189,13 @@ pub fn rig_box(place: Rectangle, lift: f32) -> Rectangle {
 #[derive(Debug, Clone)]
 pub struct Played(Arc<Mutex<(hocus_pandas::rig::Actor, Instant)>>);
 
+/// The same panda, not one alike.
+impl PartialEq for Played {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
 impl Played {
     /// `actor` as it is at `since`.
     pub fn new(actor: hocus_pandas::rig::Actor, since: Instant) -> Self {
