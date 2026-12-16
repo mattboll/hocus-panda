@@ -38,6 +38,7 @@ pub fn start() {
             };
             runtime.block_on(terminate.recv());
             tracing::info!("SIGTERM: the shell ends once what it keeps is written");
+            end_anyway();
             crate::notifications::flush();
             crate::day::flush();
             std::process::exit(0);
@@ -48,5 +49,24 @@ pub fn start() {
             let _ = watching.recv();
         }
         Err(err) => tracing::warn!(%err, "no thread to watch for SIGTERM"),
+    }
+}
+
+/// The most the shell takes to write what it keeps once asked to end.
+const ENDING_MOST: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Ends the shell after [`ENDING_MOST`] if it has not ended by then: a
+/// shell whose writes hang must end all the same, its compositor gone
+/// (#1033). Nothing is logged before: a hung thread may hold the log.
+fn end_anyway() {
+    let started = std::thread::Builder::new()
+        .name("SIGTERM: at most".to_owned())
+        .spawn(|| {
+            std::thread::sleep(ENDING_MOST);
+            let me = rustix::process::getpid();
+            let _ = rustix::process::kill_process(me, rustix::process::Signal::KILL);
+        });
+    if let Err(err) = started {
+        tracing::warn!(%err, "no thread to end the shell if its end hangs");
     }
 }
