@@ -4484,9 +4484,11 @@ fn screenshots_of_the_pandas() -> anyhow::Result<()> {
     bed.peek_surface()?;
     bed.peek_out_still()?;
     pandas_shot(&mut bed, &folder, "bar-peek", 900)?;
+    // The done agent's and the waiting one's peeks take turns (#946):
+    // 8 s each.
     let back = bed
         .hp
-        .dispatch_until(Duration::from_secs(15), |hp| hp.peek_surfaces().is_empty())?;
+        .dispatch_until(Duration::from_secs(40), |hp| hp.peek_surfaces().is_empty())?;
     anyhow::ensure!(back, "the peek stays out");
     pandas_shot(&mut bed, &folder, "bar", 420)?;
     drop(bed);
@@ -4496,7 +4498,7 @@ fn screenshots_of_the_pandas() -> anyhow::Result<()> {
     agents(&mut bed)?;
     let back = bed
         .hp
-        .dispatch_until(Duration::from_secs(15), |hp| hp.peek_surfaces().is_empty())?;
+        .dispatch_until(Duration::from_secs(40), |hp| hp.peek_surfaces().is_empty())?;
     anyhow::ensure!(back, "the peek stays out");
     pandas_shot(&mut bed, &folder, "mini", 260)?;
     Ok(())
