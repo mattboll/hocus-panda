@@ -15,7 +15,9 @@
 //! drawn on the screen are in its frames (docs/design/ink.md). And the hard
 //! rule's budget, counted: frames of 2560 × 1600 reach the stream with
 //! none of their bytes copied on the loop (their pixels are lent). How
-//! long a hand-over took the loop is only printed, as timings are.
+//! long a hand-over took the loop is only printed, as timings are. The
+//! loop's turns while a share streams are counted too (#1017): at rest, a
+//! window drawing, a consumer that takes nothing.
 //!
 //! Pixman here (and GLES on Mesa's software device for the GPU's way of
 //! handing frames over), the shell on the CPU (tiny-skia): nothing here
@@ -642,6 +644,12 @@ impl Ports {
 }
 
 fn consume(remote: &Path, node: u32) -> anyhow::Result<Consumer> {
+    consume_with(remote, node, true)
+}
+
+/// The same; `take`: whether it takes the buffers it is given (one that
+/// does not leaves the stream none free, as a consumer far behind).
+fn consume_with(remote: &Path, node: u32, take: bool) -> anyhow::Result<Consumer> {
     use pipewire as pw;
     use pw::spa::{
         self,
@@ -713,6 +721,9 @@ fn consume(remote: &Path, node: u32) -> anyhow::Result<Consumer> {
                 }
             })
             .process(move |stream, _| {
+                if !take {
+                    return;
+                }
                 let Some(mut buffer) = stream.dequeue_buffer() else {
                     return;
                 };
@@ -1488,6 +1499,162 @@ fn notifications_are_held_while_mirrored() -> anyhow::Result<()> {
     assert!(
         log.contains("title=\"2 notifications pendant la recopie\""),
         "{log}"
+    );
+    Ok(())
+}
+
+/// The loop's turns over `time`, each waiting for whatever comes, and
+/// the frames handed to the stream meanwhile (#1017).
+fn turns(bed: &mut Bed, time: Duration) -> anyhow::Result<(u32, u64)> {
+    let sent = bed.hp.share_frames();
+    let until = Instant::now() + time;
+    let mut turns = 0;
+    while let Some(left) = until
+        .checked_duration_since(Instant::now())
+        .filter(|left| !left.is_zero())
+    {
+        bed.hp.dispatch(left)?;
+        turns += 1;
+    }
+    Ok((turns, bed.hp.share_frames() - sent))
+}
+
+/// The most the loop may turn in 2 s while a share streams at rest: the
+/// most frames a second a consumer may agree on, the rings' steps, two
+/// more a second (#1017).
+const AT_REST: u32 = 2 * (60 + 20 + 2);
+
+/// `window` drawn again every 16 ms on a thread of its own, as a video or
+/// an animation draws, until the result is dropped; how many times, once
+/// joined.
+struct Drawing {
+    stop: Arc<std::sync::atomic::AtomicBool>,
+    thread: Option<std::thread::JoinHandle<u32>>,
+}
+
+impl Drawing {
+    fn start(window: &common::ClientHandle) -> Self {
+        let commands = window.commands.clone();
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stopped = stop.clone();
+        let thread = std::thread::spawn(move || {
+            let mut drawn = 0;
+            while !stopped.load(std::sync::atomic::Ordering::Relaxed) {
+                if commands
+                    .send(common::Command::Redraw(0, 0, 200, 200))
+                    .is_err()
+                {
+                    break;
+                }
+                drawn += 1;
+                std::thread::sleep(Duration::from_millis(16));
+            }
+            drawn
+        });
+        Self {
+            stop,
+            thread: Some(thread),
+        }
+    }
+
+    fn drawn(mut self) -> u32 {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.thread.take().and_then(|t| t.join().ok()).unwrap_or(0)
+    }
+}
+
+impl Drop for Drawing {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// The first frame a consumer of `node` receives.
+fn first_frame(bed: &mut Bed, node: u32) -> anyhow::Result<Consumer> {
+    let consumer = consume(&bed.pipewire.socket, node)?;
+    let start = Instant::now();
+    loop {
+        anyhow::ensure!(
+            start.elapsed() < Duration::from_secs(15),
+            "no frame came (frames sent: {})",
+            bed.hp.share_frames()
+        );
+        bed.idle(Duration::from_millis(50))?;
+        if consumer.frames.try_recv().is_ok() {
+            return Ok(consumer);
+        }
+    }
+}
+
+/// A whole screen shared, nothing changing on it (#1017): the loop turns
+/// at the stream's pace at most, plus the rings' steps. Every handle on
+/// the stream's way back to the loop that was dropped woke it, and one
+/// was made and dropped at each turn: it turned 100,000 times a second.
+#[test]
+fn a_screen_shared_at_rest_wakes_the_loop_at_its_pace() -> anyhow::Result<()> {
+    let Some(shell) = ready() else {
+        return Ok(());
+    };
+    let mut bed = start(&shell)?;
+    let (_, started) = bed.share_screen()?;
+    let _consumer = first_frame(&mut bed, started.streams[0].0)?;
+    bed.idle(Duration::from_millis(500))?;
+    let (turned, sent) = turns(&mut bed, Duration::from_secs(2))?;
+    eprintln!("a screen shared at rest: {turned} turns, {sent} frames in 2 s");
+    assert!(turned <= AT_REST, "{turned} turns in 2 s, {sent} frames");
+    Ok(())
+}
+
+/// A window drawing continuously, shared (#1017): the loop turns a few
+/// times a frame (the window's commit, the frame handed over, its buffer
+/// back), never more.
+#[test]
+fn a_drawing_window_shared_wakes_the_loop_once_a_frame() -> anyhow::Result<()> {
+    let Some(shell) = ready() else {
+        return Ok(());
+    };
+    let mut bed = start(&shell)?;
+    let (_, window) = common::open_with(&mut bed.hp, "test.drawing", (500, 300), false)?;
+    bed.idle(Duration::from_millis(200))?;
+    let session = bed.session(hocus_link::SHARE_WINDOW, None)?;
+    let started = bed.start(&session, |bed| bed.key(KEY_ENTER))?;
+    anyhow::ensure!(started.response == 0, "{started:?}");
+    let _consumer = first_frame(&mut bed, started.streams[0].0)?;
+    let drawing = Drawing::start(&window);
+    let (turned, sent) = turns(&mut bed, Duration::from_secs(2))?;
+    let drawn = drawing.drawn();
+    eprintln!("a drawing window shared: {turned} turns, {drawn} drawn, {sent} frames in 2 s");
+    assert!(sent > 0, "no frame handed over while it drew");
+    assert!(
+        turned <= 4 * drawn + AT_REST,
+        "{turned} turns in 2 s for {drawn} drawn, {sent} frames"
+    );
+    Ok(())
+}
+
+/// A consumer that takes no buffer (#1017): every frame is dropped, and the
+/// loop waits for the stream's pace, never spins.
+#[test]
+fn a_consumer_that_takes_nothing_leaves_the_loop_still() -> anyhow::Result<()> {
+    let Some(shell) = ready() else {
+        return Ok(());
+    };
+    let mut bed = start(&shell)?;
+    let (_, window) = common::open_with(&mut bed.hp, "test.drawing", (500, 300), false)?;
+    bed.idle(Duration::from_millis(200))?;
+    let (_, started) = bed.share_screen()?;
+    let _consumer = consume_with(&bed.pipewire.socket, started.streams[0].0, false)?;
+    let streaming = bed
+        .hp
+        .dispatch_until(Duration::from_secs(15), |hp| hp.share_frames() > 0)?;
+    anyhow::ensure!(streaming, "no frame handed over");
+    let drawing = Drawing::start(&window);
+    let (turned, sent) = turns(&mut bed, Duration::from_secs(2))?;
+    let drawn = drawing.drawn();
+    eprintln!("a consumer taking nothing: {turned} turns, {drawn} drawn, {sent} frames in 2 s");
+    assert!(
+        turned <= 4 * drawn + AT_REST,
+        "{turned} turns in 2 s for {drawn} drawn, {sent} frames"
     );
     Ok(())
 }

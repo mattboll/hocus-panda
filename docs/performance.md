@@ -254,6 +254,19 @@ screenshots.
 - Reading a day (the page, the command): on the Settings' own thread as
   the page shows, nothing at rest.
 
+### Sharing's budget (#1017)
+
+While a screen or a window is shared (`tests/sharing.rs`), the loop
+turns, over 2 s: at rest, at most the most frames a second a consumer
+may agree on (60), the rings' 20 steps and 2 more, a second
+(`a_screen_shared_at_rest_wakes_the_loop_at_its_pace`; about 45 turns a
+second measured); with a window drawing every 16 ms, at most 4 turns a
+frame drawn beyond that (`a_drawing_window_shared_wakes_the_loop_once_a_frame`),
+the same with a consumer that takes no buffer
+(`a_consumer_that_takes_nothing_leaves_the_loop_still`). A calloop
+channel's `Sender` wakes the loop when it is dropped: one is never cloned
+per frame or per turn.
+
 ### The heap over a day of use (#827)
 
 `tests/soak.rs` runs hours of use compressed into cycles, the compositor
