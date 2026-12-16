@@ -70,7 +70,7 @@ sustained_cpu_line = "Jusqu’à {percent} d’un cœur pendant {long}. Signal :
 frames_at_rest = "{span} : des images sans que rien ne bouge"
 frames_at_rest_line = "{fps} images par seconde pendant {long}, sans geste ni fenêtre qui se dessine. Signal : plus d’une image par seconde au repos pendant 1 min."
 wakeups = "{span} : la boucle réveillée au repos"
-wakeups_line = "{rate} réveils par seconde pendant {long}, sans geste. Signal : plus de 5 réveils par seconde en moyenne sur 10 min sans geste."
+wakeups_line = "{rate} réveils par seconde pendant {long}, sans geste ni fenêtre qui se dessine. Signal : plus de 5 réveils par seconde dans au moins 80 % des relevés sur 10 min au repos."
 memory = "La mémoire du {whose} ne fait que monter"
 memory_line = "{start} → {end}, +{rate} Mo par heure depuis {since}, sans jamais redescendre. Signal : une hausse continue sur plus de 3 heures."
 slow_moment = "{span} : un moment lent"
@@ -79,7 +79,7 @@ slow_moment_line = "Un tour de la boucle ou une image de {ms} ms. Signal : une i
 [perf.notification]
 sustained_cpu = "Le bureau a pris {percent} d’un cœur pendant plus de 5 minutes (depuis {at})."
 frames_at_rest = "Le bureau a dessiné {fps} images par seconde sans rien qui bouge (depuis {at})."
-wakeups = "Le bureau s’est réveillé {rate} fois par seconde sans geste pendant 10 minutes."
+wakeups = "Le bureau s’est réveillé {rate} fois par seconde sans geste ni fenêtre qui dessine (depuis {at})."
 memory = "La mémoire du {whose} monte depuis {at} : +{rate} Mo par heure."
 slow_moment = "Un moment lent du bureau à {at} : {ms} ms."
 
