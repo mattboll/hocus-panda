@@ -368,6 +368,39 @@ pub struct Task {
     /// named as a project is its project ([`Task::project_in`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub labels: Vec<String>,
+    /// Its notes, the latest first (#1016): Planka's comments (its last
+    /// [`NOTES_READ`]), the local list's own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<Note>,
+}
+
+/// The notes read of a card: an agent asks for the last 5 (spec #1003 §5).
+pub const NOTES_READ: usize = 5;
+
+/// A line written on a task (#1016): an agent's starts with its name
+/// ("Claude · PR #1022 ouverte"), as Planka keeps it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Note {
+    pub text: String,
+    pub at: Timestamp,
+}
+
+/// Between a note's author and its words.
+pub const NOTE_BY: &str = " · ";
+
+impl Note {
+    /// Its author, when it starts with one (a name, then [`NOTE_BY`]),
+    /// and its words.
+    pub fn by(&self) -> (Option<&str>, &str) {
+        match self.text.split_once(NOTE_BY) {
+            Some((name, words))
+                if !name.is_empty() && name.chars().count() <= 40 && !name.contains('\n') =>
+            {
+                (Some(name), words)
+            }
+            _ => (None, &self.text),
+        }
+    }
 }
 
 impl Task {
@@ -380,6 +413,7 @@ impl Task {
             position,
             description: String::new(),
             labels: Vec::new(),
+            notes: Vec::new(),
         }
     }
 
@@ -430,7 +464,7 @@ pub struct Caps {
 }
 
 impl Caps {
-    /// Everything but notes (T3): the local list, a Planka editor's.
+    /// Everything: the local list, a Planka editor's.
     pub const ALL: Self = Self {
         add: true,
         tick: true,
@@ -440,7 +474,7 @@ impl Caps {
         description: true,
         project: true,
         delete: true,
-        note: false,
+        note: true,
     };
     /// Adding, ticking and ordering: what every source did before #1015.
     pub const BASIC: Self = Self {

@@ -124,6 +124,9 @@ pub enum Change {
     /// A task deleted: sent once the user's 5 s to take it back are over
     /// (the shell holds it until then).
     Delete { task: TaskId },
+    /// A line written on a task (#1016): `text` whole, its author's name
+    /// first. Never undone.
+    Note { task: TaskId, text: String },
 }
 
 impl Change {
@@ -147,7 +150,8 @@ impl Change {
             | Self::Move { task, .. }
             | Self::Edit { task, .. }
             | Self::Project { task, .. }
-            | Self::Delete { task } => Some(task),
+            | Self::Delete { task }
+            | Self::Note { task, .. } => Some(task),
         }
     }
 }

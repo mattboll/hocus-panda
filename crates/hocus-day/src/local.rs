@@ -4,7 +4,8 @@
 //! the shell's loop) after each change, whole or not at all.
 //!
 //! ```json
-//! {"todo": [{"id": "…", "title": "…", "due": null, "position": 0.0}],
+//! {"todo": [{"id": "…", "title": "…", "due": null, "position": 0.0,
+//!            "notes": [{"text": "Claude · …", "at": "…"}]}],
 //!  "done": [...]}
 //! ```
 //!
@@ -23,9 +24,10 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    fixture::{delete_in, edit_in, label_in, move_in, new_card},
+    fixture::{delete_in, edit_in, label_in, move_in, new_card, note_in},
     model::{
-        BoardId, Caps, Column, ColumnId, Edit, NewCard, Place, Task, TaskBoard, TaskId, sort_tasks,
+        BoardId, Caps, Column, ColumnId, Edit, NewCard, Note, Place, Task, TaskBoard, TaskId,
+        sort_tasks,
     },
     source::{KanbanSource, Result, SourceError},
 };
@@ -182,6 +184,13 @@ impl KanbanSource for LocalList {
         self.writable()?;
         label_in(&mut self.columns, card, project, was)?;
         self.write()
+    }
+
+    fn note(&mut self, card: &TaskId, text: &str, at: jiff::Timestamp) -> Result<Note> {
+        self.writable()?;
+        let note = note_in(&mut self.columns, card, text, at)?;
+        self.write()?;
+        Ok(note)
     }
 
     fn delete(&mut self, card: &TaskId) -> Result<()> {

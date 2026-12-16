@@ -11,8 +11,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     model::{
-        Calendar, CalendarId, Caps, Column, ColumnId, Edit, Event, EventId, NewCard, Place, Task,
-        TaskBoard, TaskId,
+        Calendar, CalendarId, Caps, Column, ColumnId, Edit, Event, EventId, NewCard, Note, Place,
+        Task, TaskBoard, TaskId,
     },
     snapshot::Login,
 };
@@ -202,6 +202,23 @@ pub trait KanbanSource: Send {
         Err(SourceError::Refused(
             "this list's cards are not deleted".to_owned(),
         ))
+    }
+
+    /// `text` written on `card` (#1016), `at` when the source does not
+    /// say its own time: the note as kept (Planka's comment).
+    fn note(&mut self, card: &TaskId, text: &str, at: Timestamp) -> Result<Note> {
+        let _ = (card, text, at);
+        Err(SourceError::Refused(
+            "this list's cards take no notes".to_owned(),
+        ))
+    }
+
+    /// `tasks`' notes, as last written (#1016): read now where the source
+    /// keeps them apart from its cards (Planka's comments), at most
+    /// [`crate::model::NOTES_READ`] each. Not read is no error: the notes
+    /// known are kept.
+    fn read_notes(&mut self, tasks: &mut [Task]) {
+        let _ = tasks;
     }
 
     /// How its server lets the user sign in, once it said; asked after

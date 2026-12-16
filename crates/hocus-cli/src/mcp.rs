@@ -1080,6 +1080,26 @@ fn tools() -> Vec<Value> {
             "annotations": act,
         }),
         json!({
+            "name": "note_task",
+            "title": "Note where a task stands",
+            "description": "Writes a line on one of the user's tasks, under your name: where you \
+                stand (a pull request opened, tests green, blocked on what). Kept on its card (a \
+                Planka comment); the task's detail shows the latest. Note your progress rather \
+                than ticking a task: ticking it is the user's word that it is done. A note is \
+                not undone.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": task,
+                    "text": { "type": "string", "maxLength": hocus_agents::mcp::MAX_NOTE },
+                    "intent": intent,
+                },
+                "required": ["id", "text", "intent"],
+                "additionalProperties": false,
+            },
+            "annotations": act,
+        }),
+        json!({
             "name": "accessibility_tree",
             "title": "A window's elements",
             "description": "What a window's application tells screen readers: its elements depth \

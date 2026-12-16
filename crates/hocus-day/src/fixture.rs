@@ -69,8 +69,8 @@ use crate::{
     Clock,
     model::{
         AccountId, Answer, BoardId, Calendar, CalendarId, Caps, Colour, Column, ColumnId, Edit,
-        Event, EventId, FreeBusy, NewCard, Place, Spot, Status, Task, TaskBoard, TaskId, When,
-        after_position, name_key, sort_tasks,
+        Event, EventId, FreeBusy, NewCard, Note, Place, Spot, Status, Task, TaskBoard, TaskId,
+        When, after_position, name_key, sort_tasks,
     },
     source::{CalendarSource, KanbanSource, Listing, Range, Result, SourceError},
 };
@@ -658,6 +658,11 @@ impl KanbanSource for FixtureTasks {
         edit_in(&mut self.cards, card, edit)
     }
 
+    fn note(&mut self, card: &TaskId, text: &str, at: jiff::Timestamp) -> Result<Note> {
+        self.refuses()?;
+        note_in(&mut self.cards, card, text, at)
+    }
+
     fn set_project(
         &mut self,
         card: &TaskId,
@@ -692,6 +697,7 @@ pub(crate) fn new_card(cards: &[Task], id: TaskId, card: &NewCard) -> Task {
         position,
         description: card.description.clone(),
         labels: Vec::new(),
+        notes: Vec::new(),
     }
 }
 
@@ -705,6 +711,22 @@ fn card_in<'a>(
         .flatten()
         .find(|t| t.id == *card)
         .ok_or(SourceError::Gone)
+}
+
+/// `text` noted on `card` among `columns` `at`: the note.
+pub(crate) fn note_in(
+    columns: &mut HashMap<ColumnId, Vec<Task>>,
+    card: &TaskId,
+    text: &str,
+    at: jiff::Timestamp,
+) -> Result<crate::model::Note> {
+    let task = card_in(columns, card)?;
+    let note = crate::model::Note {
+        text: text.to_owned(),
+        at,
+    };
+    task.notes.insert(0, note.clone());
+    Ok(note)
 }
 
 /// `edit` made to `card` among `columns`: the card as it is now.

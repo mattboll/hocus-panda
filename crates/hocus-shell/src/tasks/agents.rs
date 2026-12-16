@@ -19,7 +19,7 @@ use std::{
 
 use hocus_day::{
     Change, ChangeId, Snapshot,
-    model::{Edit, NewCard, Task, TaskId},
+    model::{Edit, NOTE_BY, NOTES_READ, NewCard, Task, TaskId},
 };
 use hocus_link::{TaskBefore, TaskColumn, TaskDue, TaskTo, TasksAnswer, TasksAsk, ToCompositor};
 use jiff::Timestamp;
@@ -293,8 +293,13 @@ fn said(
     if let Some(p) = position {
         said["position"] = json!(p + 1);
     }
+    // The latest note in a list, the last read whole (#1016).
+    let note = |n: &hocus_day::model::Note| json!({ "text": n.text, "at": n.at.to_string() });
     if whole {
         said["description"] = json!(task.description);
+        said["notes"] = task.notes.iter().take(NOTES_READ).map(note).collect();
+    } else if let Some(latest) = task.notes.first() {
+        said["note"] = note(latest);
     }
     // Its card's own page, when the source has one (Planka's).
     if let Some(server) = server {
@@ -438,6 +443,33 @@ fn answer_of(token: u64, agent: &str, ask: TasksAsk) -> Option<TasksAnswer> {
             touched(&task.id);
             Some(TasksAnswer::Done {
                 value: json!({ "task": said(task, Some(i), &projects, false, super::card_server().as_deref()) }).to_string(),
+                count: 1,
+                project: task.project_in(&projects).map(str::to_owned),
+                task: Some(task.id.0.clone()),
+                title: Some(task.title.clone()),
+                before: Vec::new(),
+            })
+        }
+        // A line under the agent's name, never undone (spec #1003 §6 7).
+        TasksAsk::Note { id, text } => {
+            let Some(task) = s.tasks.iter().chain(&s.done).find(|t| t.id.0 == id) else {
+                return no_task(&id);
+            };
+            if !caps.note {
+                return refused("the user's tasks' list takes no notes");
+            }
+            let text = format!("{agent}{NOTE_BY}{text}");
+            let noted = crate::day::change(Change::Note {
+                task: task.id.clone(),
+                text: text.clone(),
+            });
+            if noted.is_none() {
+                return refused("the user's tasks' list takes no change now");
+            }
+            let at = crate::notifications::wall().timestamp();
+            touched(&task.id);
+            Some(TasksAnswer::Done {
+                value: json!({ "note": { "text": text, "at": at.to_string() } }).to_string(),
                 count: 1,
                 project: task.project_in(&projects).map(str::to_owned),
                 task: Some(task.id.0.clone()),
