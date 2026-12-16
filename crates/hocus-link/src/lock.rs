@@ -13,7 +13,7 @@
 //!   field|button|layout` (one of them clicked), `lock now` (the session
 //!   menu's "Verrouiller", 7.4). The layout's button sends `next-layout`.
 
-use std::time::Duration;
+use std::{collections::BTreeMap, time::Duration};
 
 use serde::{Deserialize, Serialize};
 
@@ -123,6 +123,11 @@ pub struct LockShown {
     /// (#989). Empty: every screen the shell knows.
     #[serde(default)]
     pub screens: Vec<String>,
+    /// Each screen's scale, in 120ths (as `wp_fractional_scale_v1` says
+    /// it): the background is drawn at its screen's pixels (#1020). A
+    /// screen not named is at 1.
+    #[serde(default)]
+    pub scales: BTreeMap<String, u32>,
 }
 
 /// What the shell asks of the lock.

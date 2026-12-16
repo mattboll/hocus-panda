@@ -186,6 +186,11 @@ times larger, its background still the screen's whole.
   on a thread of the shell's (`lock/wallpaper.rs`), `rgba(5,7,12,0.45)`
   over it. "Blurred" is a box blur made once on a small copy, never a
   live blur of the screen: the lock never shows windows.
+  Each screen's picture is drawn at that screen's pixel size (its
+  logical size times its scale, the size the lock's surface is shown
+  at), and kept only while locked: the unlock lets it go, and each lock
+  draws it again; until it is drawn, the screen shows the plain dark
+  (#1020).
   It is a canvas of its own under the rest: iced draws a canvas' images
   over its shapes.
   With a wallpaper's effect on (the snow, the koi…, `"dimmed"`, the shell
