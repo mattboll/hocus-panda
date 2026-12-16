@@ -297,7 +297,20 @@ fn the_local_list_survives_a_restart_of_the_shell() -> anyhow::Result<()> {
     let mark = bed.mark();
     bed.hp.tell_shell(ToShell::Day(DayAsk::Tick(bread.clone())));
     bed.day_since(mark, &["tasks=1=[", "«Appeler Inès»"], &["Acheter du pain"])?;
-    assert!(bed.state.join("hocuspanda/tasks.json").exists());
+    // The day holds the tick before its worker writes it (#1034).
+    let list = bed.state.join("hocuspanda/tasks.json");
+    let done = |list: &std::path::Path| {
+        std::fs::read_to_string(list)
+            .ok()
+            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+            .is_some_and(|l| l["done"].to_string().contains("Acheter du pain"))
+    };
+    let written = bed.hp.dispatch_until(common::WAIT, |_| done(&list))?;
+    assert!(
+        written,
+        "the tick not written: {:?}",
+        std::fs::read_to_string(&list)
+    );
     // The shell is told to end (SIGTERM, by its process id, its script's):
     // the compositor starts it again, which reads the list back.
     let pid = std::fs::read_to_string(&bed.pid)?.trim().to_owned();

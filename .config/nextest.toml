@@ -58,8 +58,6 @@ not (
         | test(=voice::the_call_hears_the_microphone_through_the_voice_and_it_is_read_only_meanwhile)
         | test(=desktops_linked::at_rest_no_screen_draws)
         | test(=actions::super_p_opens_on_the_focused_windows_screen_ringed_above_the_dim)
-        | test(=tasks::choisir_writes_the_date)
-        | test(=tasks::rename_due_and_delete_from_the_keys_each_one_change_delete_held_5_s)
     ))
 )
 """

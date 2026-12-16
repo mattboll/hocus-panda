@@ -689,12 +689,13 @@ pub fn set_project(key: &Key, project: Option<String>) {
         tracing::debug!(task = id.0, "a task's project left as it was");
         return;
     }
-    tracing::info!(task = id.0, ?project, ?was, "a task's project set");
+    // Logged once the change is told the day: its line comes first (#1034).
     crate::day::change(Change::Project {
         task: id.clone(),
-        project,
-        was,
+        project: project.clone(),
+        was: was.clone(),
     });
+    tracing::info!(task = id.0, ?project, ?was, "a task's project set");
     wake();
 }
 
@@ -2035,8 +2036,6 @@ fn renamed(id: &TaskId, text: &str) {
         return;
     }
     let said = Words::new(Lang::of_messages()).renamed(text);
-    tracing::info!(task = id.0, said, "a task renamed");
-    crate::a11y::say(said);
     crate::day::change(Change::Edit {
         task: id.clone(),
         edit: Edit {
@@ -2044,6 +2043,8 @@ fn renamed(id: &TaskId, text: &str) {
             ..Edit::default()
         },
     });
+    tracing::info!(task = id.0, said, "a task renamed");
+    crate::a11y::say(said);
 }
 
 /// "Échéance ▸" on line `key`: its due date set, or taken away (`None`).
@@ -2051,7 +2052,6 @@ pub fn set_due(key: &Key, due: Option<jiff::Timestamp>) {
     let Key::Task(id) = key else {
         return;
     };
-    tracing::debug!(task = id.0, ?due, "a task's due date set");
     crate::day::change(Change::Edit {
         task: id.clone(),
         edit: Edit {
@@ -2059,6 +2059,7 @@ pub fn set_due(key: &Key, due: Option<jiff::Timestamp>) {
             ..Edit::default()
         },
     });
+    tracing::debug!(task = id.0, ?due, "a task's due date set");
     wake();
 }
 
@@ -2158,8 +2159,8 @@ fn send_deletes(now: Instant) -> bool {
         due
     });
     for id in &sent {
-        tracing::info!(task = id.0, "a task deleted is sent");
         let change = crate::day::change(Change::Delete { task: id.clone() });
+        tracing::info!(task = id.0, "a task deleted is sent");
         ui(|ui| {
             if let Some(Mark::Gone { sent, .. }) = ui.marks.get_mut(id) {
                 *sent = change;
@@ -2189,8 +2190,8 @@ pub fn done() -> Vec<Task> {
 
 /// A box of "Fait · N" clicked: the task goes back to the open column.
 pub fn untick_done(id: &TaskId) {
-    tracing::debug!(task = id.0, "a done task unticked");
     crate::day::change(Change::Untick { task: id.clone() });
+    tracing::debug!(task = id.0, "a done task unticked");
     wake();
 }
 
