@@ -107,6 +107,7 @@ mod slow_frames;
 mod snapshot;
 mod socket;
 mod state;
+mod suspend;
 mod switcher;
 mod task_agents;
 mod terminals;
@@ -491,6 +492,9 @@ impl App {
         // pointer moving (#737).
         state.pointer_after_turn();
         backend.after_dispatch(state);
+        // The windows nobody sees told so, once its frame judged them
+        // (#1022).
+        state.tell_suspended();
         state.space.refresh();
         state.popups.cleanup();
         if let Err(err) = state.display_handle.flush_clients() {

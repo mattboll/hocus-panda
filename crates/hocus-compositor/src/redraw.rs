@@ -384,14 +384,21 @@ impl State {
     /// actions palette, moving, or pulled back by depth's camera; or
     /// locked.
     pub(crate) fn drawn_elsewhere(&self) -> bool {
+        self.windows_shown_elsewhere()
+            || self.moving.is_some()
+            || self.wobble.is_some()
+            || self.locked()
+    }
+
+    /// Whether every window may be seen elsewhere than at its place, even
+    /// one covered there: in the overview, as Alt+Tab's thumbnails, beside
+    /// the actions palette, or pulled back by depth's camera.
+    pub(crate) fn windows_shown_elsewhere(&self) -> bool {
         let now = self.now();
         self.overview.is_some()
             || self.switching.open.is_some()
             || self.switching.out.is_some()
             || self.actions.target.is_some()
-            || self.moving.is_some()
-            || self.wobble.is_some()
-            || self.locked()
             || (self.fx.depth.is_some()
                 && self.space.outputs().any(|o| self.depth_pull(o, now) < 1.0))
     }

@@ -25,6 +25,11 @@
 //! only unseen ones do; it is not set when none does. While
 //! windows are drawn elsewhere (the overview, Alt+Tab's thumbnails, a
 //! window moving), every window goes at the screens' pace as before.
+//!
+//! An unseen window covered for 2 s, a window on a desktop not shown, and
+//! every window while locked are also told they are `suspended`
+//! (`crate::suspend`, #1022), which lets an application stop drawing
+//! rather than wait on a timer of its own.
 
 use smithay::{
     backend::renderer::element::{Id, RenderElementPresentationState, RenderElementStates},

@@ -1220,6 +1220,69 @@ fn a_shared_window_closing_ends_its_share() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// A window covered whole, but shared, is seen by those it is shared
+/// with: never suspended (#1022). Its share ended, it is, 2 s on; the
+/// overview showing it, it is woken.
+#[test]
+fn a_covered_window_shared_is_not_suspended() -> anyhow::Result<()> {
+    const KEY_W: u32 = 17;
+    let Some(shell) = ready() else {
+        return Ok(());
+    };
+    let mut bed = start(&shell)?;
+    let (_, under) = common::open_with(&mut bed.hp, "test.under", (500, 300), false)?;
+    bed.idle(Duration::from_millis(200))?;
+    let session = bed.session(hocus_link::SHARE_WINDOW, None)?;
+    let started = bed.start(&session, |bed| bed.key(KEY_ENTER))?;
+    assert_eq!(started.response, 0, "{started:?}");
+    let id = |hp: &Headless, app_id: &str| {
+        hp.all_windows()
+            .into_iter()
+            .find(|w| w.1.as_deref() == Some(app_id))
+            .map(|w| w.0)
+            .with_context(|| format!("no window {app_id}"))
+    };
+    let under_id = id(&bed.hp, "test.under")?;
+    let rect = hocus_compositor::model::Rect::new(400, 300, 500, 300);
+    bed.hp.place_window(under_id, rect);
+    common::wait_for_rect(&mut bed.hp, "test.under", rect)?;
+    let (_, over) = common::open_with(&mut bed.hp, "test.over", (1200, 800), false)?;
+    let cover = hocus_compositor::model::Rect::new(200, 150, 1200, 800);
+    bed.hp.place_window(id(&bed.hp, "test.over")?, cover);
+    common::wait_for_rect(&mut bed.hp, "test.over", cover)?;
+    over.commands.send(common::Command::Opaque)?;
+    let covered = bed
+        .hp
+        .dispatch_until(common::WAIT, |hp| hp.window_unseen(under_id))?;
+    anyhow::ensure!(covered, "the window under was never judged covered");
+    // Twice as long as a window not shared waits.
+    let told = bed
+        .hp
+        .dispatch_until(Duration::from_secs(4), |_| under.is_suspended())?;
+    anyhow::ensure!(!told, "suspended while shared: {:?}", under.configured());
+
+    bed.end(&session)?;
+    let ended = bed
+        .hp
+        .dispatch_until(common::WAIT, |hp| hp.shares().is_empty())?;
+    anyhow::ensure!(ended, "the share never ended");
+    let told = bed
+        .hp
+        .dispatch_until(common::WAIT, |_| under.is_suspended())?;
+    anyhow::ensure!(
+        told,
+        "never suspended once no longer shared: {:?}",
+        under.configured()
+    );
+    common::chord(&mut bed.hp, &[common::KEY_LEFTMETA, KEY_W]);
+    anyhow::ensure!(bed.hp.overview() == Some(true), "no overview");
+    let woke = bed
+        .hp
+        .dispatch_until(common::WAIT, |_| !under.is_suspended())?;
+    anyhow::ensure!(woke, "suspended in the overview: {:?}", under.configured());
+    Ok(())
+}
+
 /// The chooser in its main state (screens and windows asked, a window
 /// open), for the widget kit's side-by-sides (#772).
 #[test]

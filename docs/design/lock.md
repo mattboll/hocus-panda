@@ -78,7 +78,10 @@ While locked:
   or copy anything is refused (`State::lock_lets`). The control socket
   takes agents' reports only, which show nothing but the count.
 - **Frames** go to the lock's surfaces only: the windows and the bar wait,
-  and the compositor draws nothing at rest.
+  and the compositor draws nothing at rest. Every window is told it is
+  `suspended` (xdg_toplevel) as the lock takes the screens, so that one
+  drawing on a timer of its own when its frame callbacks stop (a browser)
+  may stop; the unlock wakes them before its first frame (#1022).
 
 ## The password
 
