@@ -7,7 +7,7 @@
 //! |---|---|
 //! | sustained CPU | the compositor and the shell above 10 % of one core over 5 min |
 //! | frames at rest | more than 1 frame/s for 1 min, no input, no application drawing, beside the desktop's motions |
-//! | wakeups | more than 5 loop wakeups/s on average over 10 min with no input |
+//! | wakeups | more than 5 loop wakeups/s in at least 80 % of the samples over 10 min, no input, no application drawing |
 //! | memory only growing | a rise over more than 3 h, more than 2 MB/h, never more than 5 % back |
 //! | slow moment | a frame or a loop turn over 50 ms |
 //!
@@ -28,9 +28,13 @@ pub const CPU_OVER_MS: u32 = 5 * 60 * 1000;
 pub const REST_FPS: f64 = 1.0;
 /// …for this long.
 pub const REST_OVER_MS: u32 = 60 * 1000;
-/// Wakeups: more than this many a second with no input…
+/// Wakeups: more than this many a second at rest (no input, no
+/// application commit: each commit wakes the loop, and must)…
 pub const WAKEUPS_PER_S: f64 = 5.0;
-/// …on average over this long.
+/// …in at least this share of the samples (one burst, a screen plugged
+/// again after a sleep, does not carry the window)…
+pub const WAKEUPS_SHARE: f64 = 0.8;
+/// …over this long.
 pub const WAKEUPS_OVER_MS: u32 = 10 * 60 * 1000;
 /// Memory only growing: rising for this long…
 pub const GROWTH_OVER_S: i64 = 3 * 3600;
@@ -131,6 +135,19 @@ impl Window {
     /// Its count per millisecond, once it spans `over`.
     fn rate(&self, over: u32) -> Option<f64> {
         (self.ms >= u64::from(over) && self.ms > 0).then(|| self.sum as f64 / self.ms as f64)
+    }
+
+    /// The share of its samples above `per_s` a second.
+    fn share_above(&self, per_s: f64) -> f64 {
+        if self.held.is_empty() {
+            return 0.0;
+        }
+        let above = self
+            .held
+            .iter()
+            .filter(|&&(_, d, n)| n as f64 * 1000.0 > per_s * f64::from(d))
+            .count();
+        above as f64 / self.held.len() as f64
     }
 }
 
@@ -308,12 +325,13 @@ impl Watch {
             self.rest.clear();
             self.end(SignalKind::FramesAtRest, None);
         }
-        // Wakeups with no input.
-        if s.i == 0 {
+        // Wakeups at rest, in most of the samples: an application's
+        // drawing wakes the loop, and a single burst is not a spin.
+        if s.at_rest() {
             self.wakeups
                 .push(from, s.d, u64::from(s.w), WAKEUPS_OVER_MS);
             match self.wakeups.rate(WAKEUPS_OVER_MS).map(|r| r * 1000.0) {
-                Some(per_s) if per_s > WAKEUPS_PER_S => {
+                Some(per_s) if self.wakeups.share_above(WAKEUPS_PER_S) >= WAKEUPS_SHARE => {
                     let start = self.wakeups.from().unwrap_or(from);
                     let new = self.hold(SignalKind::Wakeups, start, s.t, per_s, None);
                     raise(new, SignalKind::Wakeups);
@@ -476,24 +494,70 @@ mod tests {
         assert!(judge(&day(90, |_| Sample { a: 90, ..rest(90) })).is_empty());
     }
 
+    fn woke(w: u32) -> Sample {
+        Sample { w, ..cpu(1, 1) }
+    }
+
     #[test]
-    fn wakeups_over_ten_minutes_with_no_input() {
-        let woke = |w: u32| Sample { w, ..cpu(1, 1) };
-        let signals = judge(&day(60, |_| woke(60)));
-        assert_eq!(kinds(&signals), [SignalKind::Wakeups]);
-        assert!((signals[0].value - 6.0).abs() < 0.01);
-        // 5 a second, or 9 min 50 s of 6: nothing.
-        assert!(judge(&day(60, |_| woke(50))).is_empty());
-        assert!(judge(&day(59, |_| woke(60))).is_empty());
-        // An input in the middle starts the ten minutes again.
+    fn an_application_drawing_raises_no_wakeups() {
+        // Ten minutes untouched while a window commits 60 times a second
+        // (each commit wakes the loop), or 20 times: its activity, not
+        // the desktop's.
         assert!(
-            judge(&day(90, |i| if i == 45 {
-                Sample { i: 1, ..woke(60) }
-            } else {
-                woke(60)
+            judge(&day(60, |_| Sample {
+                k: 600,
+                ..woke(620)
             }))
             .is_empty()
         );
+        assert!(judge(&day(60, |_| Sample { k: 200, ..woke(80) })).is_empty());
+        // One commit in the middle starts the ten minutes again.
+        let one = |i| {
+            if i == 45 {
+                Sample { k: 1, ..woke(80) }
+            } else {
+                woke(80)
+            }
+        };
+        assert!(judge(&day(90, one)).is_empty());
+    }
+
+    #[test]
+    fn one_burst_raises_no_wakeups() {
+        // 3,000 turns in 10 s (screens plugged again after a sleep), then
+        // 9 min 50 s at 0.2 a second: a mean of 5.2, but one sample.
+        let samples = day(60, |i| if i == 0 { woke(3_000) } else { woke(2) });
+        assert!(judge(&samples).is_empty());
+    }
+
+    #[test]
+    fn a_loop_woken_at_rest_raises_wakeups() {
+        let signals = judge(&day(60, |_| woke(80)));
+        assert_eq!(kinds(&signals), [SignalKind::Wakeups]);
+        assert_eq!(signals[0].from, T0);
+        assert!((signals[0].value - 8.0).abs() < 0.01, "{signals:?}");
+        // 5 a second, or 9 min 50 s of 8: nothing.
+        assert!(judge(&day(60, |_| woke(50))).is_empty());
+        assert!(judge(&day(59, |_| woke(80))).is_empty());
+        // An input in the middle starts the ten minutes again.
+        let touched = |i| {
+            if i == 45 {
+                Sample { i: 1, ..woke(80) }
+            } else {
+                woke(80)
+            }
+        };
+        assert!(judge(&day(90, touched)).is_empty());
+    }
+
+    #[test]
+    fn wakeups_need_most_samples_above() {
+        // 85 % of the samples at 8 a second, the others at none: raised.
+        let signals = judge(&day(60, |i| woke(if i % 20 < 17 { 80 } else { 0 })));
+        assert_eq!(kinds(&signals), [SignalKind::Wakeups]);
+        // Half of them: nothing, though the mean (8 a second) is above.
+        assert!(judge(&day(60, |i| woke(if i % 2 == 0 { 160 } else { 0 }))).is_empty());
+        assert!(judge(&day(60, |i| woke(if i % 2 == 0 { 80 } else { 0 }))).is_empty());
     }
 
     /// Every 10 min for `hours`, the shell's memory from 62 MB rising by

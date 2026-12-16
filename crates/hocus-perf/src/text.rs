@@ -285,7 +285,13 @@ pub fn notification(s: &Signal, lang: Lang, tz: &TimeZone) -> String {
                 fps: number(s.value, 0, lang),
             },
         ),
-        SignalKind::Wakeups => w::wakeups(lang, number(s.value, 1, lang)),
+        SignalKind::Wakeups => w::wakeups(
+            lang,
+            w::Wakeups {
+                at: &at,
+                rate: number(s.value, 1, lang),
+            },
+        ),
         SignalKind::MemoryGrowing => w::memory(
             lang,
             w::Memory {
