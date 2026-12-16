@@ -13,8 +13,14 @@ use std::time::Duration;
 
 use crate::common;
 
-use common::{ClientHandle, Command, Event, Pointed, Shows, WAIT, compositor, open_showing};
-use hocus_compositor::{Headless, model::Rect};
+use common::{
+    ClientHandle, Command, Event, Pointed, Shows, WAIT, compositor, open_showing, open_with,
+    wait_for_rect,
+};
+use hocus_compositor::{
+    Headless,
+    model::{Rect, WindowId},
+};
 
 const APP: &str = "test.slow";
 const KEY_A: u32 = 30;
@@ -221,5 +227,58 @@ fn a_client_that_ends_is_said_to_have_closed_its_connection() -> anyhow::Result<
         "{said:?}"
     );
     assert!(!said.iter().any(|l| l.contains("WARN")), "{said:?}");
+    Ok(())
+}
+
+fn id_of(hp: &Headless, app_id: &str) -> anyhow::Result<WindowId> {
+    hp.all_windows()
+        .into_iter()
+        .find(|w| w.1.as_deref() == Some(app_id))
+        .map(|w| w.0)
+        .ok_or_else(|| anyhow::anyhow!("no window {app_id}"))
+}
+
+/// A window covered whole by an opaque one is told it is suspended once
+/// it has been covered for 2 s (#1022): a browser under a terminal may
+/// stop drawing. The cover moved away, it is woken at the next frame.
+#[test]
+fn a_window_covered_whole_is_suspended() -> anyhow::Result<()> {
+    let mut hp = compositor()?;
+    let (_, under) = open_with(&mut hp, "test.under", (600, 400), false)?;
+    let under_id = id_of(&hp, "test.under")?;
+    let rect = Rect::new(300, 300, 600, 400);
+    hp.place_window(under_id, rect);
+    wait_for_rect(&mut hp, "test.under", rect)?;
+    let (_, over) = open_with(&mut hp, "test.over", (1200, 800), false)?;
+    let over_id = id_of(&hp, "test.over")?;
+    let cover = Rect::new(100, 100, 1200, 800);
+    hp.place_window(over_id, cover);
+    wait_for_rect(&mut hp, "test.over", cover)?;
+    over.commands.send(Command::Opaque)?;
+    let covered = hp.dispatch_until(WAIT, |hp| hp.window_unseen(under_id))?;
+    anyhow::ensure!(covered, "the window under was never judged covered");
+    let since = std::time::Instant::now();
+    let told = hp.dispatch_until(WAIT, |_| under.is_suspended())?;
+    anyhow::ensure!(told, "never suspended: {:?}", under.configured());
+    // Covered since before the test saw it: 2 s, less the test's lag.
+    let took = since.elapsed();
+    assert!(
+        took >= Duration::from_millis(1500),
+        "suspended {took:?} after it was covered"
+    );
+    assert!(
+        !over.is_suspended(),
+        "the cover suspended: {:?}",
+        over.configured()
+    );
+
+    let away = Rect::new(1000, 100, 800, 600);
+    hp.place_window(over_id, away);
+    let woke = hp.dispatch_until(WAIT, |_| !under.is_suspended())?;
+    anyhow::ensure!(
+        woke,
+        "the window uncovered stays suspended: {:?}",
+        under.configured()
+    );
     Ok(())
 }

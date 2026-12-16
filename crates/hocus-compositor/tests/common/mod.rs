@@ -756,6 +756,25 @@ pub struct ClientHandle {
     /// committed and its commit sent: what the compositor will read the
     /// next time it reads this client.
     pub answered: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// Whether each configure of its window said `suspended` (#1022), in
+    /// the order they came.
+    pub suspended: std::sync::Arc<std::sync::Mutex<Vec<bool>>>,
+}
+
+impl ClientHandle {
+    /// The configures of its window so far, each `true` when it said
+    /// `suspended`.
+    pub fn configured(&self) -> Vec<bool> {
+        self.suspended
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Whether its window's last configure said `suspended`.
+    pub fn is_suspended(&self) -> bool {
+        self.configured().last().copied().unwrap_or(false)
+    }
 }
 
 /// Starts a client on a thread of its own. It runs until the compositor
@@ -769,10 +788,12 @@ pub fn client(socket: &Path, shows: Option<Shows>) -> anyhow::Result<ClientHandl
     let (commands_tx, commands) = mpsc::channel();
     let answered = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
     let sent = answered.clone();
+    let suspended = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let told = suspended.clone();
     std::thread::Builder::new()
         .name("test client".into())
         .spawn(move || {
-            if let Err(err) = run_client(&conn, shows, &events, &commands, &sent) {
+            if let Err(err) = run_client(&conn, shows, &events, &commands, &sent, told) {
                 // The compositor going ends every client.
                 eprintln!("test client: {err:#}");
             }
@@ -781,6 +802,7 @@ pub fn client(socket: &Path, shows: Option<Shows>) -> anyhow::Result<ClientHandl
         events: events_rx,
         commands: commands_tx,
         answered,
+        suspended,
     })
 }
 
@@ -790,6 +812,7 @@ fn run_client(
     events: &mpsc::Sender<Event>,
     commands: &mpsc::Receiver<Command>,
     answered: &std::sync::atomic::AtomicU64,
+    suspended: std::sync::Arc<std::sync::Mutex<Vec<bool>>>,
 ) -> anyhow::Result<()> {
     let (globals, mut queue) = registry_queue_init(conn)?;
     let qh = queue.handle();
@@ -858,6 +881,7 @@ fn run_client(
         kept: None,
         idle: None,
         configures: 0,
+        suspended,
     };
     match shows {
         Some(Shows::Window {
@@ -1425,6 +1449,8 @@ struct Client {
     idle: Option<(bool, std::sync::Arc<std::sync::atomic::AtomicU64>)>,
     /// Its window's configures so far, each answered with a commit.
     configures: u64,
+    /// Whether each configure of its window said `suspended`.
+    suspended: std::sync::Arc<std::sync::Mutex<Vec<bool>>>,
 }
 
 impl Client {
@@ -1703,6 +1729,14 @@ impl WindowHandler for Client {
         }
         self.draw_framed(&surface, self.size, self.margin);
         self.configures += 1;
+        self.suspended
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(
+                configure
+                    .state
+                    .contains(smithay_client_toolkit::reexports::csd_frame::WindowState::SUSPENDED),
+            );
     }
 }
 

@@ -100,6 +100,8 @@ pub struct State {
     pub commits: crate::redraw::Commits,
     /// The windows answered at a slow pace, unseen or quiet (#949).
     pub(crate) slow_frames: crate::slow_frames::SlowFrames,
+    /// The windows told they are suspended, nobody seeing them (#1022).
+    pub(crate) suspend: crate::suspend::Suspend,
     /// Each screen's desktops, by output name (§12).
     pub strips: HashMap<String, Strip>,
     /// The window focused last on each screen's desktop, by output name
@@ -342,6 +344,7 @@ impl State {
             redraw: true,
             commits: crate::redraw::Commits::default(),
             slow_frames: crate::slow_frames::SlowFrames::default(),
+            suspend: crate::suspend::Suspend::default(),
             strips: HashMap::new(),
             desktop_focus: HashMap::new(),
             tile_drop: crate::tile_drop::TileDrop::default(),

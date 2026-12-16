@@ -447,6 +447,9 @@ impl State {
             at_once,
         }));
         self.lock_input_cut();
+        // Nothing of the windows shows from now: they may stop drawing
+        // (#1022).
+        self.tell_suspended();
         self.tell_lock();
         self.redraw = true;
         // The screens go off in a while (7.2).
@@ -539,6 +542,8 @@ impl State {
             let at = pointer.current_location();
             self.pointer_motion(at, self.input_time());
         }
+        // The windows show again from the next frame: told before it.
+        self.tell_suspended();
         self.redraw = true;
     }
 

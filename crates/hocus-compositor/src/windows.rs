@@ -1012,6 +1012,9 @@ impl State {
     /// Tells every window whether it is the active one, and starts their
     /// rims' change.
     fn sync_activated(&mut self) {
+        // A change of `suspended` under way (a desktop switched away)
+        // rides along in the same configure.
+        self.stage_suspended();
         let focused = self.model.focused();
         let now = self.now();
         for (wid, managed) in &mut self.windows {
@@ -1214,15 +1217,8 @@ impl State {
         managed.away = Some(rect);
         managed.settle = None;
         let window = managed.window.clone();
-        if let Some(toplevel) = window.toplevel() {
-            // Nothing of it shows: it may stop drawing.
-            toplevel.with_pending_state(|s| {
-                s.states.set(xdg_toplevel::State::Suspended);
-            });
-            if toplevel.is_initial_configure_sent() {
-                toplevel.send_pending_configure();
-            }
-        }
+        // Nothing of it shows: it may stop drawing.
+        self.set_suspended(id, true);
         self.space.unmap_elem(&window);
         if self.wobble.as_ref().is_some_and(|(w, _)| *w == id) {
             self.wobble = None;
@@ -1262,14 +1258,7 @@ impl State {
             },
             Bezier::SPRING,
         ));
-        if let Some(toplevel) = window.toplevel() {
-            toplevel.with_pending_state(|s| {
-                s.states.unset(xdg_toplevel::State::Suspended);
-            });
-            if toplevel.is_initial_configure_sent() {
-                toplevel.send_pending_configure();
-            }
-        }
+        self.set_suspended(id, false);
         self.space.map_element(window, (rect.x, rect.y), false);
         self.focus(Some(id));
     }
