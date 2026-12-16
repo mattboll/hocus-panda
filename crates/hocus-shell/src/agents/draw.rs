@@ -132,6 +132,18 @@ const POP_SCALE: f32 = 0.08;
 const SQUARE: Duration = Duration::from_millis(320);
 const WIDTH_CURVE: (f32, f32, f32, f32) = (0.2, 0.9, 0.25, 1.08);
 const SQUARE_DROP: f32 = 40.0;
+/// When nobody waits any more, the square closes in 220 ms, CSS's
+/// `ease-in`, what is under it moving up with it (#1024).
+const SQUARE_CLOSE: Duration = Duration::from_millis(220);
+const EASE_IN: (f32, f32, f32, f32) = (0.42, 0.0, 1.0, 1.0);
+/// The square's room in the item: itself and its gap under it.
+const SQUARE_ROOM: f32 = MINI_ITEM + 4.0;
+/// In the mini form, as an agent changes, comes or goes, she looks down
+/// toward her badge (#1024, the mockup's): from 50 ms, for 0.8 s.
+const HER_MINI_LOOK: (f32, f32, f32, f32) = (0.0, 0.5, 0.05, 0.8);
+/// A row kept for an agent that left folds in 260 ms on the bar's curve
+/// (#1024), fading as it gets thin.
+const FOLD: Duration = Duration::from_millis(260);
 /// The rows' motion: the slide, the fades and the tint, the hop.
 const SLIDE: Duration = Duration::from_millis(450);
 const SLIDE_CURVE: (f32, f32, f32, f32) = (0.2, 0.9, 0.25, 1.0);
@@ -209,10 +221,67 @@ pub fn height(form: Form) -> f32 {
     let Some(laid) = laid.as_ref().filter(|l| l.height > 0.0) else {
         return 0.0;
     };
+    let held = HELD
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .map_or(0.0, |h| match form {
+            Form::Full => h.full,
+            Form::Mini => h.mini,
+        });
     match form {
         Form::Full => laid.height,
         Form::Mini => laid.mini.as_ref().map_or(0.0, |m| m.height),
     }
+    .max(held)
+}
+
+/// The heights a shrinking group keeps until its rows have slid up and
+/// its folding row or the mini item's square has closed (#1024): its
+/// surface cut at once would cut them.
+#[derive(Debug, Clone, Copy)]
+struct Held {
+    until: Instant,
+    full: f32,
+    mini: f32,
+}
+
+static HELD: Mutex<Option<Held>> = Mutex::new(None);
+
+/// The group shrank from `before` (the full form's height, the mini
+/// item's) to `layout` at `now`: while the pandas move, it keeps the
+/// room it had until what closes has closed.
+fn hold(before: (f32, Option<f32>), layout: &Layout, now: Instant) {
+    let mini = |m: Option<f32>| m.unwrap_or(0.0);
+    let after = (layout.height, mini(layout.mini.as_ref().map(|m| m.height)));
+    let shrank = after.0 < before.0 || after.1 < mini(before.1);
+    if !shrank || after.0 <= 0.0 || !pandas::lively() {
+        return;
+    }
+    let mut held = HELD.lock().unwrap_or_else(PoisonError::into_inner);
+    let (full, was) = held.map_or((before.0, mini(before.1)), |h| (h.full, h.mini));
+    *held = Some(Held {
+        until: now + SLIDE,
+        full: full.max(before.0),
+        mini: was.max(mini(before.1)),
+    });
+}
+
+/// Whether the group keeps a room it no longer needs; once its time is up
+/// by `now`, it lets it go: every bar's surface to its height.
+fn held(now: Instant) -> bool {
+    let over = {
+        let mut held = HELD.lock().unwrap_or_else(PoisonError::into_inner);
+        match *held {
+            None => return false,
+            Some(h) if now < h.until => return true,
+            Some(_) => held.take().is_some(),
+        }
+    };
+    if over {
+        refit_all();
+        crate::column::moved();
+    }
+    false
 }
 
 /// Bar `bar`'s surface's top under the bar's, as last asked for.
@@ -410,6 +479,18 @@ pub fn laid_out(layout: Layout) {
         .unwrap_or_else(PoisonError::into_inner)
         .replace(layout.clone())
         .map(|l| (l.height, l.mini.map(|m| m.height)));
+    if let Some(before) = before {
+        hold(before, &layout, Instant::now());
+    }
+    refit_all();
+    // Today and the to-do list over it keep the room it leaves them.
+    if before != Some((layout.height, layout.mini.as_ref().map(|m| m.height))) {
+        crate::column::moved();
+    }
+}
+
+/// Every bar's surface to the group's height.
+fn refit_all() {
     let effects: Vec<popover::Effect> = places(|places| {
         places
             .values_mut()
@@ -423,10 +504,6 @@ pub fn laid_out(layout: Layout) {
     });
     if !effects.is_empty() {
         popover::send(effects);
-    }
-    // Today and the to-do list over it keep the room it leaves them.
-    if before != Some((layout.height, layout.mini.as_ref().map(|m| m.height))) {
-        crate::column::moved();
     }
 }
 
@@ -518,6 +595,13 @@ pub struct State {
     badge: Option<String>,
     popped: Option<Instant>,
     square: Option<Instant>,
+    /// The square as last drawn, and the one closing: its agent, where
+    /// it was, since when (#1024).
+    last_square: Option<(u64, Rectangle)>,
+    closing: Option<(u64, Rectangle, Instant)>,
+    /// Every agent's look as last drawn (none before the first draw): in
+    /// the mini form, she looks at a change.
+    looks: Option<HashMap<u64, Look>>,
 }
 
 /// The badge's pop `t` s after its count changed: how much bigger it is
@@ -563,12 +647,27 @@ struct Moving {
     from_alpha: f32,
     to_alpha: f32,
     hop: bool,
+    /// A row kept for an agent that left, folding (#1024).
+    folds: bool,
 }
 
 impl Moving {
     fn done(&self, now: Instant) -> bool {
         let t = now.saturating_duration_since(self.since);
         t >= SLIDE && t >= FADE && (!self.hop || t >= HOP)
+    }
+
+    /// How open a folding row is at `now` (its share of its height), and
+    /// how opaque that leaves it: the mockup's `smooth(open × 1.6)`. One,
+    /// and its own fade, for any other.
+    fn open(&self, now: Instant) -> Option<(f32, f32)> {
+        if !self.folds {
+            return None;
+        }
+        let t = now.saturating_duration_since(self.since).as_secs_f32() / FOLD.as_secs_f32();
+        let open = 1.0 - bezier(SLIDE_CURVE, t.min(1.0));
+        let x = (open * 1.6).clamp(0.0, 1.0);
+        Some((open, self.from_alpha * x * x * (3.0 - 2.0 * x)))
     }
 
     /// Where a row going to `y` is at `now`, its tint going to `tint`, its
@@ -793,6 +892,7 @@ impl State {
                         from_alpha: alpha,
                         to_alpha: 1.0,
                         hop: !same_look,
+                        folds: false,
                     }
                 }
                 // From under the "+ N" line, fading in.
@@ -803,6 +903,7 @@ impl State {
                     from_alpha: 0.0,
                     to_alpha: 1.0,
                     hop: false,
+                    folds: false,
                 },
                 // A new agent: in its place, hopping.
                 None => Moving {
@@ -812,6 +913,7 @@ impl State {
                     from_alpha: 1.0,
                     to_alpha: 1.0,
                     hop: true,
+                    folds: false,
                 },
             };
             changed.push(row.id);
@@ -846,6 +948,7 @@ impl State {
                     from_alpha: alpha,
                     to_alpha: 0.0,
                     hop: false,
+                    folds,
                 },
             ));
         }
@@ -898,6 +1001,14 @@ impl State {
         let mut actor = Actor::still(pandas::mood(Look::Waiting));
         actor.arrive(SQUARE_DROP * PANDA_BOX.0 / MINI_PANDA);
         self.pandas.insert(id, Rigged { actor, at: now });
+    }
+
+    /// In the mini form, she looks down toward her badge from `now`
+    /// (#1024): an agent changed, came or went.
+    fn her_mini_look(&mut self, now: Instant) {
+        tracing::debug!("the secretary looks down in the mini form");
+        let (x, y, delay, hold) = HER_MINI_LOOK;
+        self.her(now).actor.look(x, y, delay, hold);
     }
 
     /// The halo's wave runs from `now` for waiting agent `of` over a bar
@@ -1142,6 +1253,13 @@ impl State {
         };
         over(&mut self.popped, POP);
         over(&mut self.square, SQUARE);
+        if self
+            .closing
+            .is_some_and(|(_, _, since)| now.saturating_duration_since(since) >= SQUARE_CLOSE)
+        {
+            self.closing = None;
+        }
+        let held = held(now);
         // A row kept for an agent that left folds once its time is up.
         if !self.left.is_empty()
             && (super::left_due(now) || self.left.iter().any(|&id| !super::leaving(id)))
@@ -1152,6 +1270,8 @@ impl State {
             || self.wave.is_some()
             || self.popped.is_some()
             || self.square.is_some()
+            || self.closing.is_some()
+            || held
             || !self.left.is_empty()
             || !self.leaving.is_empty()
             || self.secretary.is_some()
@@ -1247,7 +1367,35 @@ impl<Message> canvas::Program<Message> for Group {
                             state.play(id, Look::Waiting, *now);
                         }
                     }
+                    // Nobody waits any more: the square closes (#1024).
+                    let square = layout.mini.as_ref().and_then(|m| m.waiting);
+                    if let (None, Some((id, was))) = (square, state.last_square)
+                        && self.lively()
+                        && self.alone() == Some(Form::Mini)
+                    {
+                        tracing::debug!(id, "the mini item's waiting square closes");
+                        state.square = None;
+                        state.closing = Some((id, was, *now));
+                    }
+                    if square.is_some() {
+                        state.closing = None;
+                    }
+                    state.last_square = square;
                     state.mini_waiting = mini;
+                    // In the mini form, she looks down as an agent
+                    // changes, comes or goes (#1024).
+                    let looks: HashMap<u64, Look> = said
+                        .agents
+                        .iter()
+                        .map(|a| (a.id, Look::of(&a.state)))
+                        .collect();
+                    if state.looks.as_ref().is_some_and(|was| *was != looks)
+                        && self.lively()
+                        && self.alone() == Some(Form::Mini)
+                    {
+                        state.her_mini_look(*now);
+                    }
+                    state.looks = Some(looks);
                     // Its badge pops as its count changes.
                     let badge = layout
                         .mini
@@ -1598,15 +1746,33 @@ impl Group {
             alpha,
         );
         // Who waits the longest (#649), on the amber tint, lit under the
-        // pointer.
-        if let Some((id, square)) = mini.waiting {
+        // pointer; or the square closing, its panda in it (#1024).
+        let closing = state.closing.map(|(id, square, since)| {
+            let t = now.saturating_duration_since(since).as_secs_f32() / SQUARE_CLOSE.as_secs_f32();
+            (id, square, 1.0 - bezier(EASE_IN, t.min(1.0)))
+        });
+        let square = mini
+            .waiting
+            .map(|(id, square)| {
+                // Opening, it grows from its top and fades in.
+                let open = state.square.map_or(1.0, |since| {
+                    let t =
+                        now.saturating_duration_since(since).as_secs_f32() / SQUARE.as_secs_f32();
+                    bezier(WIDTH_CURVE, t.min(1.0))
+                });
+                (id, square, open)
+            })
+            .or(closing);
+        // What is under it, how many work, moves with it as it opens or
+        // closes.
+        let under = match (mini.waiting.is_some(), square) {
+            (true, Some((.., open))) => -(1.0 - open.min(1.0)) * SQUARE_ROOM,
+            (false, Some((.., open))) => open * SQUARE_ROOM,
+            _ => 0.0,
+        };
+        if let Some((id, square, open)) = square {
             let square = at(square);
-            // Opening, it grows from its top and fades in.
-            let open = state.square.map_or(1.0, |since| {
-                let t = now.saturating_duration_since(since).as_secs_f32() / SQUARE.as_secs_f32();
-                bezier(WIDTH_CURVE, t.min(1.0))
-            });
-            let alpha = alpha * (open * 1.5).min(1.0);
+            let alpha = alpha * (open * 1.5).clamp(0.0, 1.0);
             let square = Rectangle::new(
                 square.position(),
                 Size::new(square.width, square.height * open.min(1.0)),
@@ -1673,7 +1839,7 @@ impl Group {
                     kit::MANROPE_SEMIBOLD,
                     said(
                         text,
-                        Point::new(x, o.y + middle),
+                        Point::new(x, o.y + middle + under),
                         MINI_TEXT,
                         faded(colour.get(), alpha),
                         Alignment::Center,
@@ -1878,11 +2044,16 @@ impl Group {
             let (y, tint, shown, hop) = moving.map_or((row.rect.y, tint, 1.0, 0.0), |m| {
                 m.at(now, row.rect.y, tint)
             });
+            // Folding, its tint and rim close from the bottom; what it
+            // says stays where it was as it fades (the mockup's row,
+            // its overflow visible).
+            let (open, shown) = moving.and_then(|m| m.open(now)).unwrap_or((1.0, shown));
             let shown = shown * alpha;
             if shown <= 0.0 {
                 continue;
             }
-            let rect = Rectangle::new(Point::new(o.x + row.rect.x, o.y + y), row.rect.size());
+            let full = Rectangle::new(Point::new(o.x + row.rect.x, o.y + y), row.rect.size());
+            let rect = Rectangle::new(full.position(), Size::new(full.width, full.height * open));
             let radius = if row.card() {
                 CARD_ROW_RADIUS
             } else {
@@ -1910,7 +2081,7 @@ impl Group {
             if hovered {
                 f.fill(&kit::rounded(rect, radius), faded(ROW_HOVER.get(), shown));
             }
-            let middle = rect.center_y();
+            let middle = full.center_y();
             let asleep = if row.look == Look::Resting {
                 ASLEEP
             } else {
@@ -2457,6 +2628,7 @@ mod tests {
                 from_alpha: 1.0,
                 to_alpha: 1.0,
                 hop: false,
+                folds: false,
             },
         );
         state.tick(now + Duration::from_millis(16));
@@ -2493,6 +2665,80 @@ mod tests {
         assert_eq!(folding, [(2, 46.0)]);
         assert!(still_by(&mut state, later, 16) < 3000);
         assert!(state.leaving.is_empty());
+    }
+
+    #[test]
+    fn a_folding_row_closes_in_260_ms_fading_as_it_gets_thin() {
+        let now = Instant::now();
+        let mut state = State::default();
+        let both = laid(&[(1, Look::Working, 0.0), (2, Look::Working, 46.0)]);
+        state.follow(&both, HashSet::from([1, 2]), now, true);
+        state.follow(&both, HashSet::from([1]), now, true);
+        state.leave(2, Look::Working, now);
+        state.follow(
+            &laid(&[(1, Look::Working, 0.0)]),
+            HashSet::from([1]),
+            now,
+            true,
+        );
+        let fold = state.leaving.first().map(|(_, m)| *m).expect("folding");
+        let open = |ms| fold.open(now + Duration::from_millis(ms)).expect("folds");
+        assert_eq!(open(0), (1.0, 1.0));
+        // On the bar's curve: mostly closed early, shut at 260 ms; still
+        // opaque while more than 62.5 % open, then fading.
+        let (half, seen) = open(60);
+        assert!((0.0..0.7).contains(&half), "{half}");
+        assert!(seen > 0.0 && seen < 1.0, "{seen}");
+        assert_eq!(open(260), (0.0, 0.0));
+        assert!(open(130).0 < half);
+        // A row going under the "+ N" line keeps its own fade.
+        let mut slid = fold;
+        slid.folds = false;
+        assert_eq!(slid.open(now), None);
+    }
+
+    #[test]
+    fn a_shrinking_group_keeps_its_room_until_its_rows_have_closed() {
+        crate::pandas::set_lively(true);
+        let now = Instant::now();
+        let mut small = laid(&[(1, Look::Working, 0.0)]);
+        small.height = 80.0;
+        *LAYOUT.lock().unwrap_or_else(PoisonError::into_inner) = Some(small.clone());
+        hold((126.0, Some(150.0)), &small, now);
+        assert_eq!(height(Form::Full), 126.0);
+        assert!(held(now + SLIDE - Duration::from_millis(1)));
+        assert!(!held(now + SLIDE));
+        assert_eq!(height(Form::Full), 80.0);
+        // Growing holds nothing; neither does a group gone, nor pandas
+        // that do not move.
+        hold((60.0, None), &small, now);
+        assert!(!held(now));
+        let mut hidden = small.clone();
+        hidden.height = 0.0;
+        hold((126.0, None), &hidden, now);
+        assert!(!held(now));
+        crate::pandas::set_lively(false);
+        hold((126.0, None), &small, now);
+        assert!(!held(now));
+    }
+
+    #[test]
+    fn the_mini_items_square_closes_in_220_ms_and_she_looks_down() {
+        let now = Instant::now();
+        let mut state = State {
+            closing: Some((7, Rectangle::new(Point::ORIGIN, Size::new(48.0, 48.0)), now)),
+            ..State::default()
+        };
+        assert!(state.tick(now + Duration::from_millis(200)));
+        assert!(state.closing.is_some());
+        state.tick(now + SQUARE_CLOSE);
+        assert!(state.closing.is_none(), "closed in 220 ms");
+        // In the mini form, an agent changing: she looks down, then rests.
+        state.her_mini_look(now);
+        assert!(state.secretary.as_ref().is_some_and(|r| r.actor.moves()));
+        let t = still_by(&mut state, now, 16);
+        assert!((800..4000).contains(&t), "{t} ms");
+        assert!(state.secretary.is_none());
     }
 
     #[test]
