@@ -1,7 +1,8 @@
 //! Which agent works on which task (#1016, spec #1003 §4.1 and §11 T3),
 //! on the compositor, headless, without a shell: "Donner à ▸" types the
 //! task's prompt into the agent's window without `Enter` and links the
-//! task to its session; the link is read back after a restart.
+//! task to its session; the link is read back after a restart and holds
+//! across its project's close and reopen.
 
 use crate::common;
 
@@ -182,24 +183,29 @@ fn make_project(hp: &mut Headless, name: &str, folder: &Path) -> anyhow::Result<
     Ok(())
 }
 
-/// Spec #1003 §11 T3: "Lancer un agent" on a task of a closed project
-/// opens it and a terminal in its folder whose command holds the task's
-/// title and id; the agent it starts, once it shows up, holds the task.
-/// The terminal is a stand-in that writes down where and what it runs,
-/// then says an agent works from under it: no real agent starts.
-#[test]
-fn launching_an_agent_opens_the_project_and_a_terminal_and_links_the_task() -> anyhow::Result<()> {
-    let dir = tempfile::tempdir()?;
-    let state = dir.path().join("state");
-    let folder = dir.path().join("home/github/hocus-site");
+/// A compositor whose terminal is a stand-in, with project "hocus-site"
+/// made in `dir`'s `home/github/hocus-site`, then closed. The stand-in
+/// writes down where and what it runs in `terminal.log`, then says an
+/// agent (Claude Code's session `s9`) works from under it, and lives until
+/// `stop` is there: an agent whose process ended is gone before it could
+/// take its task. It writes `ended` as it ends.
+struct Launching {
+    hp: Headless,
+    folder: std::path::PathBuf,
+    log: std::path::PathBuf,
+    stop: std::path::PathBuf,
+    ended: std::path::PathBuf,
+}
+
+fn launching(dir: &Path) -> anyhow::Result<Launching> {
+    let state = dir.join("state");
+    let folder = dir.join("home/github/hocus-site");
     std::fs::create_dir_all(&state)?;
     std::fs::create_dir_all(&folder)?;
-    let script = dir.path().join("terminal");
-    let log = dir.path().join("terminal.log");
-    // The agent lives until the test is done: an agent whose process ended
-    // is gone before it could take its task.
-    let stop = dir.path().join("stop");
-    let ended = dir.path().join("ended");
+    let script = dir.join("terminal");
+    let log = dir.join("terminal.log");
+    let stop = dir.join("stop");
+    let ended = dir.join("ended");
     let mut config = Config {
         state_dir: Some(state.clone()),
         ..Config::default()
@@ -233,6 +239,18 @@ fn launching_an_agent_opens_the_project_and_a_terminal_and_links_the_task() -> a
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))?;
     }
     make_project(&mut hp, "hocus-site", &folder)?;
+    close(&mut hp)?;
+    Ok(Launching {
+        hp,
+        folder,
+        log,
+        stop,
+        ended,
+    })
+}
+
+/// "hocus-site" closed, once it is.
+fn close(hp: &mut Headless) -> anyhow::Result<()> {
     hp.project_close("hocus-site")
         .map_err(|why| anyhow::anyhow!("{why}"))?;
     let closed = hp.dispatch_until(WAIT, |hp| {
@@ -243,7 +261,29 @@ fn launching_an_agent_opens_the_project_and_a_terminal_and_links_the_task() -> a
                 .any(|p| p.0 == "hocus-site" && p.2.is_none())
     })?;
     anyhow::ensure!(closed, "never closed: {:?}", hp.projects());
+    Ok(())
+}
 
+/// The stand-in terminal ended, as it should before the test does.
+fn stopped(bed: &mut Launching) -> anyhow::Result<()> {
+    std::fs::write(&bed.stop, "")?;
+    let ended = bed.ended.clone();
+    let gone = bed.hp.dispatch_until(WAIT, |_| ended.exists())?;
+    anyhow::ensure!(gone, "the stand-in terminal never ended");
+    bed.hp
+        .dispatch_until(Duration::from_millis(100), |_| false)?;
+    Ok(())
+}
+
+/// Spec #1003 §11 T3: "Lancer un agent" on a task of a closed project
+/// opens it and a terminal in its folder whose command holds the task's
+/// title and id; the agent it starts, once it shows up, holds the task.
+/// The terminal is a stand-in: no real agent starts.
+#[test]
+fn launching_an_agent_opens_the_project_and_a_terminal_and_links_the_task() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut bed = launching(dir.path())?;
+    let (hp, folder, log) = (&mut bed.hp, &bed.folder, &bed.log);
     hp.launch_task("t1", "hocus-site", "Relire la spec — task id: t1");
     let open = hp
         .projects()
@@ -251,7 +291,7 @@ fn launching_an_agent_opens_the_project_and_a_terminal_and_links_the_task() -> a
         .any(|p| p.0 == "hocus-site" && p.2.is_some());
     assert!(open, "the project does not open: {:?}", hp.projects());
     let linked = hp.dispatch_until(WAIT, |hp| !hp.task_agents().is_empty())?;
-    let written = std::fs::read_to_string(&log).unwrap_or_default();
+    let written = std::fs::read_to_string(log).unwrap_or_default();
     anyhow::ensure!(
         linked,
         "no link: {:?}, the terminal ran {written:?}",
@@ -277,10 +317,51 @@ fn launching_an_agent_opens_the_project_and_a_terminal_and_links_the_task() -> a
         hp.agents_on_tasks().iter().any(|(_, t)| t == "t1")
     })?;
     anyhow::ensure!(on, "the agent's task: {:?}", hp.agents_on_tasks());
-    // The stand-in ends before the test does.
-    std::fs::write(&stop, "")?;
-    let gone = hp.dispatch_until(WAIT, |_| ended.exists())?;
-    anyhow::ensure!(gone, "the stand-in terminal never ended");
-    hp.dispatch_until(Duration::from_millis(100), |_| false)?;
+    stopped(&mut bed)
+}
+
+/// Spec #1003 §4.1 and §11 T3: the link survives a project's close and
+/// reopen. The agent ends with its project; its session, resumed once the
+/// project opens again, holds its task still.
+#[test]
+fn a_link_survives_its_projects_close_and_reopen() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut bed = launching(dir.path())?;
+    bed.hp
+        .launch_task("t1", "hocus-site", "Relire la spec — task id: t1");
+    let on = bed.hp.dispatch_until(WAIT, |hp| {
+        hp.agents_on_tasks().iter().any(|(_, t)| t == "t1")
+    })?;
+    anyhow::ensure!(on, "never linked: {:?}", bed.hp.agents_on_tasks());
+    stopped(&mut bed)?;
+    let hp = &mut bed.hp;
+    close(hp)?;
+    let links = hp.task_agents();
+    assert_eq!(links.len(), 1, "{links:?}");
+    assert_eq!(links[0].0, "t1", "{links:?}");
+    let file = dir.path().join("state/task-agents.json");
+    let kept = std::fs::read_to_string(&file).is_ok_and(|t| t.contains("\"s9\""));
+    assert!(kept, "the link is not kept on close");
+
+    let screen = hp
+        .outputs()
+        .first()
+        .map(|o| o.0.clone())
+        .unwrap_or_default();
+    hp.project_open("hocus-site", &screen)
+        .map_err(|why| anyhow::anyhow!("{why}"))?;
+    // Its agent resumed: the same session says it works again.
+    let payload = json!({ "session_id": "s9", "cwd": bed.folder,
+        "hook_event_name": "SessionStart", "source": "resume" });
+    hocus(hp, &["agent-hook", "claude-code"], &payload.to_string())?;
+    let on = hp.dispatch_until(WAIT, |hp| {
+        hp.agents_on_tasks().iter().any(|(_, t)| t == "t1")
+    })?;
+    anyhow::ensure!(
+        on,
+        "the resumed agent's task: {:?}, links {:?}",
+        hp.agents_on_tasks(),
+        hp.task_agents()
+    );
     Ok(())
 }
