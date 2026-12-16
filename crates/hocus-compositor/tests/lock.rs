@@ -19,7 +19,7 @@ use crate::common;
 use std::{
     path::{Path, PathBuf},
     sync::mpsc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use anyhow::Context;
@@ -115,6 +115,9 @@ fn black(hp: &mut Headless, index: usize) -> anyhow::Result<bool> {
         cursor || p[..3] == [0, 0, 0]
     }))
 }
+
+/// The lock's plain dark (`lock/draw.rs`), before its picture.
+const PLAIN_RGB: [u8; 3] = [14, 15, 18];
 
 const WINDOW_RGB: [u8; 3] = [
     (WINDOW_COLOUR >> 16) as u8,
@@ -843,6 +846,47 @@ fn a_screen_plugged_while_the_shell_is_busy_keeps_it() -> anyhow::Result<()> {
     assert_eq!(bed.hp.shell_pid(), shell, "the shell started again");
     drop(clients);
     unlock(&mut bed.hp)
+}
+
+/// The lock's background is drawn at its screen's pixels (2048×1280
+/// logical at 1.25), let go at unlock, and drawn again, and shown, at the
+/// next lock (#1020).
+#[test]
+fn a_second_lock_draws_its_background_again() -> anyhow::Result<()> {
+    let Some(mut bed) = Bed::start(&["2560x1600@1.25"], None)? else {
+        return Ok(());
+    };
+    // The log's fields are coloured: the values alone.
+    let drawn = [
+        "the lock's wallpaper is drawn",
+        "width",
+        "2560",
+        "height",
+        "1600",
+    ];
+    for _ in 0..2 {
+        let from = bed.mark();
+        bed.lock()?;
+        bed.logged_after(from, &drawn)?;
+        // Drawn, it wakes the lock's surfaces: its corner is the
+        // wallpaper's (Nuit's), no longer the plain dark.
+        let since = Instant::now();
+        let shown = loop {
+            common::wait(&mut bed.hp, Duration::from_millis(50))?;
+            let (_, _, px) = bed.hp.screenshot(0)?;
+            if [px[2], px[1], px[0]] != PLAIN_RGB {
+                break true;
+            }
+            if since.elapsed() > WAIT {
+                break false;
+            }
+        };
+        assert!(shown, "the lock never showed its picture");
+        let from = bed.mark();
+        unlock(&mut bed.hp)?;
+        bed.logged_after(from, &["the lock's wallpapers are let go"])?;
+    }
+    Ok(())
 }
 
 /// Unlocked: the shell is told, its lock surfaces go, the desktop shows

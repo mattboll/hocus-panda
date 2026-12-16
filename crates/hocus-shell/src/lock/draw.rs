@@ -150,6 +150,9 @@ pub enum Layer {
 pub struct View<'a> {
     pub locked: &'a Lent<Locked>,
     pub layer: Layer,
+    /// How many times larger than its own pixels the surface is drawn:
+    /// its background's picture is its screen's whole.
+    pub zoom: f32,
     pub output: String,
     pub wall: Wall,
     pub lang: Lang,
@@ -379,7 +382,9 @@ impl<Message> canvas::Program<Message> for View<'_> {
             // The compositor draws the wallpaper live under the lock
             // (#807): its background stays clear.
             if !lock.shown.live {
-                background(&mut frame, size, lock.shown.wallpaper, &self.output);
+                let scale = lock.shown.scales.get(&self.output).copied();
+                let screen = super::wallpaper::Screen::of(size, self.zoom, scale);
+                background(&mut frame, size, screen, lock.shown.wallpaper, &self.output);
             }
             return vec![frame.into_geometry()];
         }
@@ -433,12 +438,18 @@ pub struct Said {
 }
 
 /// The screen's wallpaper, or the lock's own picture (6.3), drawn off
-/// this thread ([`super::wallpaper`]); plain until it is.
-fn background(f: &mut Frame, size: Size, wallpaper: bool, output: &str) {
+/// this thread ([`super::wallpaper`]) at the `screen`'s pixels; plain
+/// until it is.
+fn background(
+    f: &mut Frame,
+    size: Size,
+    screen: super::wallpaper::Screen,
+    wallpaper: bool,
+    output: &str,
+) {
     let all = Rectangle::new(Point::ORIGIN, size);
-    let key = (size.width.round() as u32, size.height.round() as u32);
     match wallpaper
-        .then(|| super::wallpaper::background(output, key))
+        .then(|| super::wallpaper::background(output, screen))
         .flatten()
     {
         Some(handle) => f.draw_image(

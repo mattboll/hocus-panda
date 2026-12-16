@@ -66,10 +66,14 @@ pub fn view<'a>(
     lang: Lang,
     words: Words,
 ) -> Element<'a, Message> {
+    // iced's scale for the surface: the text size, or less where it does
+    // not fit (`layer::zoom`).
+    let zoom = crate::layer::zoom(id);
     let layer = |layer| {
         canvas(draw::View {
             locked,
             layer,
+            zoom,
             output: output.clone(),
             wall: wall.clone(),
             lang,
