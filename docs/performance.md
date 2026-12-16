@@ -209,13 +209,18 @@ way while recording and when a day is read:
 | sustained CPU | the compositor and the shell above 10 % of one core on average over 5 min; a run whose 5 min overlap the last one's continues it |
 | frames at rest | more than 1 frame a second for 1 min, with no input, no application's window drawing, beside the desktop's own motions |
 | wakeups | more than 5 loop wakeups a second in at least 80 % of the samples over 10 min, with no input and no application drawing |
+| spin | more than 50 loop turns for each input event, application commit or scene built, and more than 500 turns a second, in each sample for 1 min, with input or without (a normal working session is 4 to 7 turns a thing) |
 | memory only growing | the compositor's or the shell's, rising for more than 3 h at more than 2 MB an hour, each of its last three hours higher than the one before, never more than 5 % back |
 | slow moment | a frame or a loop turn over 50 ms (not in the first 30 s, while the session starts); those a minute apart or less are one, with their worst |
 
 A gap (the machine asleep, the session off) ends what was running. A
 signal raised sends a notification of low urgency (to the history, no
 bubble), once a day per kind (even across sessions: the `notified`
-lines), "Le bureau a dessiné 9 images par seconde sans rien qui bouge
+lines, each with the value notified), unless much worse: a kind is
+notified again the same day when its value is at least 5 times the
+worst already notified that day (sustained CPU at 10 % in the morning,
+then 60 % in the afternoon; at 20 %, nothing), whether a new run or one
+that grew. "Le bureau a dessiné 9 images par seconde sans rien qui bouge
 (depuis 15:10)."; opened from the history, it opens the Settings'
 Performances page. The notification is sent and waited on by a thread of
 its own; only its opening comes back to the loop.

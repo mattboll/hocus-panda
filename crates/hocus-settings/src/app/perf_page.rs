@@ -703,6 +703,7 @@ fn kind_name(kind: SignalKind, lang: Lang) -> &'static str {
         SignalKind::SustainedCpu => words::SUSTAINED_CPU,
         SignalKind::FramesAtRest => words::FRAMES_AT_REST,
         SignalKind::Wakeups => words::WAKEUPS,
+        SignalKind::Spin => words::SPIN,
         SignalKind::MemoryGrowing => words::MEMORY,
         SignalKind::SlowMoment => words::SLOW_MOMENTS,
     }

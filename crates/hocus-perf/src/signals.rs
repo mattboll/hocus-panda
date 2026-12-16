@@ -8,6 +8,7 @@
 //! | sustained CPU | the compositor and the shell above 10 % of one core over 5 min |
 //! | frames at rest | more than 1 frame/s for 1 min, no input, no application drawing, beside the desktop's motions |
 //! | wakeups | more than 5 loop wakeups/s in at least 80 % of the samples over 10 min, no input, no application drawing |
+//! | spin | more than 50 loop turns per input event, application commit or scene, and more than 500 turns/s, in each sample for 1 min, input or not |
 //! | memory only growing | a rise over more than 3 h, more than 2 MB/h, never more than 5 % back |
 //! | slow moment | a frame or a loop turn over 50 ms |
 //!
@@ -36,6 +37,15 @@ pub const WAKEUPS_PER_S: f64 = 5.0;
 pub const WAKEUPS_SHARE: f64 = 0.8;
 /// …over this long.
 pub const WAKEUPS_OVER_MS: u32 = 10 * 60 * 1000;
+/// A spin: more loop turns than this for each thing the loop had to do
+/// (an input event, an application's commit, a scene built; a normal
+/// working session is 4 to 7, a spin thousands)…
+pub const SPIN_TURNS_PER_THING: f64 = 50.0;
+/// …and more than this many turns a second (at rest, a few turns are
+/// many per nothing)…
+pub const SPIN_PER_S: f64 = 500.0;
+/// …in each sample for this long.
+pub const SPIN_OVER_MS: u32 = 60 * 1000;
 /// Memory only growing: rising for this long…
 pub const GROWTH_OVER_S: i64 = 3 * 3600;
 /// …faster than this, kilobytes an hour (2 MB/h)…
@@ -55,15 +65,17 @@ pub enum SignalKind {
     SustainedCpu,
     FramesAtRest,
     Wakeups,
+    Spin,
     MemoryGrowing,
     SlowMoment,
 }
 
 impl SignalKind {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::SustainedCpu,
         Self::FramesAtRest,
         Self::Wakeups,
+        Self::Spin,
         Self::MemoryGrowing,
         Self::SlowMoment,
     ];
@@ -76,7 +88,7 @@ impl SignalKind {
         match self {
             Self::SustainedCpu => Some(0),
             Self::SlowMoment => Some(SLOW_JOINED_S),
-            Self::FramesAtRest | Self::Wakeups | Self::MemoryGrowing => None,
+            Self::FramesAtRest | Self::Wakeups | Self::Spin | Self::MemoryGrowing => None,
         }
     }
 }
@@ -87,8 +99,8 @@ pub struct Signal {
     pub kind: SignalKind,
     pub from: i64,
     pub to: i64,
-    /// Its measure at its worst: percent of a core, frames or wakeups a
-    /// second, megabytes an hour, milliseconds.
+    /// Its measure at its worst: percent of a core, frames, wakeups or
+    /// loop turns a second, megabytes an hour, milliseconds.
     pub value: f64,
     /// Whose memory grows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -196,7 +208,7 @@ impl Growth {
     }
 }
 
-/// The five signals, judged sample after sample.
+/// The six signals, judged sample after sample.
 #[derive(Debug, Default)]
 pub struct Watch {
     last: Option<i64>,
@@ -206,6 +218,7 @@ pub struct Watch {
     cpu: Window,
     rest: Window,
     wakeups: Window,
+    spin: Window,
     growth: [Option<Growth>; 2],
     open: Vec<Signal>,
     done: Vec<Signal>,
@@ -285,10 +298,12 @@ impl Watch {
             self.cpu.clear();
             self.rest.clear();
             self.wakeups.clear();
+            self.spin.clear();
             for kind in [
                 SignalKind::SustainedCpu,
                 SignalKind::FramesAtRest,
                 SignalKind::Wakeups,
+                SignalKind::Spin,
                 SignalKind::SlowMoment,
             ] {
                 self.end(kind, None);
@@ -341,6 +356,23 @@ impl Watch {
         } else {
             self.wakeups.clear();
             self.end(SignalKind::Wakeups, None);
+        }
+        // A spin, input or not: the loop turning many times for each thing
+        // it had to do, every sample of the run.
+        let things = u64::from(s.i) + u64::from(s.k) + u64::from(s.s) + 1;
+        let turns = f64::from(s.w);
+        if turns > SPIN_TURNS_PER_THING * things as f64
+            && turns * 1000.0 > SPIN_PER_S * f64::from(s.d)
+        {
+            self.spin.push(from, s.d, u64::from(s.w), u32::MAX);
+            if let Some(per_ms) = self.spin.rate(SPIN_OVER_MS) {
+                let start = self.spin.from().unwrap_or(from);
+                let new = self.hold(SignalKind::Spin, start, s.t, per_ms * 1000.0, None);
+                raise(new, SignalKind::Spin);
+            }
+        } else {
+            self.spin.clear();
+            self.end(SignalKind::Spin, None);
         }
         // Memory only growing, the compositor's and the shell's.
         for who in [Who::Compositor, Who::Shell] {
@@ -548,6 +580,59 @@ mod tests {
             }
         };
         assert!(judge(&day(90, touched)).is_empty());
+    }
+
+    /// A sample of `turns` loop turns a second, `fps` frames and scenes a
+    /// second, `commits` application commits a second, and some input.
+    fn turning(turns: u32, fps: u32, commits: u32, input: u32) -> Sample {
+        Sample {
+            w: turns * 10,
+            f: fps * 10,
+            s: fps * 10,
+            k: commits * 10,
+            i: input,
+            ..cpu(10, 10)
+        }
+    }
+
+    #[test]
+    fn a_spinning_loop_raises_spin() {
+        // 100,000 turns a second for a minute, 20 frames a second and
+        // input: the share's spin (#1017).
+        let signals = judge(&day(6, |_| turning(100_000, 20, 0, 40)));
+        assert_eq!(kinds(&signals), [SignalKind::Spin]);
+        assert_eq!(signals[0].from, T0);
+        assert!((signals[0].value - 100_000.0).abs() < 0.01, "{signals:?}");
+        // 50 s of it: not yet.
+        assert!(judge(&day(5, |_| turning(100_000, 20, 0, 40))).is_empty());
+        // One sample with the loop busy for its reason starts the minute
+        // again.
+        let busy = |i| {
+            if i == 3 {
+                turning(700, 40, 100, 40)
+            } else {
+                turning(100_000, 20, 0, 40)
+            }
+        };
+        assert!(judge(&day(8, busy)).is_empty());
+    }
+
+    #[test]
+    fn work_raises_no_spin() {
+        // 700 turns, 100 commits and 40 scenes a second, with input: about
+        // 5 turns a thing.
+        assert!(judge(&day(60, |_| turning(700, 40, 100, 40))).is_empty());
+    }
+
+    #[test]
+    fn rest_raises_no_spin() {
+        // 3 turns a second at rest: many for nothing, under the 500 a
+        // second.
+        assert!(judge(&day(60, |_| turning(3, 0, 0, 0))).is_empty());
+        // 400 a second for nothing: still under (the loop woken at rest,
+        // another signal's).
+        let signals = judge(&day(60, |_| turning(400, 0, 0, 0)));
+        assert_eq!(kinds(&signals), [SignalKind::Wakeups]);
     }
 
     #[test]

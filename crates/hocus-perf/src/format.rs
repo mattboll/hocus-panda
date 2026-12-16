@@ -7,7 +7,7 @@
 //! {"t":1762500610,"c":[3,1],"m":[118234,62012],"w":2}
 //! {"t":1762500620,"c":[812,345],"m":[138234,72012],"f":600,"s":620,"w":900,"i":120,
 //!  "a":200,"k":400,"tu":4500,"fu":3800,"p":7200,"e":[[1762500613,"window-opened","foot"]]}
-//! {"notified":"frames-at-rest","t":1762500620}
+//! {"notified":"frames-at-rest","t":1762500620,"value":9.0}
 //! ```
 
 use std::collections::BTreeMap;
@@ -195,7 +195,7 @@ impl Sample {
 }
 
 /// A line of the file.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Line {
     /// The recorder started (the session, or recording turned on).
@@ -204,10 +204,14 @@ pub enum Line {
         interval: u32,
     },
     /// A signal's notification was sent: once a day per kind, even across
-    /// sessions.
+    /// sessions, unless much worse later ([`crate::record`]).
     Notified {
         notified: SignalKind,
         t: i64,
+        /// The signal's measure as it was notified (none in a line of an
+        /// earlier version).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        value: Option<f64>,
     },
     Sample(Sample),
 }
@@ -292,12 +296,22 @@ mod tests {
         let notified = Line::Notified {
             notified: SignalKind::FramesAtRest,
             t: 1_762_500_620,
+            value: Some(9.5),
         };
         assert_eq!(
             notified.encode(),
-            r#"{"notified":"frames-at-rest","t":1762500620}"#
+            r#"{"notified":"frames-at-rest","t":1762500620,"value":9.5}"#
         );
         assert_eq!(Line::decode(&notified.encode()), Some(notified));
+        // An earlier version's, without its value.
+        assert_eq!(
+            Line::decode(r#"{"notified":"wakeups","t":1762500620}"#),
+            Some(Line::Notified {
+                notified: SignalKind::Wakeups,
+                t: 1_762_500_620,
+                value: None,
+            })
+        );
     }
 
     /// The budget: a day of 24 h, 10 of them at work (an event every
