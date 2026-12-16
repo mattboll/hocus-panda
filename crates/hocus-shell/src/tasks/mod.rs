@@ -532,15 +532,25 @@ pub fn lines() -> Lines {
     let day = crate::day::snapshot();
     let now = Instant::now();
     let motion = motion();
-    ui(|ui| {
+    let (lines, sooner) = ui(|ui| {
         if let Some(held) = &ui.held {
-            return held.clone();
+            return (held.clone(), false);
         }
+        let before = deadline_of(ui);
         settle(ui, &day, now, motion);
+        let after = deadline_of(ui);
         let lines = lines_of(ui, &day, now);
         say(ui, &lines);
-        lines
-    })
+        (lines, after.is_some_and(|a| before.is_none_or(|b| a < b)))
+    });
+    if sooner {
+        // Settled in a draw, not by the day's waker nor the effects'
+        // loop: the loop sleeps on the deadline it last read (none, it
+        // may be), and must read this sooner one or a "not saved" never
+        // ends (#1030).
+        popover::send(Vec::new());
+    }
+    lines
 }
 
 /// The lines as last settled, without settling them: for what the
@@ -1487,11 +1497,13 @@ fn send_moves(now: Instant, dropped: Option<&TaskId>) {
             .map(|m| (m.task.clone(), m.after.clone()))
             .collect()
     });
+    let mut sent = Vec::new();
     for (task, after) in due {
         let id = crate::day::change(Change::Move {
             task: task.clone(),
             after,
         });
+        sent.extend(id);
         ui(|ui| match id {
             Some(id) => {
                 for m in ui
@@ -1506,6 +1518,23 @@ fn send_moves(now: Instant, dropped: Option<&TaskId>) {
                 .moves
                 .retain(|m| !(m.task == task && matches!(m.sending, Sending::Waiting { .. }))),
         });
+    }
+    // The worker may answer a move (refused, or done) before it is marked
+    // sent above: the day's waker then settled it as still waiting, and
+    // the day changes no more to settle it again. Settled now, so that a
+    // refusal shows and its 3 s run at once (#1030).
+    if sent.is_empty() {
+        return;
+    }
+    let day = crate::day::snapshot();
+    let answered = tasks_of(&day).is_some_and(|tasks| {
+        sent.iter()
+            .any(|&id| over(tasks, id) || tasks.dropped.iter().any(|p| p.id == id))
+    });
+    if answered {
+        let motion = motion();
+        ui(|ui| settle(ui, &day, now, motion));
+        wake();
     }
 }
 
@@ -2234,21 +2263,23 @@ pub fn open_link(address: &str) {
 /// When something is due: a ticked line's 1.5 s, a close, a "not saved"'s
 /// 3 s.
 pub fn deadline() -> Option<Instant> {
-    ui(|ui| {
-        let marks = ui.marks.values().filter_map(|m| match m {
-            Mark::Ticked { at, .. } => Some(*at + STAYS),
-            Mark::Closing { since, .. } => Some(*since + CLOSE),
-            Mark::Unsaved { at, .. } => Some(*at + UNSAVED),
-            Mark::Deleted { at, .. } => Some(*at + HOLD),
-            Mark::Gone { .. } | Mark::Back { .. } => None,
-        });
-        let adds = ui.adds_unsaved.values().map(|at| *at + UNSAVED);
-        let moves = ui.moves.iter().filter_map(|m| match m.sending {
-            Sending::Waiting { since } => Some(since + PAUSE),
-            Sending::Sent(_) => None,
-        });
-        marks.chain(adds).chain(moves).min()
-    })
+    ui(|ui| deadline_of(ui))
+}
+
+fn deadline_of(ui: &Ui) -> Option<Instant> {
+    let marks = ui.marks.values().filter_map(|m| match m {
+        Mark::Ticked { at, .. } => Some(*at + STAYS),
+        Mark::Closing { since, .. } => Some(*since + CLOSE),
+        Mark::Unsaved { at, .. } => Some(*at + UNSAVED),
+        Mark::Deleted { at, .. } => Some(*at + HOLD),
+        Mark::Gone { .. } | Mark::Back { .. } => None,
+    });
+    let adds = ui.adds_unsaved.values().map(|at| *at + UNSAVED);
+    let moves = ui.moves.iter().filter_map(|m| match m.sending {
+        Sending::Waiting { since } => Some(since + PAUSE),
+        Sending::Sent(_) => None,
+    });
+    marks.chain(adds).chain(moves).min()
 }
 
 /// What is due at `now`: the views draw again.
