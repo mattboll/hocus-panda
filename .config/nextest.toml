@@ -55,7 +55,6 @@ not (
         | test(=memory::x11_windows_gone_leave_no_surface_behind)
         | test(=unplug_clients::kitty_keeps_running_on_an_unplugged_screen)
         | test(=unplug_clients::foot_keeps_running_on_an_unplugged_screen)
-        | test(=tasks::a_refused_move_puts_the_line_back_and_says_not_saved_for_3_s)
         | test(=voice::the_call_hears_the_microphone_through_the_voice_and_it_is_read_only_meanwhile)
     ))
 )
