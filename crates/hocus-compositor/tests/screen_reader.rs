@@ -12,12 +12,7 @@
 use crate::common;
 use crate::fakes;
 
-use std::{
-    io::{Read, Write},
-    os::unix::net::UnixStream,
-    sync::mpsc,
-    time::Duration,
-};
+use std::time::Duration;
 
 use anyhow::Context;
 use common::{KEY_ESC, KEY_LEFTALT, KEY_LEFTMETA, KEY_TAB, WAIT, chord, shell_program};
@@ -72,50 +67,6 @@ fn start(fakes: &Fakes, shell: &std::path::Path) -> anyhow::Result<Headless> {
     Ok(hp)
 }
 
-/// `hocus msg a11y`'s answer, from a thread while the loop runs.
-fn ask(hp: &mut Headless) -> anyhow::Result<String> {
-    let path = hp
-        .control_socket()
-        .context("no control socket")?
-        .to_path_buf();
-    let (said, heard) = mpsc::channel();
-    std::thread::spawn(move || {
-        let asked = (|| -> std::io::Result<String> {
-            let mut stream = UnixStream::connect(&path)?;
-            stream.set_read_timeout(Some(WAIT))?;
-            stream.write_all(b"msg a11y\n")?;
-            let mut answer = String::new();
-            stream.read_to_string(&mut answer)?;
-            Ok(answer)
-        })();
-        let _ = said.send(asked);
-    });
-    let mut answer = None;
-    hp.dispatch_until(WAIT, |_| {
-        if answer.is_none() {
-            answer = heard.try_recv().ok();
-        }
-        answer.is_some()
-    })?;
-    Ok(answer.context("no answer")??)
-}
-
-/// Asks until the tree holds every line of `want`, or says what it holds.
-fn until_said(hp: &mut Headless, want: &[&str]) -> anyhow::Result<String> {
-    let start = std::time::Instant::now();
-    loop {
-        let said = ask(hp)?;
-        if want.iter().all(|w| said.contains(w)) {
-            return Ok(said);
-        }
-        if start.elapsed() > Duration::from_secs(10) {
-            let missing: Vec<&&str> = want.iter().filter(|w| !said.contains(**w)).collect();
-            anyhow::bail!("no {missing:?} in:\n{said}");
-        }
-        common::wait(hp, Duration::from_millis(100))?;
-    }
-}
-
 fn press(hp: &mut Headless, key: u32) {
     hp.key(key, true);
     hp.key(key, false);
@@ -131,14 +82,14 @@ fn the_sound_reads_as_a_slider_its_popover_as_a_dialog_and_esc_gives_the_focus_b
     let mut hp = start(&fakes, &shell)?;
 
     // The bar: its window, its clock, the sound as a slider.
-    let said = until_said(&mut hp, &["window \"Barre — ", "slider \"Volume\" = \""])?;
+    let said = common::a11y_holding(&mut hp, &["window \"Barre — ", "slider \"Volume\" = \""])?;
     assert!(said.contains("<click, increment, decrement>"), "{said}");
     assert!(!said.contains("dialog"), "no popover yet:\n{said}");
 
     // A click opens the popover, which holds the keyboard: a dialog named
     // by its title, its subtitle the default output, its rows by kinds.
     common::click(&mut hp, ROW)?;
-    let said = until_said(
+    let said = common::a11y_holding(
         &mut hp,
         &[
             "window \"Son\" [active]",
@@ -157,13 +108,13 @@ fn the_sound_reads_as_a_slider_its_popover_as_a_dialog_and_esc_gives_the_focus_b
 
     // Tab: the mute button, then the volume.
     press(&mut hp, KEY_TAB);
-    until_said(&mut hp, &["window \"Son\" [active] focus=sound:Mute"])?;
+    common::a11y_holding(&mut hp, &["window \"Son\" [active] focus=sound:Mute"])?;
     press(&mut hp, KEY_TAB);
-    until_said(&mut hp, &["window \"Son\" [active] focus=sound:Slider"])?;
+    common::a11y_holding(&mut hp, &["window \"Son\" [active] focus=sound:Slider"])?;
 
     // Esc: the popover goes, the bar's sound holds the keyboard.
     press(&mut hp, KEY_ESC);
-    let said = until_said(&mut hp, &["[active] focus=Sound"])?;
+    let said = common::a11y_holding(&mut hp, &["[active] focus=Sound"])?;
     assert!(!said.contains("window \"Son\""), "{said}");
     Ok(())
 }
@@ -174,7 +125,7 @@ fn without_a_shell_it_says_so() -> anyhow::Result<()> {
         renderer: RendererChoice::Pixman,
         ..HeadlessConfig::default()
     })?;
-    assert_eq!(ask(&mut hp)?, "no shell\n");
+    assert_eq!(common::a11y_once(&mut hp)?, "no shell\n");
     Ok(())
 }
 

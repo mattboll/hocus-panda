@@ -20,10 +20,8 @@
 use crate::common;
 
 use std::{
-    io::{Read as _, Write as _},
-    os::unix::{fs::PermissionsExt, net::UnixStream},
+    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
-    sync::mpsc,
     time::Duration,
 };
 
@@ -318,35 +316,6 @@ impl Bed {
         anyhow::ensure!(gone, "the palette stays");
         Ok(())
     }
-
-    /// `hocus msg a11y`'s answer, from a thread while the loop runs.
-    fn a11y(&mut self) -> anyhow::Result<String> {
-        let path = self
-            .hp
-            .control_socket()
-            .context("no control socket")?
-            .to_path_buf();
-        let (said, heard) = mpsc::channel();
-        std::thread::spawn(move || {
-            let asked = (|| -> std::io::Result<String> {
-                let mut stream = UnixStream::connect(&path)?;
-                stream.set_read_timeout(Some(WAIT))?;
-                stream.write_all(b"msg a11y\n")?;
-                let mut answer = String::new();
-                stream.read_to_string(&mut answer)?;
-                Ok(answer)
-            })();
-            let _ = said.send(asked);
-        });
-        let mut answer = None;
-        self.hp.dispatch_until(WAIT, |_| {
-            if answer.is_none() {
-                answer = heard.try_recv().ok();
-            }
-            answer.is_some()
-        })?;
-        Ok(answer.context("no answer")??)
-    }
 }
 
 /// The rows a line of the log shows, as the shell wrote them.
@@ -437,10 +406,14 @@ fn super_p_opens_on_the_focused_windows_screen_ringed_above_the_dim() -> anyhow:
         "{shows}"
     );
     // Screen readers: a dialog with its field and its rows.
-    let said = bed.a11y()?;
-    assert!(said.contains("dialog \"Actions\""), "{said}");
-    assert!(said.contains("text \"Chercher une action\""), "{said}");
-    assert!(said.contains("list item \"Fermer\""), "{said}");
+    common::a11y_holding(
+        &mut bed.hp,
+        &[
+            "dialog \"Actions\"",
+            "text \"Chercher une action\"",
+            "list item \"Fermer\"",
+        ],
+    )?;
     // At rest, the palette draws nothing.
     wait(&mut bed.hp, Duration::from_millis(700))?;
     let commits = bed.hp.actions_commits();
