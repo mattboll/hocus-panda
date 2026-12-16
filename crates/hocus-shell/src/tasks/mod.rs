@@ -2219,6 +2219,37 @@ pub fn show_detail(key: &Key) {
     wake();
 }
 
+/// A task's title on its project's card (#1016): the tasks' popover
+/// opens on `output`'s bar on task `key`, its detail open and its line in
+/// view; "Tout" when that screen's desktop is another project's, so that
+/// the task is listed.
+pub fn open_on(output: &str, key: &Key) {
+    popover::open_asked(output, Item::Tasks, None);
+    let Key::Task(id) = key else {
+        return;
+    };
+    let listed = project_at(&At::Popover).is_none_or(|project| {
+        task(id).is_some_and(|t| {
+            let key = hocus_day::model::name_key(&project);
+            t.labels
+                .iter()
+                .any(|l| hocus_day::model::name_key(l) == key)
+        })
+    });
+    ui(|ui| {
+        ui.everything |= !listed;
+        ui.detail = Some(id.clone());
+        ui.detail_whole = false;
+    });
+    tracing::debug!(
+        task = id.0,
+        everything = !listed,
+        "a task's detail opens from its card"
+    );
+    popover::tasks::reveal(key);
+    wake();
+}
+
 /// `Esc` on an open detail: it closes. Whether one was open.
 pub fn close_detail() -> bool {
     let was = ui(|ui| {

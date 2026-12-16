@@ -2314,3 +2314,196 @@ fn a_task_an_agent_works_on_wears_its_panda_in_its_state() -> anyhow::Result<()>
     anyhow::ensure!(gone, "the panda did not go to the agent's window");
     Ok(())
 }
+
+impl Bed {
+    /// The card of the project on desktop `desktop` (from 0) of the first
+    /// screen, opened from its name in the overview, once it says all of
+    /// `holds`.
+    fn project_card(&mut self, desktop: usize, holds: &[&str]) -> anyhow::Result<String> {
+        const KEY_W: u32 = 17;
+        let from = self.mark();
+        chord(&mut self.hp, &[common::KEY_LEFTMETA, KEY_W]);
+        let named = self.hp.dispatch_until(WAIT, |hp| {
+            hp.overview_project_name("HEADLESS-1", desktop).is_some()
+        })?;
+        anyhow::ensure!(named, "no project's name in the overview");
+        common::at_rest(&mut self.hp)?;
+        let name = self
+            .hp
+            .overview_project_name("HEADLESS-1", desktop)
+            .ok_or_else(|| anyhow::anyhow!("no name"))?;
+        self.click(name)?;
+        let mut all = vec!["the project's card shows it"];
+        all.extend_from_slice(holds);
+        self.logged_after(from, &all)
+    }
+
+    /// Where the kit's control `id` of the project's card is on the
+    /// screen (its middle), as the shell's log last placed it, once the
+    /// card is drawn.
+    fn card_control(&mut self, id: &str) -> anyhow::Result<(f64, f64)> {
+        let log = self.log.clone();
+        let key = format!("\"{id}\"");
+        let place = |text: &str| -> Option<(f64, f64)> {
+            let line = text
+                .lines()
+                .rev()
+                .find(|l| l.contains(" shows {") && l.contains(&key))?;
+            let at = line.find(" shows {")? + " shows ".len();
+            let value: serde_json::Value = serde_json::from_str(&line[at..]).ok()?;
+            let r = value.get(id)?.get("at")?;
+            let n = |i: usize| r.get(i).and_then(serde_json::Value::as_f64);
+            Some((n(0)? + n(2)? / 2.0, n(1)? + n(3)? / 2.0))
+        };
+        let found = self.hp.dispatch_until(WAIT, |hp| {
+            place(&plain(&log)).is_some()
+                && !hp
+                    .drawn_layers(hocus_link::PROJECT_CARD_NAMESPACE)
+                    .is_empty()
+        })?;
+        anyhow::ensure!(found, "no {id} on the card");
+        common::at_rest(&mut self.hp)?;
+        let (x, y) = place(&plain(&log)).unwrap_or_default();
+        let card = self.hp.drawn_layers(hocus_link::PROJECT_CARD_NAMESPACE)[0].1;
+        Ok((f64::from(card.x) + x, f64::from(card.y) + y))
+    }
+
+    /// With `HOCUS_SHOTS` naming a folder: the project's card, 20 px
+    /// around it, saved there as `NAME-what.png`.
+    fn shot_card(&mut self, what: &str) -> anyhow::Result<()> {
+        let Some(folder) = std::env::var_os("HOCUS_SHOTS") else {
+            return Ok(());
+        };
+        common::at_rest(&mut self.hp)?;
+        let card = self.hp.drawn_layers(hocus_link::PROJECT_CARD_NAMESPACE)[0].1;
+        let (width, height, bytes) = self.hp.screenshot(0)?;
+        let x0 = (card.x - 20).max(0);
+        let y0 = (card.y - 20).max(0);
+        let w = (card.width + 40).min(width - x0);
+        let h = (card.height + 40).min(height - y0);
+        let mut image = image::RgbaImage::new(w as u32, h as u32);
+        for y in 0..h {
+            for x in 0..w {
+                let at = usize::try_from((y0 + y) * width + x0 + x)? * 4;
+                let p = &bytes[at..at + 4];
+                image.put_pixel(x as u32, y as u32, image::Rgba([p[2], p[1], p[0], 255]));
+            }
+        }
+        let path = Path::new(&folder).join(format!("{}-{what}.png", self.name));
+        image.save(&path)?;
+        eprintln!("{}", path.display());
+        Ok(())
+    }
+}
+
+/// #1016 (spec #1003 §4.2): a project's card lists "TÂCHES · N", its
+/// tasks not ticked, the "En cours" column's first, then the user's
+/// order; four, then "2 de plus", which shows them all and says "Moins";
+/// a title opens the tasks' popover on that task, its detail open.
+#[test]
+fn a_projects_card_lists_its_tasks_four_then_more_a_title_opens_it() -> anyhow::Result<()> {
+    let local = r#"{"todo": [
+        {"id": "a", "title": "Un", "due": null, "position": 0.0, "labels": ["hocus-site"]},
+        {"id": "b", "title": "Deux", "due": null, "position": 1.0},
+        {"id": "c", "title": "Trois", "due": null, "position": 2.0, "labels": ["Hocus-Site"]},
+        {"id": "d", "title": "Quatre", "due": null, "position": 3.0, "labels": ["hocus-site"]},
+        {"id": "e", "title": "Cinq", "due": null, "position": 4.0, "labels": ["hocus-site"]},
+        {"id": "f", "title": "Six", "due": null, "position": 5.0, "labels": ["hocus-site"]}
+    ], "doing": [
+        {"id": "g", "title": "Sept", "due": null, "position": 0.0, "labels": ["hocus-site"]}
+    ], "done": [
+        {"id": "h", "title": "Huit", "due": null, "position": 0.0, "labels": ["hocus-site"]}
+    ]}"#;
+    let Some(mut bed) = Bed::start_with("card-tasks", "1920x1080", "", "", Some(local))? else {
+        return Ok(());
+    };
+    bed.group_after(0, &["more=+ 4 autres"])?;
+    let folder = bed._dir.path().join("hocus-site");
+    common::make_project(&mut bed.hp, &folder, "hocus-site")?;
+    bed.group_after(0, &["more=+ 3 autres"])?;
+    bed.project_card(
+        0,
+        &[r#"tasks="TÂCHES · 6" ["Sept", "Un", "Trois", "Quatre"] more=Some("2 de plus")"#],
+    )?;
+    // "2 de plus": all six, "Moins".
+    let more = bed.card_control("project:TasksMore")?;
+    let from = bed.mark();
+    bed.click(more)?;
+    bed.logged_after(
+        from,
+        &[
+            "the project's card shows it",
+            r#"tasks="TÂCHES · 6" ["Sept", "Un", "Trois", "Quatre", "Cinq", "Six"] more=Some("Moins")"#,
+        ],
+    )?;
+    // A title: the popover, on that task's detail.
+    let title = bed.card_control("project:Task(c)")?;
+    let from = bed.mark();
+    bed.click(title)?;
+    bed.logged_after(from, &["the project's card closes"])?;
+    bed.logged_after(
+        from,
+        &[
+            "the tasks' popover shows it",
+            "detail=c[",
+            "scope=hocus-site/here",
+        ],
+    )?;
+    Ok(())
+}
+
+/// #1016 (spec #1003 §4.2): on a project's card, a task an agent works
+/// on wears its panda and "Claude · au travail"; a click on the panda
+/// goes to the agent's window. With `HOCUS_SHOTS`,
+/// `card-agent-task-card.png`.
+#[test]
+fn a_projects_card_task_wears_its_agents_panda_which_goes_to_it() -> anyhow::Result<()> {
+    use crate::task_agents::{agent_with_window, working};
+    let fixture = SEVEN
+        .replace(
+            "title = \"Relire la spec\"",
+            "title = \"Relire la spec\"\nlabels = [\"hocus-site\"]",
+        )
+        .replace(
+            "title = \"Mettre à jour le changelog et la documentation du paiement\"",
+            "title = \"Mettre à jour le changelog et la documentation du paiement\"\n\
+             labels = [\"hocus-site\"]",
+        );
+    let Some(mut bed) = Bed::start("card-agent-task", "1920x1080", WITH_TASKS, &fixture)? else {
+        return Ok(());
+    };
+    bed.group_after(0, &["more=+ 4 autres"])?;
+    let folder = bed._dir.path().join("hocus-site");
+    common::make_project(&mut bed.hp, &folder, "hocus-site")?;
+    let (_, _terminal) = common::open_showing(
+        &mut bed.hp,
+        "test.terminal",
+        common::Shows::Listening {
+            app_id: "test.terminal",
+            size: (640, 320),
+        },
+    )?;
+    working(&bed.hp)?;
+    let agent = agent_with_window(&mut bed.hp)?;
+    let from = bed.mark();
+    bed.hp.give_task(agent, "t1", "Relire la spec task id: t1");
+    bed.group_after(from, &["titles=[1 <Claude · au travail>,"])?;
+    bed.project_card(
+        0,
+        &[
+            r#"tasks="TÂCHES · 2" ["Relire la spec <Claude · au travail>", "Mettre à jour"#,
+            "more=None",
+        ],
+    )?;
+    let panda = bed.card_control("project:TaskAgent(t1)")?;
+    bed.shot_card("card")?;
+    anyhow::ensure!(bed.hp.pulse("test.terminal").is_none(), "a pulse already");
+    let from = bed.mark();
+    bed.click(panda)?;
+    bed.logged_after(from, &["the card's task goes to its agent"])?;
+    let gone = bed
+        .hp
+        .dispatch_until(WAIT, |hp| hp.pulse("test.terminal").is_some())?;
+    anyhow::ensure!(gone, "the panda did not go to the agent's window");
+    Ok(())
+}

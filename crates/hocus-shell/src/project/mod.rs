@@ -342,6 +342,10 @@ pub struct Card {
     pub logged: String,
     /// Its tabs all shown ("3 de plus"), not four a window.
     pub more: bool,
+    /// Its project's tasks not ticked (#1016), as the card opened.
+    pub tasks: Vec<card::Task>,
+    /// Its tasks all shown ("2 de plus"), not four.
+    pub tasks_more: bool,
 }
 
 /// The confirmation open, and what holds the keyboard there.
@@ -759,9 +763,17 @@ impl Projects {
         shown.screen = from_screen(shown.screen);
         shown.at = shown.at.map(crate::layer::rect_from_screen);
         let surface = window::Id::unique();
-        let size = card::size(&shown, words());
+        // Read as last settled: the tasks' own settling may wake the
+        // popovers, which may ask the projects.
+        let tasks = card::tasks_of(&crate::tasks::peek(), &shown.name);
+        let size = card::size(&shown, tasks.len(), words());
         let place = place(shown.at, size, shown.screen);
-        tracing::debug!(name = shown.name, ?place, "a project's card opens");
+        tracing::debug!(
+            name = shown.name,
+            ?place,
+            tasks = tasks.len(),
+            "a project's card opens"
+        );
         effects.push(Effect::Project {
             id: surface,
             output: shown.output.clone(),
@@ -774,6 +786,8 @@ impl Projects {
             shown,
             logged: String::new(),
             more: false,
+            tasks,
+            tasks_more: false,
         }));
         others_close();
     }
