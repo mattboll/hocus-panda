@@ -118,6 +118,45 @@ impl OnIt {
 /// drawing units: one panda's height.
 const DROP: f32 = 120.0;
 
+/// The tasks agents hold, as the compositor last said (#1016); `None`
+/// until it first says.
+static HELD: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+
+/// The compositor says which tasks agents hold (#1016, spec #1003 §4.2):
+/// one newly taken (claimed, given, launched) goes to the "En cours"
+/// column, one let go (released, a claim undone, another taken) comes
+/// back, when the tasks' account has that column ("Aucune": nothing
+/// moves). The first word after the shell starts moves those held that
+/// are not there yet, and brings none back.
+pub fn held(held: Vec<String>) {
+    let now: HashSet<String> = held.into_iter().collect();
+    let was = HELD
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .replace(now.clone());
+    let day = crate::day::snapshot();
+    let Some(s) = day.tasks().filter(|s| s.doing.is_some()) else {
+        return;
+    };
+    let open = |task: &TaskId| s.tasks.iter().any(|t| t.id == *task);
+    for id in &now {
+        let task = TaskId::new(id.as_str());
+        if was.as_ref().is_none_or(|w| !w.contains(id)) && open(&task) && !s.is_doing(&task) {
+            tracing::info!(task = id, "a task taken: to \"En cours\"");
+            crate::day::change(Change::Start { task });
+        }
+    }
+    // Sent even while its start is not seen yet: the worker drops both
+    // when neither went, and leaves a task not in "En cours" where it is.
+    for id in was.iter().flat_map(|w| w.difference(&now)) {
+        let task = TaskId::new(id.as_str());
+        if open(&task) {
+            tracing::info!(task = id, "a task let go: back from \"En cours\"");
+            crate::day::change(Change::Stop { task });
+        }
+    }
+}
+
 /// The pandas on the tasks' lines, by task and agent: its mood and its
 /// rig, shared by the bar and the popover.
 static PANDAS: Mutex<Vec<OnTask>> = Mutex::new(Vec::new());
@@ -345,11 +384,12 @@ fn answer_of(token: u64, agent: &str, ask: TasksAsk) -> Option<TasksAnswer> {
             due_before,
             limit,
         } => {
+            // "En cours"'s are the open tasks' first (#1016).
+            let doing = s.doing_count();
             let cards: &[Task] = match column.unwrap_or(TaskColumn::Todo) {
-                TaskColumn::Todo => &s.tasks,
+                TaskColumn::Todo => &s.tasks[doing..],
+                TaskColumn::Doing => &s.tasks[..doing],
                 TaskColumn::Done => &s.done,
-                // "En cours" is T3's: none set yet.
-                TaskColumn::Doing => &[],
             };
             let server = super::card_server();
             let listed: Vec<Value> = cards
@@ -433,8 +473,9 @@ fn answer_of(token: u64, agent: &str, ask: TasksAsk) -> Option<TasksAnswer> {
             });
             None
         }
-        // A claim or a release changes no card (the "En cours" column
-        // aside): the compositor keeps the link, once the task is there.
+        // A claim or a release changes no card here: the compositor keeps
+        // the link, once the task is there, and says the tasks held
+        // ([`held`]), which moves it to "En cours" and back.
         TasksAsk::Claim { id } | TasksAsk::Release { id } => {
             let Some(i) = open(&id) else {
                 return no_task(&id);

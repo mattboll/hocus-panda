@@ -455,7 +455,7 @@ pub const ALL: &[Label] = &[
     Label {
         key: "pointer.acceleration",
         name: hocus_words::settings::mouse::ACCELERATION,
-        said: Said::Choices(&[("adaptive", hocus_words::settings::mouse::ADAPTIVE), ("flat", hocus_words::settings::app_applications_view::NONE)]),
+        said: Said::Choices(&[("adaptive", hocus_words::settings::mouse::ADAPTIVE), ("flat", hocus_words::settings::agenda::NO_COLUMN)]),
     },
     Label {
         key: "pointer.left-handed",

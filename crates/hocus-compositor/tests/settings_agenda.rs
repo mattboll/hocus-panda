@@ -365,7 +365,8 @@ fn an_account_is_connected_then_removed_and_back_with_annuler() -> anyhow::Resul
 }
 
 #[test]
-fn the_boards_columns_are_menus_adding_following_the_tasks() -> anyhow::Result<()> {
+fn the_boards_columns_are_menus_adding_following_the_tasks_en_cours_optional() -> anyhow::Result<()>
+{
     let planka = fakes::FakePlanka::start(GOOD)?;
     let address = format!("{}/boards/1", planka.address);
     let mine = format!(
@@ -405,8 +406,28 @@ fn the_boards_columns_are_menus_adding_following_the_tasks() -> anyhow::Result<(
     bed.click("agenda:column:0:2")?;
     let text = bed.written(|t| t.contains("tasks = \"Done\""))?;
     assert!(text.contains("add = \"TODO\""), "{text}");
+    assert!(!text.contains("doing"), "{text}");
+    // "Colonne en cours" (#1016): « Aucune » at first, then a column,
+    // kept while another column changes, then « Aucune » again.
+    let agenda = bed.agenda(|a| a["board"]["columns"][0] == "Done")?;
+    assert!(agenda["board"]["doing"].is_null(), "{agenda}");
+    bed.click("agenda:menu:3")?;
+    bed.click("agenda:column:3:1")?;
+    let text = bed.written(|t| t.contains("doing = \"TODO\""))?;
+    assert!(text.contains("tasks = \"Done\""), "{text}");
+    assert!(text.contains("add = \"TODO\""), "{text}");
+    bed.agenda(|a| a["board"]["doing"] == "TODO")?;
+    bed.click("agenda:menu:2")?;
+    bed.click("agenda:column:2:0")?;
+    let text = bed.written(|t| t.contains("add = \"Backlog\""))?;
+    assert!(text.contains("doing = \"TODO\""), "{text}");
+    bed.agenda(|a| a["board"]["columns"][2] == "Backlog")?;
+    bed.click("agenda:menu:3")?;
+    bed.click("agenda:column:3:none")?;
+    let text = bed.written(|t| !t.contains("doing"))?;
+    assert!(text.contains("add = \"Backlog\""), "{text}");
     // Taken out: the local list.
-    bed.agenda(|a| a["board"]["columns"][0] == "Done")?;
+    bed.agenda(|a| a["board"]["doing"].is_null())?;
     bed.click("agenda:remove-board")?;
     let text = bed.written(|t| !t.contains("planka"))?;
     assert_eq!(text, "# Mine.\n[recording]\nformat = \"mp4\"\n");
@@ -484,6 +505,13 @@ fn screenshots_for_the_pull_request() -> anyhow::Result<()> {
     bed.at("agenda:column:0:2")?;
     shoot(&mut bed, &out, "settings-agenda-board")?;
     bed.click("agenda:menu:0")?;
+    bed.agenda(|a| a["menu"].is_null())?;
+    // "Colonne en cours" (#1016), its menu open: « Aucune » first.
+    bed.click("agenda:menu:3")?;
+    bed.agenda(|a| a["menu"] == 3)?;
+    bed.at("agenda:column:3:none")?;
+    shoot(&mut bed, &out, "settings-agenda-doing")?;
+    bed.click("agenda:menu:3")?;
     bed.agenda(|a| a["menu"].is_null())?;
     bed.click("agenda:change-board")?;
     bed.agenda(|a| !a["form"].is_null())?;

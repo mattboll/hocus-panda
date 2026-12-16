@@ -729,6 +729,74 @@ fn an_untick_puts_the_card_back_where_it_was() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// #1016: with "En cours" set, a task an agent takes goes to its top and
+/// shows first; let go, it is back where it was.
+#[test]
+fn a_start_moves_the_card_to_en_cours_and_a_stop_puts_it_back() -> anyhow::Result<()> {
+    let fake = sprint()?;
+    fake.with(|b| {
+        b.lists.push(List {
+            id: "15",
+            name: Some("En cours"),
+            position: Some(160000.0),
+            kind: "active",
+        });
+    });
+    let mut run = start(&planka(&fake, "doing = \"en cours\"\n"), Some(TOKEN))?;
+    let read = run.until(fresh)?;
+    assert_eq!(read.doing, Some(Vec::new()));
+    let task = TaskId::new("c2");
+    run.change(Change::Start { task: task.clone() });
+    let started = run.until(|s| s.pending.is_empty() && s.is_doing(&task))?;
+    assert_eq!(
+        titles(&started),
+        ["Appeler Sam", "Relire la spec", "Écrire le bilan"]
+    );
+    assert_eq!(fake.ids("15"), ["c2"]);
+    assert_eq!(fake.ids("11"), ["c1", "c3"]);
+    // Read again: as the board has it.
+    run.workers.refresh();
+    let again = run.until(|s| s.pending.is_empty() && s.is_doing(&task))?;
+    assert_eq!(again.doing, Some(vec![task.clone()]));
+    assert_eq!(again.doing_count(), 1);
+    run.change(Change::Stop { task: task.clone() });
+    let stopped = run.until(|s| s.pending.is_empty() && !s.is_doing(&task))?;
+    assert_eq!(
+        titles(&stopped),
+        ["Relire la spec", "Appeler Sam", "Écrire le bilan"]
+    );
+    assert!(fake.ids("15").is_empty());
+    assert_eq!(fake.ids("11"), ["c1", "c2", "c3"]);
+    let asked = fake.asked();
+    assert_eq!(asked.len(), 2, "{asked:?}");
+    assert_eq!(asked[0].1["listId"], "15");
+    assert_eq!(
+        asked[1].1,
+        json!({"listId": "11", "position": 131072.0}),
+        "back where it was"
+    );
+    Ok(())
+}
+
+/// Without "En cours" ("Aucune"), a task an agent takes stays where it is.
+#[test]
+fn without_en_cours_a_start_moves_nothing() -> anyhow::Result<()> {
+    let fake = sprint()?;
+    let mut run = start(&planka(&fake, ""), Some(TOKEN))?;
+    let read = run.until(fresh)?;
+    assert_eq!(read.doing, None);
+    run.change(Change::Start {
+        task: TaskId::new("c2"),
+    });
+    let after = run.until(|s| s.pending.is_empty() && s.taken.is_some())?;
+    assert_eq!(
+        titles(&after),
+        ["Relire la spec", "Appeler Sam", "Écrire le bilan"]
+    );
+    assert!(fake.asked().is_empty(), "{:?}", fake.asked());
+    Ok(())
+}
+
 #[test]
 fn add_creates_a_card_at_the_top_of_the_add_column() -> anyhow::Result<()> {
     let fake = sprint()?;

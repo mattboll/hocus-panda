@@ -423,7 +423,17 @@ deleting is the user's.
   task instead of its folder. The toast says "a pris « … »"; its
   « Annuler » lets the task go, unless it changed hands since. A project
   closed keeps its agents' links: its agents resumed are the same
-  sessions. Not built yet: "En cours".
+  sessions.
+- **"En cours" (#1016, as built)**: with a column set in Settings ›
+  Calendar and tasks (`doing` in `[[day.tasks]]`; the local list's
+  `doing` array, always there), a task taken (claimed, given, launched)
+  goes to its top, and one let go (released, its claim undone, another
+  taken) comes back after the card it was under. The compositor tells
+  the shell the tasks held (`tasks-held`), whether their agent runs or
+  not; the shell moves a card when that changes, never at a read. The
+  bar's group shows "En cours"'s tasks first; `list_tasks`' `todo`
+  lists the rest, `column: "doing"` those alone. Without the column
+  ("Aucune"), nothing moves.
 - **Notes (#1016, as built)**: `note_task` writes a line on a task, to
   do or done, under the agent's name ("Claude · PR #1022 ouverte"); no
   claim is needed. Planka keeps it as a comment of the card

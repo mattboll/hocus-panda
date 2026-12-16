@@ -28,6 +28,8 @@ use crate::{
 /// The fields' ids.
 pub(super) const ADDRESS: &str = "agenda:address";
 const TOKEN: &str = "agenda:token";
+/// The "Colonne en cours" row's menu, after the board's three choices.
+pub(super) const DOING_MENU: usize = hocus_day::choice::CHOICES;
 
 /// The page's colours: the up-to-date dot, what is wrong, the star.
 const OK_DOT: Color = rgb(0x6CC287);
@@ -554,21 +556,32 @@ impl App {
         )];
         let names = entry.columns();
         let said = [names.tasks, names.done, names.add];
+        // "Colonne en cours" (#1016) under the tasks' column, as a board
+        // reads: its menu is the fourth.
         let rows = [
-            (day1::TASKS_COLUMN, words::TASKS_LINE),
-            (day1::DONE_COLUMN, words::DONE_LINE),
-            (day1::ADD_TO, words::ADD_LINE),
+            (0, day1::TASKS_COLUMN, words::TASKS_LINE),
+            (DOING_MENU, words::DOING_COLUMN, words::DOING_LINE),
+            (1, day1::DONE_COLUMN, words::DONE_LINE),
+            (2, day1::ADD_TO, words::ADD_LINE),
         ];
         let read = self.agenda_columns();
-        for (which, (title, under)) in rows.iter().enumerate() {
-            let chosen = match &read {
-                Some((found, columns)) => found
-                    .board
-                    .columns
-                    .get(columns[which])
+        let doing = self.agenda_doing_column();
+        let none = words::NO_COLUMN.get(lang);
+        for (which, title, under) in rows {
+            let column_name = |i: usize| {
+                read.as_ref()
+                    .and_then(|(found, _)| found.board.columns.get(i))
                     .map(|c| c.name.clone())
-                    .unwrap_or_default(),
-                None => said[which].clone(),
+                    .unwrap_or_default()
+            };
+            let chosen = match (which, &read) {
+                (DOING_MENU, Some(_)) => {
+                    doing.flatten().map_or_else(|| none.to_owned(), column_name)
+                }
+                (DOING_MENU, None) if names.doing.trim().is_empty() => none.to_owned(),
+                (DOING_MENU, None) => names.doing.clone(),
+                (_, Some((_, columns))) => column_name(columns[which]),
+                (_, None) => said[which].clone(),
             };
             let open = self.agenda.menu == Some(which);
             let menu = button(
@@ -609,11 +622,33 @@ impl App {
                 .padding([10, 14])
             ];
             if let (true, Some((found, columns))) = (open, &read) {
-                let mut list = column![];
+                // Each choice: its name, whether it is the one, what it
+                // sends, its id. "En cours" may be none, first.
+                let mut choices = Vec::new();
+                if which == DOING_MENU {
+                    choices.push((
+                        none.to_owned(),
+                        doing == Some(None),
+                        Msg::Doing(None),
+                        format!("agenda:column:{which}:none"),
+                    ));
+                }
                 for (j, column) in found.board.columns.iter().enumerate() {
-                    let mut item =
-                        row![t(column.name.clone(), 13.0, TEXT.get()).width(Length::Fill)];
-                    if j == columns[which] {
+                    let (checked, msg) = match which {
+                        DOING_MENU => (doing == Some(Some(j)), Msg::Doing(Some(j))),
+                        _ => (j == columns[which], Msg::Column(which, j)),
+                    };
+                    choices.push((
+                        column.name.clone(),
+                        checked,
+                        msg,
+                        format!("agenda:column:{which}:{j}"),
+                    ));
+                }
+                let mut list = column![];
+                for (name, checked, msg, id) in choices {
+                    let mut item = row![t(name, 13.0, TEXT.get()).width(Length::Fill)];
+                    if checked {
                         item = item.push(t("✓", 13.0, MINT.get()));
                     }
                     list = list.push(
@@ -621,10 +656,10 @@ impl App {
                             button(container(item).center_y(28).padding([0, 10]))
                                 .width(Length::Fill)
                                 .padding(0)
-                                .on_press(Message::Agenda(Msg::Column(which, j)))
+                                .on_press(Message::Agenda(msg))
                                 .style(flat(None, HOVER.get(), 7.0, false)),
                         )
-                        .id(format!("agenda:column:{which}:{j}")),
+                        .id(id),
                     );
                 }
                 block = block.push(

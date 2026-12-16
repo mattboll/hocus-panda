@@ -37,6 +37,8 @@ pub struct PlankaChoice {
     pub tasks: String,
     pub done: String,
     pub add: String,
+    /// "En cours": empty, none (the key left out).
+    pub doing: String,
 }
 
 /// What Day.1's popover, or Settings › Calendar and tasks, chose.
@@ -316,6 +318,11 @@ fn fill_planka(entry: &mut Table, planka: &PlankaChoice) {
     entry.insert("tasks", value(planka.tasks.as_str()));
     entry.insert("done", value(planka.done.as_str()));
     entry.insert("add", value(planka.add.as_str()));
+    if planka.doing.is_empty() {
+        entry.remove("doing");
+    } else {
+        entry.insert("doing", value(planka.doing.as_str()));
+    }
 }
 
 /// `choice` written into the configuration file at `path` (none yet: one
@@ -375,6 +382,7 @@ terminal = "Super+Return"
             tasks: "TODO".to_owned(),
             done: "Done".to_owned(),
             add: "TODO".to_owned(),
+            doing: String::new(),
         })
     }
 

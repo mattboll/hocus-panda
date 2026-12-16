@@ -431,6 +431,8 @@ pub struct Agents {
     pub told: Option<Vec<AgentShown>>,
     /// The agents' tasks as last told (#1016).
     told_tasks: Option<Vec<(u64, String)>>,
+    /// The tasks held as last told (#1016).
+    told_held: Option<Vec<String>>,
     /// "Lancer un agent"'s tasks, until their agent shows up (#1016).
     launches: Vec<Launching>,
     /// The Settings' Agents page's line as last told (6.16), and how many
@@ -2201,6 +2203,12 @@ impl Compositor {
             self.agents.told_tasks = Some(tasks.clone());
             self.tell_shell(ToShell::AgentsOnTasks(tasks));
         }
+        let held = self.projects.task_agents.held();
+        if self.agents.told_held.as_ref() != Some(&held) {
+            tracing::debug!(tasks = held.len(), "the tasks held");
+            self.agents.told_held = Some(held.clone());
+            self.tell_shell(ToShell::TasksHeld(held));
+        }
         // The panda peeking out (4.5), after the agents' line: its agent is
         // there.
         self.peek_follows();
@@ -2253,6 +2261,7 @@ impl Compositor {
         self.agents.told_tools = None;
         self.agents.told = None;
         self.agents.told_tasks = None;
+        self.agents.told_held = None;
         self.agents.dirty = true;
     }
 

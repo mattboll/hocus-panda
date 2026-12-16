@@ -186,6 +186,9 @@ struct Data {
     events: Vec<Event>,
     board: Option<TaskBoard>,
     tasks: Vec<Task>,
+    /// Those of [`Self::tasks`] in "En cours" (#1016).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    doing: Option<Vec<TaskId>>,
     tokens: BTreeMap<CalendarId, SyncToken>,
     /// The day the events' window was last listed around.
     window: Option<Date>,
@@ -356,6 +359,10 @@ impl Worker {
             Change::Untick { task } => pending
                 .iter()
                 .position(|p| matches!(&p.change, Change::Tick { task: t } if t == task)),
+            // Taken and let go before either was sent: neither (#1016).
+            Change::Stop { task } => pending
+                .iter()
+                .position(|p| matches!(&p.change, Change::Start { task: t } if t == task)),
             _ => None,
         };
         match undone {
@@ -491,24 +498,28 @@ impl Worker {
             Change::Delete { task } => {
                 source.delete(task)?;
                 self.snapshot.tasks.retain(|t| t.id != *task);
+                if let Some(doing) = &mut self.snapshot.doing {
+                    doing.retain(|t| t != task);
+                }
                 self.snapshot.done.retain(|t| t.id != *task);
                 Ok(())
             }
             Change::Tick { task } => {
                 let tasks = &self.snapshot.tasks;
+                let n = self.snapshot.doing_count();
                 if let Some(i) = tasks.iter().position(|t| t.id == *task) {
-                    // Back after the card above it, for an untick.
-                    let at = match i.checked_sub(1).and_then(|above| tasks.get(above)) {
+                    // Back after the card above it in its column, for an
+                    // untick: "En cours" or the tasks'.
+                    let (column, first) = match (&columns.doing, i < n) {
+                        (Some(doing), true) => (doing.id.clone(), 0),
+                        _ => (columns.tasks.id.clone(), n),
+                    };
+                    let above = i.checked_sub(1).filter(|a| *a >= first);
+                    let at = match above.and_then(|above| tasks.get(above)) {
                         Some(above) => Spot::After(above.id.clone()),
                         None => Spot::Top,
                     };
-                    self.places.insert(
-                        task.clone(),
-                        Place {
-                            column: columns.tasks.id.clone(),
-                            at,
-                        },
-                    );
+                    self.places.insert(task.clone(), Place { column, at });
                 }
                 source.move_card(
                     task,
@@ -529,22 +540,115 @@ impl Worker {
             }
             Change::Move { task, after } => {
                 // Resolved against the column as last read: a task, or the
-                // card it goes after, no longer in it drops the move.
+                // card it goes after, no longer in it drops the move. A
+                // task moves within its column, "En cours" or the tasks'.
                 let tasks = &self.snapshot.tasks;
-                let listed = |id: &TaskId| tasks.iter().any(|t| t.id == *id);
-                if !listed(task) || after.as_ref().is_some_and(|a| !listed(a)) {
+                let n = self.snapshot.doing_count();
+                let Some(i) = tasks.iter().position(|t| t.id == *task) else {
                     return Err(SourceError::Gone);
+                };
+                let in_doing = |id: &TaskId| tasks.iter().take(n).any(|t| t.id == *id);
+                let in_tasks = |id: &TaskId| tasks.iter().skip(n).any(|t| t.id == *id);
+                let column = match (&columns.doing, i < n) {
+                    (Some(doing), true) => doing.id.clone(),
+                    _ => columns.tasks.id.clone(),
+                };
+                let at = match after {
+                    None => Spot::Top,
+                    Some(a) if (i < n && in_doing(a)) || (i >= n && in_tasks(a)) => {
+                        Spot::After(a.clone())
+                    }
+                    // After the last of "En cours": the tasks' top.
+                    Some(a) if i >= n && in_doing(a) => Spot::Top,
+                    Some(_) => return Err(SourceError::Gone),
+                };
+                let shown = match &at {
+                    Spot::After(a) => Some(a.clone()),
+                    Spot::Top if i >= n => n
+                        .checked_sub(1)
+                        .and_then(|last| tasks.get(last))
+                        .map(|t| t.id.clone()),
+                    Spot::Top => None,
+                };
+                source.move_card(task, &Place { column, at })?;
+                // Shown so until the next read, which may not answer.
+                move_task(&mut self.snapshot.tasks, task, shown.as_ref());
+                Ok(())
+            }
+            Change::Start { task } => {
+                // No "En cours": the task stays where it is.
+                let Some(doing) = &columns.doing else {
+                    return Ok(());
+                };
+                let tasks = &self.snapshot.tasks;
+                let n = self.snapshot.doing_count();
+                let Some(i) = tasks.iter().position(|t| t.id == *task) else {
+                    return Err(SourceError::Gone);
+                };
+                if i < n {
+                    return Ok(());
                 }
-                let at = after.clone().map_or(Spot::Top, Spot::After);
+                // Back after the card above it, when its agent lets it go.
+                let above = i.checked_sub(1).filter(|a| *a >= n);
+                let at = match above.and_then(|above| tasks.get(above)) {
+                    Some(above) => Spot::After(above.id.clone()),
+                    None => Spot::Top,
+                };
+                let was = Place {
+                    column: columns.tasks.id.clone(),
+                    at,
+                };
                 source.move_card(
                     task,
                     &Place {
-                        column: columns.tasks.id.clone(),
-                        at,
+                        column: doing.id.clone(),
+                        at: Spot::Top,
                     },
                 )?;
-                // Shown so until the next read, which may not answer.
-                move_task(&mut self.snapshot.tasks, task, after.as_ref());
+                self.places.insert(task.clone(), was);
+                // Shown so until the next read.
+                let moved = self.snapshot.tasks.remove(i);
+                self.snapshot.tasks.insert(0, moved);
+                if let Some(ids) = &mut self.snapshot.doing {
+                    ids.insert(0, task.clone());
+                }
+                Ok(())
+            }
+            Change::Stop { task } => {
+                let n = self.snapshot.doing_count();
+                let tasks = &self.snapshot.tasks;
+                // Not in "En cours" (none, or moved out by hand): it stays.
+                let Some(i) = tasks.iter().position(|t| t.id == *task).filter(|i| *i < n) else {
+                    return Ok(());
+                };
+                let place = self
+                    .places
+                    .get(task)
+                    .filter(|p| p.column == columns.tasks.id)
+                    .cloned()
+                    .unwrap_or(Place {
+                        column: columns.tasks.id.clone(),
+                        at: Spot::Top,
+                    });
+                source.move_card(task, &place)?;
+                self.places.remove(task);
+                // Shown so until the next read.
+                let moved = self.snapshot.tasks.remove(i);
+                if let Some(ids) = &mut self.snapshot.doing {
+                    ids.retain(|t| t != task);
+                }
+                let n = n - 1;
+                let to = match &place.at {
+                    Spot::After(a) => self
+                        .snapshot
+                        .tasks
+                        .iter()
+                        .skip(n)
+                        .position(|t| t.id == *a)
+                        .map_or(n, |p| n + p + 1),
+                    Spot::Top => n,
+                };
+                self.snapshot.tasks.insert(to, moved);
                 Ok(())
             }
         }
@@ -582,9 +686,11 @@ impl Worker {
                 self.compose();
             }),
             Source::Tasks { source, names } => {
-                read_tasks(source.as_mut(), names).map(|(board, columns, tasks, done)| {
+                read_tasks(source.as_mut(), names).map(|(board, columns, read)| {
+                    let (tasks, doing, done) = read;
                     self.snapshot.board = Some(board);
                     self.snapshot.tasks = tasks;
+                    self.snapshot.doing = doing;
                     self.snapshot.done = done;
                     self.snapshot.caps = source.can();
                     self.columns = Some(columns);
@@ -816,6 +922,7 @@ impl Worker {
             events: self.events.clone(),
             board: self.snapshot.board.clone(),
             tasks: self.snapshot.tasks.clone(),
+            doing: self.snapshot.doing.clone(),
             tokens: self.tokens.clone(),
             window: self.window,
             far: self.far.values().cloned().collect(),
@@ -856,6 +963,7 @@ impl Worker {
                     .collect();
                 self.snapshot.board = cached.data.board.clone();
                 self.snapshot.tasks = cached.data.tasks.clone();
+                self.snapshot.doing = cached.data.doing.clone();
                 self.tokens = cached.data.tokens.clone();
                 self.window = cached.data.window;
                 self.cached = Some(cached.data);
@@ -1016,22 +1124,36 @@ fn runs(months: &[Date]) -> Vec<&[Date]> {
     runs
 }
 
-/// The board, its columns found, and the tasks' column's cards in order.
+/// The open tasks (those of "En cours" first), the ids of those in it
+/// when there is one, the done column's top.
+type Read = (Vec<Task>, Option<Vec<TaskId>>, Vec<Task>);
+
+/// The board, its columns found, and the open and done cards in order.
 fn read_tasks(
     source: &mut dyn KanbanSource,
     names: &ColumnNames,
-) -> Result<(TaskBoard, Columns, Vec<Task>, Vec<Task>), SourceError> {
+) -> Result<(TaskBoard, Columns, Read), SourceError> {
     let board = source.board()?;
     let columns = names.find(&board)?;
     let mut tasks = source.cards(&columns.tasks.id)?;
     sort_tasks(&mut tasks);
+    let doing = match &columns.doing {
+        Some(column) => {
+            let mut doing = source.cards(&column.id)?;
+            sort_tasks(&mut doing);
+            let ids = doing.iter().map(|t| t.id.clone()).collect();
+            tasks.splice(0..0, doing);
+            Some(ids)
+        }
+        None => None,
+    };
     // The done column's top: the latest ticked.
     let mut done = source.cards(&columns.done.id)?;
     sort_tasks(&mut done);
     done.truncate(crate::snapshot::DONE_KEPT);
     source.read_notes(&mut tasks);
     source.read_notes(&mut done);
-    Ok((board, columns, tasks, done))
+    Ok((board, columns, (tasks, doing, done)))
 }
 
 /// Watches `file` for changes on a thread of its own (inotify on its
@@ -1209,6 +1331,64 @@ mod tests {
     fn last(handle: &Handle, updates: &mpsc::Receiver<Update>) -> Snapshot {
         assert!(handle.flush(Duration::from_secs(10)));
         snapshots(updates).pop().expect("a snapshot")
+    }
+
+    /// #1016, the local list: a task an agent takes goes to "doing" and
+    /// shows first; let go, it is back where it was.
+    #[test]
+    fn the_local_list_starts_and_stops_a_task() {
+        use crate::local::{self, LocalList};
+        let (out, updates) = mpsc::channel();
+        let plan = Plan {
+            account: crate::config::local_account(),
+            make: Box::new(|| Source::Tasks {
+                source: Box::new(LocalList::open(None)),
+                names: ColumnNames {
+                    tasks: local::TODO.to_owned(),
+                    done: local::DONE.to_owned(),
+                    add: String::new(),
+                    doing: local::DOING.to_owned(),
+                },
+            }),
+            every: None,
+            cache: None,
+            watch: None,
+        };
+        let handle = spawn(plan, clock(), out).expect("a worker");
+        for (i, title) in ["Un", "Deux", "Trois"].into_iter().enumerate() {
+            handle.send(Command::Change(ChangeId(i as u64 + 1), Change::add(title)));
+        }
+        let titles = |s: &Snapshot| s.tasks.iter().map(|t| t.title.clone()).collect::<Vec<_>>();
+        let read = last(&handle, &updates);
+        assert_eq!(titles(&read), ["Trois", "Deux", "Un"]);
+        assert_eq!(read.doing, Some(Vec::new()));
+        let deux = read.tasks[1].id.clone();
+        handle.send(Command::Change(
+            ChangeId(4),
+            Change::Start { task: deux.clone() },
+        ));
+        let started = last(&handle, &updates);
+        assert_eq!(titles(&started), ["Deux", "Trois", "Un"]);
+        assert_eq!(started.doing, Some(vec![deux.clone()]));
+        // Moved within the tasks' column, "Un" to its top: under "Deux".
+        let un = started.tasks[2].id.clone();
+        handle.send(Command::Change(
+            ChangeId(5),
+            Change::Move {
+                task: un.clone(),
+                after: None,
+            },
+        ));
+        let moved = last(&handle, &updates);
+        assert_eq!(titles(&moved), ["Deux", "Un", "Trois"]);
+        handle.send(Command::Change(
+            ChangeId(6),
+            Change::Stop { task: deux.clone() },
+        ));
+        let stopped = last(&handle, &updates);
+        assert_eq!(stopped.doing, Some(Vec::new()));
+        // After the card it was under ("Trois").
+        assert_eq!(titles(&stopped), ["Un", "Trois", "Deux"]);
     }
 
     #[test]

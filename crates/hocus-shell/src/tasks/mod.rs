@@ -1004,7 +1004,11 @@ fn settle(ui: &mut Ui, day: &Day, now: Instant, motion: bool) {
             | Change::Project { .. }
             | Change::Delete { .. }
             // An agent's: kept and sent again, the agent answered.
-            | Change::Note { .. } => continue,
+            | Change::Note { .. }
+            // Its agent's taking it, or letting it go (#1016): the line
+            // stays where the board has it.
+            | Change::Start { .. }
+            | Change::Stop { .. } => continue,
         };
         let known = listed(task).cloned().or_else(|| match ui.marks.get(task) {
             Some(

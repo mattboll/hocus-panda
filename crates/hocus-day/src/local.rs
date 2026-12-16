@@ -1,11 +1,13 @@
-//! The local task list (Day.1, "On this computer"): a board of two
-//! columns, "todo" and "done", kept in `$XDG_STATE_HOME/hocuspanda/
+//! The local task list (Day.1, "On this computer"): a board of three
+//! columns, "todo", "doing" (where a task an agent takes goes, #1016)
+//! and "done", kept in `$XDG_STATE_HOME/hocuspanda/
 //! tasks.json`. Read as its worker starts, written by that worker (never
 //! the shell's loop) after each change, whole or not at all.
 //!
 //! ```json
 //! {"todo": [{"id": "…", "title": "…", "due": null, "position": 0.0,
 //!            "notes": [{"text": "Claude · …", "at": "…"}]}],
+//!  "doing": [...],
 //!  "done": [...]}
 //! ```
 //!
@@ -33,12 +35,15 @@ use crate::{
 };
 
 pub const TODO: &str = "todo";
+pub const DOING: &str = "doing";
 pub const DONE: &str = "done";
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Stored {
     #[serde(default)]
     todo: Vec<Task>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    doing: Vec<Task>,
     #[serde(default)]
     done: Vec<Task>,
 }
@@ -77,6 +82,7 @@ impl LocalList {
         };
         let columns = HashMap::from([
             (ColumnId::new(TODO), stored.todo),
+            (ColumnId::new(DOING), stored.doing),
             (ColumnId::new(DONE), stored.done),
         ]);
         Self {
@@ -117,6 +123,7 @@ impl LocalList {
         };
         let stored = Stored {
             todo: column(TODO),
+            doing: column(DOING),
             done: column(DONE),
         };
         let text = serde_json::to_string_pretty(&stored)
@@ -133,7 +140,7 @@ impl KanbanSource for LocalList {
         Ok(TaskBoard {
             id: BoardId::new("local"),
             name: "local".to_owned(),
-            columns: [TODO, DONE]
+            columns: [TODO, DOING, DONE]
                 .into_iter()
                 .map(|name| Column {
                     id: ColumnId::new(name),

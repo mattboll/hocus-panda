@@ -2305,6 +2305,72 @@ fn a_second_claim_on_a_held_task_is_refused_naming_the_first() -> anyhow::Result
     Ok(())
 }
 
+/// The titles of the tasks `list_tasks` answered.
+fn listed_titles(listed: &Value) -> Vec<String> {
+    listed["structuredContent"]["tasks"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|t| t["title"].as_str().unwrap_or_default().to_owned())
+        .collect()
+}
+
+/// #1016: a claim moves the task to "En cours" (the local list's
+/// "doing"), where `list_tasks column=doing` finds it; released, it is
+/// back where it was.
+#[test]
+fn a_claim_moves_the_task_to_en_cours_and_a_release_puts_it_back() -> anyhow::Result<()> {
+    let mut bed = bed_listing(true, TASKS, None, false, &["1920x1080"], Some(LOCAL))?;
+    let mut claude = mcp(&bed.hp, "Claude")?;
+    let file = bed._dir.path().join("state/hocuspanda/tasks.json");
+    let doing = |file: &Path| -> Vec<String> {
+        std::fs::read_to_string(file)
+            .ok()
+            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+            .and_then(|l| l["doing"].as_array().cloned())
+            .unwrap_or_default()
+            .iter()
+            .map(|t| t["title"].as_str().unwrap_or_default().to_owned())
+            .collect()
+    };
+    let claimed = claude.tool(
+        &mut bed.hp,
+        "claim_task",
+        json!({ "id": "b", "intent": "Je paie" }),
+    )?;
+    assert_eq!(claimed["isError"], false, "{claimed}");
+    let moved = bed
+        .hp
+        .dispatch_until(WAIT, |_| doing(&file) == ["Payer le loyer"])?;
+    anyhow::ensure!(moved, "not in \"doing\": {:?}", bed.local()?);
+    assert_eq!(bed.todo(), ["Relire la spec"]);
+    // Read as the bar shows them: "En cours" first, then the rest.
+    let until = std::time::Instant::now() + WAIT;
+    let listed = loop {
+        let listed = claude.tool(&mut bed.hp, "list_tasks", json!({ "column": "doing" }))?;
+        if listed_titles(&listed) == ["Payer le loyer"] || std::time::Instant::now() > until {
+            break listed;
+        }
+        bed.hp
+            .dispatch_until(std::time::Duration::from_millis(100), |_| false)?;
+    };
+    assert_eq!(listed_titles(&listed), ["Payer le loyer"], "{listed}");
+    let todo = claude.tool(&mut bed.hp, "list_tasks", json!({}))?;
+    assert_eq!(listed_titles(&todo), ["Relire la spec"], "{todo}");
+    let released = claude.tool(
+        &mut bed.hp,
+        "release_task",
+        json!({ "id": "b", "intent": "Je la laisse" }),
+    )?;
+    assert_eq!(released["isError"], false, "{released}");
+    let back = bed.hp.dispatch_until(WAIT, |_| {
+        doing(&file).is_empty() && todo_in(&file).len() == 2
+    })?;
+    anyhow::ensure!(back, "not back: {:?}", bed.local()?);
+    assert_eq!(bed.todo(), ["Relire la spec", "Payer le loyer"]);
+    Ok(())
+}
+
 /// Spec #1003 §6 7: « Annuler » on a claim's toast releases the task.
 #[test]
 fn undoing_a_claim_releases_the_task() -> anyhow::Result<()> {

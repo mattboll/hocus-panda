@@ -81,6 +81,13 @@ impl Links {
         self.links.iter().find(|l| l.task == task)
     }
 
+    /// The tasks held, in a steady order.
+    pub fn held(&self) -> Vec<String> {
+        let mut held: Vec<String> = self.links.iter().map(|l| l.task.clone()).collect();
+        held.sort();
+        held
+    }
+
     /// The task `session` holds, if it holds one.
     pub fn task_of(&self, session: &Session) -> Option<&str> {
         self.links

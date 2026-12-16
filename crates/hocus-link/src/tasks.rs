@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "lowercase")]
 pub enum TaskColumn {
     Todo,
-    /// "En cours" (T3): none set yet, so always empty.
+    /// "En cours" (#1016): empty unless the tasks' account has one.
     Doing,
     Done,
 }

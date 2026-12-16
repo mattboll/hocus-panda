@@ -201,6 +201,7 @@ impl Workers {
                     tasks: local::TODO.to_owned(),
                     done: local::DONE.to_owned(),
                     add: String::new(),
+                    doing: local::DOING.to_owned(),
                 },
             }),
             every: None,
