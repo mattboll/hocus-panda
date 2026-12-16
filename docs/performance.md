@@ -440,6 +440,10 @@ What it cost, and what changed:
   heights' texels written in place, not allocated each step.
 - A cap's glints, which twinkle at each step, are drawn straight, not
   into a texture first.
+- **Scenes on a screen that shows nothing new.** With two screens, one
+  built 64 to 159 scenes a second and drew none: a pointer motion now
+  asks only the screens the cursor was on and is on, and a window
+  covered whole commits without asking for a scene (#1023).
 
 On a GPU, `draw` and the textures' parts of `build` (the snow's flakes,
 the koi under their water, the drops' map) cost the loop far less than

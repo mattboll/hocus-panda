@@ -646,6 +646,10 @@ pub enum Command {
         again: bool,
         done: std::sync::Arc<std::sync::atomic::AtomicU64>,
     },
+    /// Draws its window again, its header another colour, at each frame
+    /// callback, as a page playing an animation; `done` counts the frame
+    /// callbacks it was answered.
+    Drawing(std::sync::Arc<std::sync::atomic::AtomicU64>),
 }
 
 /// What a client puts on the clipboard: its types, and the text it writes
@@ -880,6 +884,7 @@ fn run_client(
         kde_decoration: None,
         kept: None,
         idle: None,
+        drawing: None,
         configures: 0,
         suspended,
     };
@@ -1312,6 +1317,12 @@ fn run_client(
                     client.commit_nothing(&qh, &surface, again);
                 }
                 (Command::Idle { .. }, None) => {}
+                (Command::Drawing(done), Some(window)) => {
+                    let surface = window.wl_surface().clone();
+                    client.drawing = Some(done);
+                    client.draw_next(&qh, &surface);
+                }
+                (Command::Drawing(_), None) => {}
                 (
                     Command::OpenDialog {
                         app_id,
@@ -1447,6 +1458,8 @@ struct Client {
     kept: Option<smithay_client_toolkit::shm::slot::Buffer>,
     /// Committing nothing new at each frame callback ([`Command::Idle`]).
     idle: Option<(bool, std::sync::Arc<std::sync::atomic::AtomicU64>)>,
+    /// Drawing something new at each frame callback ([`Command::Drawing`]).
+    drawing: Option<std::sync::Arc<std::sync::atomic::AtomicU64>>,
     /// Its window's configures so far, each answered with a commit.
     configures: u64,
     /// Whether each configure of its window said `suspended`.
@@ -1642,6 +1655,16 @@ impl Client {
             surface.attach(Some(buffer.wl_buffer()), 0, 0);
         }
         surface.commit();
+    }
+
+    /// Its window drawn again, its header the next colour, with a frame
+    /// callback ([`Command::Drawing`]).
+    fn draw_next(&mut self, qh: &QueueHandle<Self>, surface: &wl_surface::WlSurface) {
+        let next = self.header.unwrap_or(0xff00_0000).wrapping_add(0x0001_0203) | 0xff00_0000;
+        self.header = Some(next);
+        surface.frame(qh, surface.clone());
+        let (size, margin) = (self.size, self.margin);
+        self.draw_framed(surface, size, margin);
     }
 
     /// A menu under the press, grabbing the keyboard.
@@ -1983,6 +2006,11 @@ impl CompositorHandler for Client {
         surface: &wl_surface::WlSurface,
         _: u32,
     ) {
+        if let Some(done) = &self.drawing {
+            done.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.draw_next(qh, surface);
+            return;
+        }
         let Some((again, done)) = &self.idle else {
             return;
         };

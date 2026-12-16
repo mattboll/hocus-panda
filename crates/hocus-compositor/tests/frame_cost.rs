@@ -7,14 +7,26 @@
 //! screen with the bar's glass and the effects costs the loop; and what a
 //! laptop panel's scene gives the damage tracker, and that a window against
 //! the edge two screens share builds no scene on the one it does not
-//! cover (#948).
+//! cover (#948), nor the pointer on the screen it is not on, nor a window
+//! covered whole on its own (#1023).
 
 use crate::common;
 
-use std::{path::Path, process::Command, time::Duration};
+use std::{
+    path::Path,
+    process::Command,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering::Relaxed},
+    },
+    time::{Duration, Instant},
+};
 
 use common::{Shows, WAIT, open_showing};
-use hocus_compositor::{Config, Headless, HeadlessConfig, OutputSpec, model::Rect};
+use hocus_compositor::{
+    Config, Headless, HeadlessConfig, OutputSpec,
+    model::{Rect, WindowId},
+};
 
 /// A frame of a 50 Hz screen.
 const AT_50_HZ: Duration = Duration::from_millis(20);
@@ -424,6 +436,175 @@ fn a_window_against_the_other_screen_builds_no_scene_there() -> anyhow::Result<(
             "at {rect:?}, the screen it touches built {theirs} scenes (its own: {mine})"
         );
     }
+    Ok(())
+}
+
+/// The pointer moving on the first of two screens, away from the edge
+/// they share, has the second build no scene (#1023): before, every
+/// motion asked every screen for one, which came out as it was.
+#[test]
+fn the_pointer_on_one_screen_builds_no_scene_on_the_other() -> anyhow::Result<()> {
+    let mut hp = common::two_screens()?;
+    hp.pointer_move(400.0, 500.0);
+    common::at_rest(&mut hp)?;
+    let (mine, theirs) = (hp.scenes_on(0), hp.scenes_on(1));
+    // Up to 1270: the largest cursor at x reaches x + 256, short of 1920.
+    for i in 1..30u32 {
+        let before = hp.scenes_on(0);
+        hp.pointer_move(400.0 + f64::from(i) * 30.0, 500.0);
+        let drawn = hp.dispatch_until(WAIT, |hp| hp.scenes_on(0) > before)?;
+        anyhow::ensure!(drawn, "the cursor's screen never drew motion {i}");
+    }
+    common::at_rest(&mut hp)?;
+    let (mine, theirs) = (hp.scenes_on(0) - mine, hp.scenes_on(1) - theirs);
+    assert!(
+        theirs <= 2,
+        "the other screen built {theirs} scenes for the pointer (its own: {mine})"
+    );
+    Ok(())
+}
+
+/// The pointer crossing from the first screen to the second: both draw
+/// again while the cursor may reach them, then the second alone (#1023).
+#[test]
+fn the_pointer_across_the_edge_redraws_both_then_one() -> anyhow::Result<()> {
+    let mut hp = common::two_screens()?;
+    hp.pointer_move(1500.0, 500.0);
+    common::at_rest(&mut hp)?;
+    // Within the cursor's reach (256) of the edge at 1920, each way.
+    for x in [1700.0, 1800.0, 1900.0, 2000.0, 2100.0] {
+        let (first, second) = (hp.scenes_on(0), hp.scenes_on(1));
+        hp.pointer_move(x, 500.0);
+        let both = hp.dispatch_until(WAIT, |hp| {
+            hp.scenes_on(0) > first && hp.scenes_on(1) > second
+        })?;
+        anyhow::ensure!(
+            both,
+            "at {x}, scenes {} and {} (were {first} and {second})",
+            hp.scenes_on(0),
+            hp.scenes_on(1)
+        );
+    }
+    // Out of the first's reach: it draws once more, where the cursor was.
+    let second = hp.scenes_on(1);
+    hp.pointer_move(2600.0, 500.0);
+    let drawn = hp.dispatch_until(WAIT, |hp| hp.scenes_on(1) > second)?;
+    anyhow::ensure!(drawn, "the second screen never drew the cursor come");
+    common::at_rest(&mut hp)?;
+    let (first, second) = (hp.scenes_on(0), hp.scenes_on(1));
+    for i in 1..20u32 {
+        let before = hp.scenes_on(1);
+        hp.pointer_move(2600.0 + f64::from(i) * 30.0, 500.0);
+        let drawn = hp.dispatch_until(WAIT, |hp| hp.scenes_on(1) > before)?;
+        anyhow::ensure!(drawn, "the cursor's screen never drew motion {i}");
+    }
+    common::at_rest(&mut hp)?;
+    let (first, second) = (hp.scenes_on(0) - first, hp.scenes_on(1) - second);
+    assert!(
+        first <= 2,
+        "the screen the cursor left built {first} scenes (the other: {second})"
+    );
+    Ok(())
+}
+
+/// A window at (600, 300) on the first of two screens, covered whole by
+/// an opaque one and judged so by a scene; the compositor at rest.
+fn covered(
+    hp: &mut Headless,
+) -> anyhow::Result<(common::ClientHandle, common::ClientHandle, WindowId)> {
+    let (_, under) = common::open_with(hp, "test.under", (600, 400), false)?;
+    let under_id = id_of(hp, "test.under")?;
+    let rect = Rect::new(600, 300, 600, 400);
+    hp.place_window(under_id, rect);
+    common::wait_for_rect(hp, "test.under", rect)?;
+    let (_, over) = common::open_with(hp, "test.over", (1600, 900), false)?;
+    let cover = Rect::new(100, 100, 1600, 900);
+    hp.place_window(id_of(hp, "test.over")?, cover);
+    common::wait_for_rect(hp, "test.over", cover)?;
+    over.commands.send(common::Command::Opaque)?;
+    let unseen = hp.dispatch_until(WAIT, |hp| hp.window_unseen(under_id))?;
+    anyhow::ensure!(unseen, "the window under was never judged covered");
+    common::at_rest(hp)?;
+    Ok((under, over, under_id))
+}
+
+fn id_of(hp: &Headless, app_id: &str) -> anyhow::Result<WindowId> {
+    hp.all_windows()
+        .into_iter()
+        .find(|w| w.1.as_deref() == Some(app_id))
+        .map(|w| w.0)
+        .ok_or_else(|| anyhow::anyhow!("no window {app_id}"))
+}
+
+/// A window covered whole, drawing something new 60 times a second (a
+/// page playing under a terminal): its screen builds no scene for it,
+/// which would come out as it was, and its frame callbacks come once a
+/// second at most (#949, #1023).
+#[test]
+fn a_covered_window_drawing_builds_no_scene() -> anyhow::Result<()> {
+    let mut hp = common::two_screens()?;
+    let (under, _over, _) = covered(&mut hp)?;
+    let done = Arc::new(AtomicU64::new(0));
+    let scenes = hp.scenes_on(0);
+    let started = Instant::now();
+    under
+        .commands
+        .send(common::Command::Drawing(done.clone()))?;
+    let mut commits = 0;
+    while started.elapsed() < Duration::from_secs(3) {
+        let before = hp.window_commits();
+        under
+            .commands
+            .send(common::Command::Header(0xff00_0000 | commits))?;
+        let came = hp.dispatch_until(WAIT, |hp| hp.window_commits() > before)?;
+        anyhow::ensure!(came, "its commit {commits} never came");
+        commits += 1;
+        common::wait(&mut hp, Duration::from_millis(16))?;
+    }
+    let took = started.elapsed();
+    let (scenes, answered) = (hp.scenes_on(0) - scenes, done.load(Relaxed));
+    eprintln!("{took:?}: {commits} commits, {scenes} scenes, {answered} frame callbacks");
+    assert!(commits >= 60, "{commits} commits in {took:?}");
+    assert!(
+        scenes <= 2,
+        "its screen built {scenes} scenes for {commits} commits"
+    );
+    assert!(
+        answered as f64 <= took.as_secs_f64() / 0.9 + 1.0,
+        "{answered} frame callbacks in {took:?}"
+    );
+    let answered = hp.dispatch_until(WAIT, |_| done.load(Relaxed) >= 2)?;
+    anyhow::ensure!(answered, "its frame callbacks stopped");
+    Ok(())
+}
+
+/// The same covered window in the overview, which shows it: it draws at
+/// its screens' pace, as a window seen (#1023).
+#[test]
+fn a_covered_window_in_the_overview_still_draws() -> anyhow::Result<()> {
+    const KEY_W: u32 = 17;
+    let mut hp = common::two_screens()?;
+    let (under, _over, _) = covered(&mut hp)?;
+    common::chord(&mut hp, &[common::KEY_LEFTMETA, KEY_W]);
+    anyhow::ensure!(hp.overview() == Some(true), "no overview");
+    common::at_rest(&mut hp)?;
+    let done = Arc::new(AtomicU64::new(0));
+    let scenes = hp.scenes_on(0);
+    under
+        .commands
+        .send(common::Command::Drawing(done.clone()))?;
+    // Three times the most the unseen pace gives in as long (4), however
+    // slow a loaded machine's 60 Hz screen.
+    let look = Duration::from_secs(3);
+    let drew = hp.dispatch_until(look, |hp| {
+        done.load(Relaxed) >= 12 && hp.scenes_on(0) >= scenes + 12
+    })?;
+    anyhow::ensure!(
+        drew,
+        "{} frame callbacks, {} scenes in {look:?}",
+        done.load(Relaxed),
+        hp.scenes_on(0) - scenes
+    );
     Ok(())
 }
 

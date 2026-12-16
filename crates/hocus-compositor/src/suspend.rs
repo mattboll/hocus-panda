@@ -130,7 +130,7 @@ impl State {
 
     /// Whether window `id`, in sight, is covered whole by the last frames
     /// and shown nowhere else: not shared, not recorded.
-    fn covered_unshown(&self, id: WindowId) -> bool {
+    pub(crate) fn covered_unshown(&self, id: WindowId) -> bool {
         let Some(managed) = self.windows.get(&id) else {
             return false;
         };
