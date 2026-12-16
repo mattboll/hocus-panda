@@ -397,8 +397,8 @@ mod tests {
         let day = fixture::working_day(on(), &TimeZone::UTC);
         let r = report(&day);
         let [cpu, memory, frames, motion] = tiles(&r, Lang::French, &TimeZone::UTC);
-        assert_eq!(cpu.value, "2,2 %");
-        assert_eq!(cpu.sub, "compositeur 8 min 19 s · shell 4 min 37 s");
+        assert_eq!(cpu.value, "2,5 %");
+        assert_eq!(cpu.sub, "compositeur 10 min 15 s · shell 4 min 37 s");
         assert_eq!(memory.value, "249 Mo");
         assert_eq!(memory.line, "au début 183 · pic 266 à 16:49");
         assert_eq!(frames.line, "0 pendant 1 h 05 verrouillé");

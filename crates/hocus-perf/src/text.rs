@@ -185,6 +185,7 @@ pub fn peak(p: &Peak, lang: Lang) -> (String, String) {
         match p.signal {
             Some(SignalKind::SustainedCpu) => w::SUSTAINED_CPU,
             Some(SignalKind::Wakeups) => w::WAKEUPS,
+            Some(SignalKind::Spin) => w::SPIN,
             Some(SignalKind::SlowMoment) => w::SLOW_MOMENT,
             _ if p.inputs > 0 => w::IN_USE,
             _ if p.app_commits > 0 => w::WINDOWS_DRAWING,
@@ -243,6 +244,16 @@ pub fn signal(s: &Signal, lang: Lang, tz: &TimeZone) -> (String, String) {
                 },
             ),
         ),
+        SignalKind::Spin => (
+            w::spin(lang, &span),
+            w::spin_line(
+                lang,
+                w::SpinLine {
+                    long: &long,
+                    rate: number(s.value, 0, lang),
+                },
+            ),
+        ),
         SignalKind::MemoryGrowing => {
             let whose = who(s.who.unwrap_or(Who::Shell), lang);
             let [a, b] = s.kb.unwrap_or_default();
@@ -290,6 +301,13 @@ pub fn notification(s: &Signal, lang: Lang, tz: &TimeZone) -> String {
             w::Wakeups {
                 at: &at,
                 rate: number(s.value, 1, lang),
+            },
+        ),
+        SignalKind::Spin => w::spin(
+            lang,
+            w::Spin {
+                at: &at,
+                rate: number(s.value, 0, lang),
             },
         ),
         SignalKind::MemoryGrowing => w::memory(
@@ -505,6 +523,22 @@ Signaux
         assert_eq!(
             notification(&r.signals[0], Lang::English, &tz),
             "The desktop drew 9 frames a second with nothing moving (since 08:00)."
+        );
+        let spin = Signal {
+            kind: SignalKind::Spin,
+            from: 1_762_500_000 + 1_800,
+            to: 1_762_500_000 + 1_920,
+            value: 100_000.0,
+            who: None,
+            kb: None,
+        };
+        assert_eq!(
+            notification(&spin, Lang::French, &tz),
+            "Le bureau tourne à vide : 100000 tours de boucle par seconde pour presque rien à faire (depuis 07:50)."
+        );
+        assert_eq!(
+            signal(&spin, Lang::English, &tz).1,
+            "100000 loop turns a second for 2 min, for next to nothing to do. Signal: more than 500 turns a second, and more than 50 for each input, window drawing or scene, for 1 min."
         );
     }
 }

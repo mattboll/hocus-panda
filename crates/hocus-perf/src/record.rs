@@ -4,8 +4,8 @@
 //!
 //! The thread never wakes the loop: it reads atomics and takes the ring's
 //! events under a lock the loop holds only to push one. What it raises (a
-//! signal's notification, once a day per kind) it says through the
-//! callback it was given, on its own thread.
+//! signal's notification, once a day per kind unless much worse) it says
+//! through the callback it was given, on its own thread.
 
 use std::{
     collections::VecDeque,
@@ -35,6 +35,10 @@ pub const SCREENS: usize = 8;
 pub const RING: usize = 128;
 /// The recorder's stack: it reads small files and writes a line.
 const STACK: usize = 256 * 1024;
+/// A kind already notified today is notified again when its measure is
+/// at least this many times the one notified (sustained CPU at 10 % in
+/// the morning, a full core in the afternoon).
+pub const AGAIN_WORSE: f64 = 5.0;
 /// The loop's first turns after start (the shaders, the wallpapers) are
 /// not judged slow.
 const SETTLING: Duration = Duration::from_secs(30);
@@ -341,8 +345,9 @@ struct Today {
     date: Date,
     file: File,
     size: u64,
-    /// Its signals already notified.
-    notified: Vec<SignalKind>,
+    /// Its signals already notified, each with the worst measure
+    /// notified (infinite for a line without one: never again).
+    notified: Vec<(SignalKind, f64)>,
 }
 
 impl Today {
@@ -361,9 +366,13 @@ impl Today {
         {
             for line in BufReader::new(read).lines().map_while(Result::ok) {
                 if line.contains("\"notified\"")
-                    && let Some(Line::Notified { notified: kind, .. }) = Line::decode(&line)
+                    && let Some(Line::Notified {
+                        notified: kind,
+                        value,
+                        ..
+                    }) = Line::decode(&line)
                 {
-                    notified.push(kind);
+                    note(&mut notified, kind, value.unwrap_or(f64::INFINITY));
                 }
             }
         }
@@ -375,15 +384,25 @@ impl Today {
         })
     }
 
-    /// Whether `kind`'s notification is the first today; if so, noted in
-    /// the file, so that a later session of the day sends none.
-    fn first(&mut self, kind: SignalKind, t: i64) -> bool {
-        if self.notified.contains(&kind) {
-            return false;
+    /// Whether a signal of `kind` holding at `value` is notified: the
+    /// first of its kind today, as it begins (`new`), or one at least
+    /// [`AGAIN_WORSE`] times the worst already notified, begun now or
+    /// grown since. Noted in the file, so that a later session of the day
+    /// goes on from it.
+    fn notify(&mut self, kind: SignalKind, value: f64, new: bool, t: i64) -> bool {
+        let send = match self.notified.iter().find(|n| n.0 == kind) {
+            None => new,
+            Some(&(_, worst)) => value > worst && value >= AGAIN_WORSE * worst,
+        };
+        if send {
+            note(&mut self.notified, kind, value);
+            self.write(&Line::Notified {
+                notified: kind,
+                t,
+                value: Some(value),
+            });
         }
-        self.notified.push(kind);
-        self.write(&Line::Notified { notified: kind, t });
-        true
+        send
     }
 
     /// Appends `line`, unless the day is full.
@@ -397,6 +416,14 @@ impl Today {
             Ok(()) => self.size += text.len() as u64,
             Err(err) => tracing::warn!(%err, "a sample is not written"),
         }
+    }
+}
+
+/// `kind` notified at `value`: the worst of the day kept.
+fn note(notified: &mut Vec<(SignalKind, f64)>, kind: SignalKind, value: f64) {
+    match notified.iter_mut().find(|n| n.0 == kind) {
+        Some(n) => n.1 = n.1.max(value),
+        None => notified.push((kind, value)),
     }
 }
 
@@ -559,12 +586,13 @@ fn run(setup: Setup, mut before: Taken, stopped: &mpsc::Receiver<()>) {
         before = taken;
         before.events.clear();
         today.write(&Line::Sample(sample.clone()));
-        for kind in watch.feed(&sample) {
-            if !today.first(kind, sample.t) {
+        let new = watch.feed(&sample);
+        for kind in SignalKind::ALL {
+            let Some(signal) = watch.holding(kind) else {
                 continue;
-            }
-            if let Some(signal) = watch.holding(kind) {
-                tracing::info!(?kind, "a signal of the performance");
+            };
+            if today.notify(kind, signal.value, new.contains(&kind), sample.t) {
+                tracing::info!(?kind, value = signal.value, "a signal of the performance");
                 raised(signal.clone());
             }
         }
@@ -708,20 +736,62 @@ mod tests {
         let dir = tempfile::tempdir().expect("a folder");
         let date = jiff::civil::date(2026, 11, 7);
         let mut today = Today::open(dir.path(), date).expect("opened");
-        assert!(today.first(SignalKind::Wakeups, 1));
-        assert!(!today.first(SignalKind::Wakeups, 2));
-        assert!(today.first(SignalKind::SlowMoment, 3));
+        assert!(today.notify(SignalKind::Wakeups, 8.0, true, 1));
+        assert!(!today.notify(SignalKind::Wakeups, 8.0, true, 2));
+        assert!(today.notify(SignalKind::SlowMoment, 80.0, true, 3));
+        // One still holding (a day's first, begun yesterday): not now.
+        assert!(!today.notify(SignalKind::SustainedCpu, 40.0, false, 3));
         drop(today);
         // A later session of the same day: none again.
         let mut again = Today::open(dir.path(), date).expect("opened");
         assert_eq!(
             again.notified,
-            [SignalKind::Wakeups, SignalKind::SlowMoment]
+            [(SignalKind::Wakeups, 8.0), (SignalKind::SlowMoment, 80.0)]
         );
-        assert!(!again.first(SignalKind::Wakeups, 4));
+        assert!(!again.notify(SignalKind::Wakeups, 9.0, true, 4));
         // Another day: one again.
         let mut tomorrow = Today::open(dir.path(), jiff::civil::date(2026, 11, 8)).expect("opened");
-        assert!(tomorrow.first(SignalKind::Wakeups, 5));
+        assert!(tomorrow.notify(SignalKind::Wakeups, 8.0, true, 5));
+    }
+
+    #[test]
+    fn a_kind_much_worse_is_notified_again() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let date = jiff::civil::date(2026, 11, 7);
+        let mut today = Today::open(dir.path(), date).expect("opened");
+        // Sustained CPU at 10 % in the morning; 20 % later: not again.
+        assert!(today.notify(SignalKind::SustainedCpu, 10.0, true, 1));
+        assert!(!today.notify(SignalKind::SustainedCpu, 20.0, true, 2));
+        // 60 % in the afternoon, a run begun or one grown: again.
+        assert!(today.notify(SignalKind::SustainedCpu, 60.0, false, 3));
+        // Five times the worst notified now, not the first.
+        assert!(!today.notify(SignalKind::SustainedCpu, 100.0, false, 4));
+        drop(today);
+        // A later session goes on from the worst notified.
+        let mut again = Today::open(dir.path(), date).expect("opened");
+        assert!(!again.notify(SignalKind::SustainedCpu, 100.0, true, 5));
+        assert!(again.notify(SignalKind::SustainedCpu, 300.0, true, 6));
+        // A line of an earlier version, without its value: never again
+        // that day.
+        let path = files::path(dir.path(), date);
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .expect("the day");
+        writeln!(file, r#"{{"notified":"wakeups","t":7}}"#).expect("written");
+        let mut old = Today::open(dir.path(), date).expect("opened");
+        assert!(!old.notify(SignalKind::Wakeups, 1_000.0, true, 8));
+        // What a day read back says was notified, each time.
+        let day = Day::read(dir.path(), date).expect("the day");
+        assert_eq!(
+            day.notified,
+            [
+                SignalKind::SustainedCpu,
+                SignalKind::SustainedCpu,
+                SignalKind::SustainedCpu,
+                SignalKind::Wakeups
+            ]
+        );
     }
 
     #[test]

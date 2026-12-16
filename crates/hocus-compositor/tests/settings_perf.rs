@@ -240,6 +240,29 @@ fn the_page_opened_is_in_the_day_and_the_settings_are_measured() -> anyhow::Resu
     Ok(())
 }
 
+/// A day's signals on the page, the loop spinning idle (#1019) among
+/// them, as the others.
+#[test]
+fn the_page_shows_a_day_s_signals_a_spin_among_them() -> anyhow::Result<()> {
+    let Some(mut bed) = Bed::start("en_US.UTF-8", false)? else {
+        return Ok(());
+    };
+    invent(&bed.state)?;
+    bed.open_on("performance")?;
+    let shown = bed.shows(|s| s["perf"]["read"] == true)?;
+    assert_eq!(
+        shown["perf"]["signals"],
+        serde_json::json!([
+            "The shell's memory only grows",
+            "10:25–10:36: sustained CPU",
+            "10:30–10:32: the desktop spinning idle",
+            "15:10–15:25: frames with nothing moving"
+        ]),
+        "{shown}"
+    );
+    Ok(())
+}
+
 fn files_today() -> String {
     jiff::Zoned::now()
         .with_time_zone(jiff::tz::TimeZone::UTC)

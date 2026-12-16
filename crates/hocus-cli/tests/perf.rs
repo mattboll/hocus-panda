@@ -63,7 +63,10 @@ fn the_invented_day_as_text_and_as_json() -> anyhow::Result<()> {
         .flatten()
         .filter_map(|s| s["kind"].as_str())
         .collect();
-    assert_eq!(kinds, ["memory-growing", "frames-at-rest"]);
+    assert_eq!(
+        kinds,
+        ["memory-growing", "sustained-cpu", "spin", "frames-at-rest"]
+    );
     // Text, in French: the heading, the peaks, the signals.
     let (ok, text) = perf_day(state.path(), "fr_FR.UTF-8", &["--date", "2026-11-06"])?;
     assert!(ok, "{text}");
@@ -85,6 +88,10 @@ fn the_invented_day_as_text_and_as_json() -> anyhow::Result<()> {
     );
     assert!(
         text.contains("! 15:10–15:25 : des images sans que rien ne bouge"),
+        "{text}"
+    );
+    assert!(
+        text.contains("! 10:30–10:32 : le bureau tourne à vide"),
         "{text}"
     );
     Ok(())
