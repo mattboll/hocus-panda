@@ -320,12 +320,25 @@ impl Bed {
         Ok(())
     }
 
-    /// The moves the shell told the day's tasks since `from`.
-    fn moves_since(&self, from: usize) -> Vec<String> {
-        self.lines_since(from, "a change of the day's tasks")
+    /// The changes of `kind` (`"Move {"`, `"Edit {"`…) the shell told the
+    /// day's tasks since `from`, once it told `count` of them or `WAIT`
+    /// passed (#1034). Never read at once: the line a test waits for first
+    /// (a task renamed, the day holds…) may reach the log before the
+    /// change's, logged after it or on the day's thread.
+    fn changes(&mut self, from: usize, kind: &str, count: usize) -> anyhow::Result<Vec<String>> {
+        let log = self.log.clone();
+        let told = |text: &str| {
+            text.lines()
+                .filter(|l| l.contains("a change of the day's tasks") && l.contains(kind))
+                .count()
+        };
+        self.hp
+            .dispatch_until(WAIT, |_| plain(&log).get(from..).map_or(0, told) >= count)?;
+        Ok(self
+            .lines_since(from, "a change of the day's tasks")
             .into_iter()
-            .filter(|l| l.contains("Move {"))
-            .collect()
+            .filter(|l| l.contains(kind))
+            .collect())
     }
 
     fn shift_tab(&mut self) {
@@ -1310,12 +1323,8 @@ fn alt_arrows_move_a_task_said_and_quick_moves_are_one_write() -> anyhow::Result
         from,
         &["the day holds", "tasks=7=[t2 «Écrire le ticket»; t1 «"],
     )?;
-    assert_eq!(
-        bed.moves_since(from).len(),
-        1,
-        "{:?}",
-        bed.moves_since(from)
-    );
+    let moves = bed.changes(from, "Move {", 1)?;
+    assert_eq!(moves.len(), 1, "{moves:?}");
     // Already first.
     let from = bed.mark();
     bed.alt(KEY_HOME);
@@ -1377,7 +1386,7 @@ fn alt_arrows_move_a_task_said_and_quick_moves_are_one_write() -> anyhow::Result
             "t7 «Appeler le client»; t1 «Relire la spec»; t2 «Écrire le ticket»]",
         ],
     )?;
-    let moves = bed.moves_since(from);
+    let moves = bed.changes(from, "Move {", 1)?;
     assert_eq!(moves.len(), 1, "{moves:?}");
     assert!(moves[0].contains("\"t7\""), "{moves:?}");
     Ok(())
@@ -1414,7 +1423,7 @@ fn a_refused_move_puts_the_line_back_and_says_not_saved_for_3_s() -> anyhow::Res
         from,
         &["rows=[Cocher « Relire la spec »; Cocher « Écrire le ticket »;"],
     )?;
-    assert_eq!(bed.moves_since(from).len(), 1, "not sent again");
+    assert_eq!(bed.changes(from, "Move {", 1)?.len(), 1, "not sent again");
     let holds = bed.lines_since(from, "the day holds");
     assert!(
         holds.last().is_some_and(|l| l.contains("pending=0")),
@@ -1454,24 +1463,29 @@ fn a_move_in_the_local_list_is_its_files_order() -> anyhow::Result<()> {
             "tasks=4=[a «Un»; c «Trois»; b «Deux»; d «Quatre»]",
         ],
     )?;
+    // The day holds the move before its worker writes it (#1034).
     let file = bed._dir.path().join("state/hocuspanda/tasks.json");
-    let stored: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file)?)?;
-    let written: Vec<(String, f64)> = stored["todo"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|t| {
-            (
-                t["id"].as_str().unwrap_or_default().to_owned(),
-                t["position"].as_f64().unwrap_or(-1.0),
-            )
-        })
-        .collect();
+    let written_of = |file: &Path| -> Vec<(String, f64)> {
+        std::fs::read_to_string(file)
+            .ok()
+            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+            .and_then(|l| l["todo"].as_array().cloned())
+            .unwrap_or_default()
+            .iter()
+            .map(|t| {
+                (
+                    t["id"].as_str().unwrap_or_default().to_owned(),
+                    t["position"].as_f64().unwrap_or(-1.0),
+                )
+            })
+            .collect()
+    };
     let want: Vec<(String, f64)> = [("a", 0.0), ("c", 1.0), ("b", 2.0), ("d", 3.0)]
         .into_iter()
         .map(|(id, p)| (id.to_owned(), p))
         .collect();
-    assert_eq!(written, want);
+    bed.hp.dispatch_until(WAIT, |_| written_of(&file) == want)?;
+    assert_eq!(written_of(&file), want);
     // At rest after a move, nothing draws.
     common::at_rest(&mut bed.hp)?;
     wait(&mut bed.hp, Duration::from_millis(500))?;
@@ -1566,7 +1580,7 @@ fn dragging_the_5th_above_the_1st_in_the_popover_makes_it_first() -> anyhow::Res
     bed.logged_after(held, &["a task held goes back"])?;
     bed.logged_after(held, &["a task held is let go", "moved=false"])?;
     bed.hp.button(BTN_LEFT, false);
-    assert!(bed.moves_since(held).is_empty(), "written");
+    assert!(bed.changes(held, "Move {", 0)?.is_empty(), "written");
     assert_eq!(
         common::drawn_popovers(&bed.hp).len(),
         1,
@@ -1599,7 +1613,7 @@ fn dragging_the_5th_above_the_1st_in_the_popover_makes_it_first() -> anyhow::Res
         dropped,
         &["the day holds", "tasks=7=[t5 «Réserver la salle»; t1 «"],
     )?;
-    let moves = bed.moves_since(from);
+    let moves = bed.changes(from, "Move {", 1)?;
     assert_eq!(moves.len(), 1, "{moves:?}");
     bed.draws_nothing()
 }
@@ -1643,7 +1657,7 @@ fn in_the_bar_the_third_line_dropped_on_more_makes_it_fourth() -> anyhow::Result
             "t2 «Écrire le ticket»; t4 «Préparer la démo»; t3 «Mettre",
         ],
     )?;
-    let moves = bed.moves_since(from);
+    let moves = bed.changes(from, "Move {", 1)?;
     assert_eq!(moves.len(), 1, "{moves:?}");
     bed.draws_nothing()
 }
@@ -1714,14 +1728,6 @@ impl Bed {
         self.press(key);
         self.hp.key(modifier, false);
     }
-
-    /// The changes the shell told the day's tasks since `from`, of `kind`.
-    fn changes_since(&self, from: usize, kind: &str) -> Vec<String> {
-        self.lines_since(from, "a change of the day's tasks")
-            .into_iter()
-            .filter(|l| l.contains(kind))
-            .collect()
-    }
 }
 
 /// Spec §11 T2: a task due yesterday shows "hier", one due today
@@ -1762,7 +1768,7 @@ fn rename_due_and_delete_from_the_keys_each_one_change_delete_held_5_s() -> anyh
     bed.type_text("demo");
     bed.press(KEY_ENTER);
     bed.logged_after(from, &["a task renamed", "Renommée : « demo »"])?;
-    let renames = bed.changes_since(from, "Edit {");
+    let renames = bed.changes(from, "Edit {", 1)?;
     assert_eq!(renames.len(), 1, "{renames:?}");
     assert!(renames[0].contains("title: Some(\"demo\")"), "{renames:?}");
     bed.logged_after(from, &["the day holds", "t4 «demo»"])?;
@@ -1785,7 +1791,7 @@ fn rename_due_and_delete_from_the_keys_each_one_change_delete_held_5_s() -> anyh
     bed.press(KEY_DOWN);
     bed.press(KEY_ENTER);
     bed.logged_after(from, &["a task's due date set", "t4"])?;
-    let dues = bed.changes_since(from, "Edit {");
+    let dues = bed.changes(from, "Edit {", 1)?;
     assert_eq!(dues.len(), 1, "{dues:?}");
     assert!(dues[0].contains("due: Some(Some(2026-11-05T"), "{dues:?}");
     bed.logged_after(from, &["the tasks' popover shows it", "menu=none"])?;
@@ -1796,7 +1802,7 @@ fn rename_due_and_delete_from_the_keys_each_one_change_delete_held_5_s() -> anyh
     bed.with(KEY_LEFTCTRL, KEY_Z);
     bed.logged_after(from, &["a task deleted comes back", "t4"])?;
     wait(&mut bed.hp, Duration::from_millis(5500))?;
-    assert!(bed.changes_since(from, "Delete {").is_empty());
+    assert!(bed.changes(from, "Delete {", 0)?.is_empty());
     // Deleted again: sent once, 5 s later.
     let from = bed.mark();
     let pressed = Instant::now();
@@ -1805,7 +1811,7 @@ fn rename_due_and_delete_from_the_keys_each_one_change_delete_held_5_s() -> anyh
     let held = pressed.elapsed();
     assert!(held >= Duration::from_secs(5), "{held:?}");
     bed.logged_after(from, &["the day holds", "pending=0"])?;
-    assert_eq!(bed.changes_since(from, "Delete {").len(), 1);
+    assert_eq!(bed.changes(from, "Delete {", 1)?.len(), 1);
     let holds = bed.lines_since(from, "the day holds");
     assert!(
         holds.last().is_some_and(|l| !l.contains("«demo»")),
@@ -1869,7 +1875,7 @@ fn choisir_writes_the_date() -> anyhow::Result<()> {
     bed.press(KEY_ENTER);
     bed.logged_after(from, &["a task's due date set", "t4"])?;
     bed.logged_after(from, &["the tasks' popover shows it", "menu=none"])?;
-    let dues = bed.changes_since(from, "Edit {");
+    let dues = bed.changes(from, "Edit {", 1)?;
     assert_eq!(dues.len(), 1, "{dues:?}");
     assert!(dues[0].contains("due: Some(Some(2026-12-05T"), "{dues:?}");
     Ok(())
@@ -1915,7 +1921,7 @@ fn a_projects_desktop_lists_its_tasks_and_adds_them_with_its_label() -> anyhow::
     bed.logged_after(from, &["the tasks show", "«ecrire la doc» focused=true"])?;
     bed.press(KEY_ENTER);
     bed.logged_after(from, &["a task added", "project=Some(\"hocus-site\")"])?;
-    let adds = bed.changes_since(from, "Add {");
+    let adds = bed.changes(from, "Add {", 1)?;
     assert_eq!(adds.len(), 1, "{adds:?}");
     assert!(
         adds[0].contains("project: Some(\"hocus-site\")"),
@@ -1941,7 +1947,7 @@ fn a_projects_desktop_lists_its_tasks_and_adds_them_with_its_label() -> anyhow::
             "t5 «Réserver la salle»; t2 «Écrire le ticket»",
         ],
     )?;
-    let moves = bed.moves_since(from);
+    let moves = bed.changes(from, "Move {", 1)?;
     assert_eq!(moves.len(), 1, "{moves:?}");
     assert!(moves[0].contains("\"t5\""), "{moves:?}");
     // "Tout": every task, each of the project's with its monogram.
@@ -1977,7 +1983,7 @@ fn a_projects_desktop_lists_its_tasks_and_adds_them_with_its_label() -> anyhow::
     )?;
     bed.press(KEY_ENTER);
     bed.logged_after(from, &["a task's project set", "t1"])?;
-    let set = bed.changes_since(from, "Project {");
+    let set = bed.changes(from, "Project {", 1)?;
     assert_eq!(set.len(), 1, "{set:?}");
     assert!(set[0].contains("project: Some(\"hocus-site\")"), "{set:?}");
     Ok(())
@@ -2061,7 +2067,7 @@ fn done_lists_the_done_tasks_and_unticking_one_puts_it_back() -> anyhow::Result<
     let from = bed.mark();
     bed.press(KEY_SPACE);
     bed.logged_after(from, &["a done task unticked", "d1"])?;
-    let unticks = bed.changes_since(from, "Untick {");
+    let unticks = bed.changes(from, "Untick {", 1)?;
     assert_eq!(unticks.len(), 1, "{unticks:?}");
     bed.logged_after(from, &["the day holds", "«Fermer le sprint»"])?;
     bed.logged_after(from, &["the tasks' popover shows it", "done=Fait · 1/1"])?;
