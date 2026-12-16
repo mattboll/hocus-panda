@@ -13,6 +13,16 @@ pub const ALL: &[Label] = &[
         said: Said::Choices(&[("all", hocus_words::settings::agents::FOR_EVERYTHING), ("waiting", hocus_words::settings::agents::WHEN_AN_AGENT_WAITS_FOR_YOU), ("off", hocus_words::settings::agents::NEVER)]),
     },
     Label {
+        key: "agents.launch",
+        name: hocus_words::settings::agents::LAUNCH_AN_AGENT_WITH,
+        said: Said::Choices(&[("claude-code", hocus_words::settings::acting::CLAUDE_CODE), ("codex", hocus_words::settings::agents::LAUNCH_CODEX), ("command", hocus_words::settings::agents::LAUNCH_A_COMMAND)]),
+    },
+    Label {
+        key: "agents.launch-command",
+        name: hocus_words::settings::agents::LAUNCH_COMMAND,
+        said: Said::Other,
+    },
+    Label {
         key: "agents.pandas",
         name: hocus_words::settings::agents::PANDAS_IN_THE_AGENTS_ROWS,
         said: Said::Switch,

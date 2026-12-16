@@ -398,6 +398,19 @@ fn clients_of(name: &str, all: Vec<herdr::Client>) -> Vec<Vec<u32>> {
         .collect()
 }
 
+/// A task "Lancer un agent" started an agent on: linked once an agent
+/// whose ancestors hold `pid` (the terminal's process, set by its thread)
+/// shows up, for [`LAUNCH_WAIT`].
+#[derive(Debug)]
+struct Launching {
+    task: String,
+    pid: Arc<std::sync::atomic::AtomicU32>,
+    since: std::time::Instant,
+}
+
+/// How long a launched agent has to show up and take its task.
+const LAUNCH_WAIT: Duration = Duration::from_secs(600);
+
 /// The agents' sources and model.
 #[derive(Debug, Default)]
 pub struct Agents {
@@ -418,6 +431,8 @@ pub struct Agents {
     pub told: Option<Vec<AgentShown>>,
     /// The agents' tasks as last told (#1016).
     told_tasks: Option<Vec<(u64, String)>>,
+    /// "Lancer un agent"'s tasks, until their agent shows up (#1016).
+    launches: Vec<Launching>,
     /// The Settings' Agents page's line as last told (6.16), and how many
     /// agents run.
     told_settings: Option<String>,
@@ -1148,6 +1163,94 @@ impl Compositor {
         let typed = self.type_for_user(window, prompt);
         // What is typed is the user's: its length alone.
         tracing::info!(id, window = window.0, typed, "a task given to an agent");
+    }
+
+    /// "Lancer un agent" (#1016, spec #1003 §4.1): task `task` of project
+    /// `project` started in a new agent. The project opens if it is
+    /// closed, or shows; a terminal opens on its desktop, in its folder,
+    /// running the agent `[agents] launch` says on `prompt`. The task is
+    /// linked to the agent once it shows up ([`Self::launches_land`]),
+    /// taken from another agent if one held it: the user's choice.
+    pub fn launch_task(&mut self, task: &str, project: &str, prompt: &str) {
+        let Some(at) = self.project_at(project) else {
+            tracing::info!("a task launched for a project that is gone");
+            return;
+        };
+        let Some(found) = self.projects.list.get(at) else {
+            return;
+        };
+        let folder = found.folder.clone();
+        if found.open.is_some() {
+            self.project_go(project);
+        } else {
+            let output = self
+                .output_under_pointer()
+                .map(|o| o.name())
+                .unwrap_or_default();
+            if let Err(why) = self.project_open(project, &output) {
+                tracing::info!(why, "a task launched for a project that does not open");
+                return;
+            }
+        }
+        let tools = self.agent_tools();
+        let plugged = |name: &str| {
+            tools
+                .iter()
+                .any(|t| t.tool == name && t.state == ToolState::Plugged)
+        };
+        let agents = &self.config.agents;
+        let with = agents.launch_with((plugged("claude-code"), plugged("codex")));
+        let line = agents.launch_line(with, prompt);
+        let pid = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        self.agents.launches.push(Launching {
+            task: task.to_owned(),
+            pid: pid.clone(),
+            since: std::time::Instant::now(),
+        });
+        tracing::info!(?with, "an agent launched on a task");
+        crate::programs::spawn_agent_terminal(
+            self.config.programs.terminal.clone(),
+            folder,
+            line,
+            crate::programs::Env::of(self),
+            pid,
+        );
+    }
+
+    /// The launched agents that showed up take their tasks; those that
+    /// did not in [`LAUNCH_WAIT`] are forgotten.
+    fn launches_land(&mut self) {
+        if self.agents.launches.is_empty() {
+            return;
+        }
+        let mut changed = false;
+        for launching in std::mem::take(&mut self.agents.launches) {
+            let pid = launching.pid.load(std::sync::atomic::Ordering::Relaxed);
+            let agent = (pid != 0)
+                .then(|| {
+                    self.agents
+                        .list
+                        .iter()
+                        .find(|a| a.pids.contains(&pid) || a.ancestry.contains(&pid))
+                })
+                .flatten()
+                .and_then(Self::session_named);
+            match agent {
+                Some((session, name)) => {
+                    let links = &mut self.projects.task_agents;
+                    links.release(&launching.task);
+                    changed |= links.claim(&launching.task, &session, &name).is_ok();
+                    tracing::info!(pid, "a launched agent takes its task");
+                }
+                None if launching.since.elapsed() > LAUNCH_WAIT => {
+                    tracing::info!(pid, "a launched agent never showed up");
+                }
+                None => self.agents.launches.push(launching),
+            }
+        }
+        if changed {
+            self.task_agents_changed();
+        }
     }
 
     /// The task each agent known works on (#1016), by its id.
@@ -2061,6 +2164,7 @@ impl Compositor {
             return;
         }
         self.agents.dirty = false;
+        self.launches_land();
         let listed = self.agents_listed();
         let seen = self.halo_seen(&listed);
         let agents: Vec<AgentShown> = listed.into_iter().map(|l| l.shown).collect();

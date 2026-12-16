@@ -1189,6 +1189,11 @@ fn to_compositor() -> Vec<ToCompositor> {
             task: "7".into(),
             prompt: "Test givre · task id: 7".into(),
         },
+        ToCompositor::LaunchTask {
+            task: "7".into(),
+            project: "hocus-site".into(),
+            prompt: "Test givre · task id: 7".into(),
+        },
         ToCompositor::AgentTasks {
             token: 5,
             answer: crate::TasksAnswer::Done {

@@ -974,6 +974,11 @@ impl State {
                 task,
                 prompt,
             } => self.give_task(agent, &task, &prompt),
+            ToCompositor::LaunchTask {
+                task,
+                project,
+                prompt,
+            } => self.launch_task(&task, &project, &prompt),
             ToCompositor::McpReply { card, reply } => self.mcp_reply(card, reply),
             ToCompositor::McpHandBack(agent) => self.mcp_hand_back(&agent),
             ToCompositor::McpErase(agent) => self.mcp_erase(&agent),

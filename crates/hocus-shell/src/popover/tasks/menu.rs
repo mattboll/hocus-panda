@@ -97,6 +97,8 @@ pub enum Entry {
     Due,
     Project,
     Top,
+    /// "Lancer un agent": a task with a project only (spec #1003 §10 13).
+    Launch,
     /// "Donner à ▸": the running agents with a window.
     Give,
     /// The card in Planka's own page (Planka only).
@@ -238,14 +240,15 @@ pub fn opening(at: Option<Instant>, now: Instant) -> f32 {
 }
 
 /// What a source that can do `caps` offers (spec §3.1); a Planka board
-/// its card's page too, even read only; "Donner à ▸" when an agent may be
-/// given it.
-pub fn entries(caps: Caps, planka: bool, give: bool) -> Vec<Entry> {
+/// its card's page too, even read only; "Lancer un agent" when it has a
+/// project, "Donner à ▸" when an agent may be given it.
+pub fn entries(caps: Caps, planka: bool, launch: bool, give: bool) -> Vec<Entry> {
     [
         (caps.rename, Entry::Rename),
         (caps.due, Entry::Due),
         (caps.project, Entry::Project),
         (caps.order, Entry::Top),
+        (launch, Entry::Launch),
         (give, Entry::Give),
         (planka, Entry::Planka),
         (caps.delete, Entry::Delete),
@@ -308,11 +311,13 @@ fn sub_ruled(picks: &[Pick]) -> bool {
         )
 }
 
-/// The rules' places: before "Donner à ▸", and before "Ouvrir dans
+/// The rules' places: before "Lancer un agent" and "Donner à ▸", and before "Ouvrir dans
 /// Planka" and "Supprimer", when others are above them (board T3).
 fn rules_at(entries: &[Entry]) -> Vec<usize> {
     [
-        entries.iter().position(|e| *e == Entry::Give),
+        entries
+            .iter()
+            .position(|e| matches!(e, Entry::Launch | Entry::Give)),
         entries
             .iter()
             .position(|e| matches!(e, Entry::Planka | Entry::Delete)),
@@ -375,6 +380,7 @@ fn named(words: Words, entry: Entry) -> (&'static str, &'static str) {
         Entry::Due => (txt::MENU_DUE.get(lang), "›"),
         Entry::Project => (txt::MENU_PROJECT.get(lang), "›"),
         Entry::Top => (txt::MENU_TO_TOP.get(lang), ""),
+        Entry::Launch => (txt::MENU_LAUNCH.get(lang), ""),
         Entry::Give => (txt::MENU_GIVE.get(lang), "›"),
         Entry::Planka => (txt::MENU_OPEN_IN_PLANKA.get(lang), ""),
         Entry::Delete => (txt::MENU_DELETE.get(lang), "Suppr"),
@@ -679,26 +685,29 @@ mod tests {
     #[test]
     fn what_the_source_cannot_do_is_not_offered() {
         assert_eq!(
-            entries(Caps::ALL, false, true),
+            entries(Caps::ALL, false, true, true),
             vec![
                 Entry::Rename,
                 Entry::Due,
                 Entry::Project,
                 Entry::Top,
+                Entry::Launch,
                 Entry::Give,
                 Entry::Delete
             ]
         );
-        assert_eq!(rules_at(&entries(Caps::ALL, false, true)), [4, 5]);
+        assert_eq!(rules_at(&entries(Caps::ALL, false, true, true)), [4, 6]);
+        // Without a project, no launch: the rule before "Donner à ▸".
+        assert_eq!(rules_at(&entries(Caps::ALL, false, false, true)), [4, 5]);
         // A read-only Planka board: its card's page only, unruled.
-        assert_eq!(entries(Caps::NONE, true, false), vec![Entry::Planka]);
-        assert!(rules_at(&entries(Caps::NONE, true, false)).is_empty());
+        assert_eq!(entries(Caps::NONE, true, false, false), vec![Entry::Planka]);
+        assert!(rules_at(&entries(Caps::NONE, true, false, false)).is_empty());
         let no_delete = Caps {
             delete: false,
             ..Caps::ALL
         };
-        assert!(!entries(no_delete, true, false).contains(&Entry::Delete));
-        assert!(entries(Caps::NONE, false, false).is_empty());
+        assert!(!entries(no_delete, true, false, false).contains(&Entry::Delete));
+        assert!(entries(Caps::NONE, false, false, false).is_empty());
     }
 
     #[test]

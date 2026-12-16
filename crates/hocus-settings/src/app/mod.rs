@@ -1309,6 +1309,7 @@ impl App {
     fn default_of(&self, slot: Slot) -> Option<Value> {
         self.device_default(slot)
             .or_else(|| self.keyboard_default(slot))
+            .or_else(|| self.agents_default(slot))
             .or_else(|| slot.place().map(|p| p.default.clone()))
     }
 

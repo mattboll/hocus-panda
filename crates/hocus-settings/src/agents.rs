@@ -16,7 +16,9 @@ use hocus_link::ToolState;
 
 use crate::{
     lang::{Lang, Words},
-    model::{Choice, Codec, Kind, Outside, Places, RowGroup, SectionId, Setting, Value, one},
+    model::{
+        Choice, Codec, Kind, Outside, Place, Places, RowGroup, SectionId, Setting, Value, one,
+    },
 };
 
 pub const TOOLS: RowGroup = RowGroup {
@@ -31,11 +33,19 @@ pub const PANDAS_GROUP: RowGroup = RowGroup {
     label: words::THE_PANDAS,
     per_source: false,
 };
+pub const TASKS_GROUP: RowGroup = RowGroup {
+    label: words::THE_TASKS,
+    per_source: false,
+};
 
 pub const HALO: &str = "agents.halo";
 pub const REMIND: &str = "agents.remind";
 pub const PEEK: &str = "agents.peek";
 pub const PANDAS: &str = "agents.pandas";
+/// What "Lancer un agent" starts on a task (#1016), and the command when
+/// it is one.
+pub const LAUNCH: &str = "agents.launch";
+pub const LAUNCH_COMMAND: &str = "agents.launch-command";
 /// The page's own rows, for the search and the lit row.
 pub const TOOLS_ROW: &str = "agents.tools";
 pub const PREVIEW: &str = "agents.preview";
@@ -48,6 +58,20 @@ pub const COMMAND: &str = "hocus agent mon-agent waiting";
 const HALO_WORDS: &[&str] = &["all", "waiting", "off"];
 const REMIND_WORDS: &[&str] = &["2m", "5m", "10m", "never"];
 const PEEK_WORDS: &[&str] = &["waiting-and-done", "waiting", "off"];
+const LAUNCH_WORDS: &[&str] = &["claude-code", "codex", "command"];
+
+/// What "Lancer un agent" starts while the file does not say, as the
+/// compositor: the first of Claude Code and Codex followed, else Claude
+/// Code.
+pub fn launch_default(tools: Option<&Tools>) -> &'static str {
+    let followed =
+        |tool| tools.is_some_and(|t| matches!(t.row(tool), Row::Plugged | Row::ToApprove));
+    if !followed(Tool::ClaudeCode) && followed(Tool::Codex) {
+        "codex"
+    } else {
+        "claude-code"
+    }
+}
 
 /// A tool the page lists, in its order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -548,6 +572,40 @@ pub fn settings() -> &'static [Setting] {
                 Kind::Switch,
                 one(&["agents", "pandas"], Codec::Bool),
             ),
+            setting(
+                LAUNCH,
+                TASKS_GROUP,
+                words::LAUNCH_AN_AGENT_WITH,
+                words::LAUNCH_LINE,
+                (
+                    &["lancer", "agent", "tâche", "claude", "codex", "commande"],
+                    &[
+                        "start", "launch", "agent", "task", "claude", "codex", "command",
+                    ],
+                ),
+                Kind::Menu(vec![
+                    word(words::LAUNCH_CLAUDE_CODE, "claude-code"),
+                    word(words::LAUNCH_CODEX, "codex"),
+                    word(words::LAUNCH_A_COMMAND, "command"),
+                ]),
+                Places::One(Place::unset(
+                    &["agents", "launch"],
+                    Codec::Word(LAUNCH_WORDS),
+                    Value::Word("claude-code"),
+                )),
+            ),
+            setting(
+                LAUNCH_COMMAND,
+                TASKS_GROUP,
+                words::LAUNCH_COMMAND,
+                words::LAUNCH_COMMAND_LINE,
+                (
+                    &["commande", "lancer", "agent"],
+                    &["command", "start", "agent"],
+                ),
+                Kind::Text,
+                one(&["agents", "launch-command"], Codec::Text),
+            ),
         ]
     })
 }
@@ -608,6 +666,48 @@ mod tests {
         assert!(names("lueur").contains(&"Le halo"));
         assert!(names("agents.pandas").contains(&"Les pandas dans les lignes des agents"));
         assert!(names("hocus agent").contains(&"Un autre outil"));
+    }
+
+    #[test]
+    fn launching_defaults_to_the_tool_followed_and_writes_the_choice() {
+        let said = |claude: &str, codex: &str| {
+            Tools::read(&serde_json::json!({ "tools": [
+                { "tool": "claude-code", "state": claude, "file": "" },
+                { "tool": "codex", "state": codex, "file": "" },
+            ], "codex_approved": true }))
+        };
+        assert_eq!(launch_default(None), "claude-code");
+        assert_eq!(launch_default(said("absent", "plugged").as_ref()), "codex");
+        assert_eq!(
+            launch_default(said("plugged", "plugged").as_ref()),
+            "claude-code"
+        );
+        assert_eq!(
+            launch_default(said("found", "found").as_ref()),
+            "claude-code"
+        );
+        let launch = crate::model::setting(LAUNCH).expect("the row");
+        let Places::One(place) = &launch.places else {
+            panic!("one key");
+        };
+        assert_eq!(place.key, ["agents", "launch"]);
+        let written = place.codec.write(&Value::Word("command"));
+        assert_eq!(
+            written.map(|v| v.to_string()).as_deref(),
+            Some("\"command\"")
+        );
+        let command = crate::model::setting(LAUNCH_COMMAND).expect("the row");
+        let Places::One(place) = &command.places else {
+            panic!("one key");
+        };
+        assert_eq!(place.key, ["agents", "launch-command"]);
+        let written = place
+            .codec
+            .write(&Value::Text("aider --message".to_owned()));
+        assert_eq!(
+            written.map(|v| v.to_string()).as_deref(),
+            Some("\"aider --message\"")
+        );
     }
 
     #[test]

@@ -2074,6 +2074,8 @@ compositor (bar.md "6.16").
 | LES PANDAS ("Ils ne bougent qu'à un changement") | Le panda qui sort de la barre | its panda (58 px) on the left; menu: Quand un agent t'attend ou a fini ("Attend ou a fini"), Quand un agent t'attend, Jamais | `[agents] peek` |
 | | Les pandas dans les lignes des agents | switch; under it the five moods side by side (#649): working, waiting, done, stuck, resting, at 72 px with their word, each playing its mood 300 ms after the one before as the page opens and again under the pointer; with the switch off, their 10 px dots | `[agents] pandas` |
 | | Jamais au repos | "Toujours", static | — |
+| LES TÂCHES | Lancer un agent avec | menu: Claude Code, Codex, Une commande…; unset, it shows the first of Claude Code and Codex followed, else Claude Code (#1016) | `[agents] launch` |
+| | La commande | text, only while "Une commande…" is chosen: run in the terminal, the task's prompt as its last argument | `[agents] launch-command` |
 
 - **Under the title**: "Le groupe des agents dans la barre, et sa place,
   se règlent dans La barre ›", which opens 6.4 with its "Les agents" row

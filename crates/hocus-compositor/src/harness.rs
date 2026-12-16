@@ -955,6 +955,12 @@ impl Headless {
         self.app.state.agents_on_tasks()
     }
 
+    /// "Lancer un agent": the shell starts an agent on task `task` of
+    /// project `project` (#1016).
+    pub fn launch_task(&mut self, task: &str, project: &str, prompt: &str) {
+        self.app.state.launch_task(task, project, prompt);
+    }
+
     /// "Donner à ▸": the shell gives task `task` to agent `agent` (#1016).
     pub fn give_task(&mut self, agent: u64, task: &str, prompt: &str) {
         self.app.state.give_task(agent, task, prompt);
