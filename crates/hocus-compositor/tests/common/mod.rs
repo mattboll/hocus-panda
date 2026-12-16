@@ -3493,3 +3493,49 @@ pub fn make_project(hp: &mut Headless, folder: &Path, name: &str) -> anyhow::Res
     anyhow::ensure!(made, "project {name} not made");
     Ok(())
 }
+
+/// `hocus msg a11y`'s answer once, from a thread while the loop runs:
+/// for what holds at once (no shell); else [`a11y_holding`].
+pub fn a11y_once(hp: &mut Headless) -> anyhow::Result<String> {
+    use std::io::{Read, Write};
+    let path = hp.control_socket().context("no control socket")?.to_owned();
+    let (said, heard) = mpsc::channel();
+    std::thread::spawn(move || {
+        let asked = (|| -> std::io::Result<String> {
+            let mut stream = UnixStream::connect(&path)?;
+            stream.set_read_timeout(Some(WAIT))?;
+            stream.write_all(b"msg a11y\n")?;
+            let mut answer = String::new();
+            stream.read_to_string(&mut answer)?;
+            Ok(answer)
+        })();
+        let _ = said.send(asked);
+    });
+    let mut answer = None;
+    hp.dispatch_until(WAIT, |_| {
+        if answer.is_none() {
+            answer = heard.try_recv().ok();
+        }
+        answer.is_some()
+    })?;
+    Ok(answer.context("no answer")??)
+}
+
+/// What screen readers read (`hocus msg a11y`), asked again until it
+/// holds every line of `want`; else the error says what it held. Never
+/// read once: the shell tells a surface's rows as it draws them, which
+/// on a loaded machine comes a while after the test saw it open (#1032).
+pub fn a11y_holding(hp: &mut Headless, want: &[&str]) -> anyhow::Result<String> {
+    let start = std::time::Instant::now();
+    loop {
+        let said = a11y_once(hp)?;
+        if want.iter().all(|w| said.contains(w)) {
+            return Ok(said);
+        }
+        if start.elapsed() > WAIT {
+            let missing: Vec<&&str> = want.iter().filter(|w| !said.contains(**w)).collect();
+            anyhow::bail!("screen readers never read {missing:?}; they read:\n{said}");
+        }
+        wait(hp, Duration::from_millis(100))?;
+    }
+}

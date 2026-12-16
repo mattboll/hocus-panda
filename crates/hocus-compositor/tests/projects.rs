@@ -16,7 +16,7 @@
 use crate::common;
 
 use std::{
-    io::{BufRead, BufReader, Read, Write},
+    io::{BufRead, BufReader, Write},
     os::unix::net::UnixStream,
     path::{Path, PathBuf},
     sync::mpsc,
@@ -237,34 +237,6 @@ fn on(hp: &mut Headless, index: usize) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// `hocus msg a11y`'s answer, from a thread while the loop runs.
-fn a11y(hp: &mut Headless) -> anyhow::Result<String> {
-    let path = hp
-        .control_socket()
-        .context("no control socket")?
-        .to_path_buf();
-    let (said, heard) = mpsc::channel();
-    std::thread::spawn(move || {
-        let asked = (|| -> std::io::Result<String> {
-            let mut stream = UnixStream::connect(&path)?;
-            stream.set_read_timeout(Some(WAIT))?;
-            stream.write_all(b"msg a11y\n")?;
-            let mut answer = String::new();
-            stream.read_to_string(&mut answer)?;
-            Ok(answer)
-        })();
-        let _ = said.send(asked);
-    });
-    let mut answer = None;
-    hp.dispatch_until(WAIT, |_| {
-        if answer.is_none() {
-            answer = heard.try_recv().ok();
-        }
-        answer.is_some()
-    })?;
-    Ok(answer.context("no answer")??)
-}
-
 /// Runs until the shell has logged `text`.
 fn logged(hp: &mut Headless, log: &Path, text: &str) -> anyhow::Result<()> {
     let done = hp.dispatch_until(WAIT, |_| common::logged(log).contains(text))?;
@@ -346,11 +318,7 @@ fn a_desktop_made_a_project_is_named_everywhere_and_a_name_taken_is_refused() ->
     // The bar's tiles say it to screen readers, and the list's title is
     // its name.
     logged(&mut hp, &log, "Bureau 2, projet hocus-site, 1 fenêtre")?;
-    let said = a11y(&mut hp)?;
-    assert!(
-        said.contains("Bureau 2, projet hocus-site"),
-        "screen readers read:\n{said}"
-    );
+    common::a11y_holding(&mut hp, &["Bureau 2, projet hocus-site"])?;
     // The tiles where the user sees them: the surface drawn at its new
     // size, the project's line above the tiles it said. The shell says the
     // project as soon as it knows it, and on a loaded machine draws it a
