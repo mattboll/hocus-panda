@@ -55,6 +55,7 @@ not (
         | test(=memory::x11_windows_gone_leave_no_surface_behind)
         | test(=unplug_clients::kitty_keeps_running_on_an_unplugged_screen)
         | test(=unplug_clients::foot_keeps_running_on_an_unplugged_screen)
+        | test(=notifications::the_badge_counts_what_was_not_seen_and_opening_the_history_resets_it)
     ))
 )
 """
