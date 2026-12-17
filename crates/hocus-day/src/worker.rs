@@ -514,11 +514,7 @@ impl Worker {
                         (Some(doing), true) => (doing.id.clone(), 0),
                         _ => (columns.tasks.id.clone(), n),
                     };
-                    let above = i.checked_sub(1).filter(|a| *a >= first);
-                    let at = match above.and_then(|above| tasks.get(above)) {
-                        Some(above) => Spot::After(above.id.clone()),
-                        None => Spot::Top,
-                    };
+                    let at = after_the_one_above(tasks, i, first);
                     self.places.insert(task.clone(), Place { column, at });
                 }
                 source.move_card(
@@ -589,14 +585,9 @@ impl Worker {
                     return Ok(());
                 }
                 // Back after the card above it, when its agent lets it go.
-                let above = i.checked_sub(1).filter(|a| *a >= n);
-                let at = match above.and_then(|above| tasks.get(above)) {
-                    Some(above) => Spot::After(above.id.clone()),
-                    None => Spot::Top,
-                };
                 let was = Place {
                     column: columns.tasks.id.clone(),
-                    at,
+                    at: after_the_one_above(tasks, i, n),
                 };
                 source.move_card(
                     task,
@@ -1101,6 +1092,16 @@ fn read_calendars(
         changed,
         removed,
     })
+}
+
+/// Where task `i` of `tasks` goes back to: after the task above it, if
+/// that one is of its column (which starts at `first`), else the top.
+fn after_the_one_above(tasks: &[Task], i: usize, first: usize) -> Spot {
+    let above = i.checked_sub(1).filter(|a| *a >= first);
+    match above.and_then(|above| tasks.get(above)) {
+        Some(above) => Spot::After(above.id.clone()),
+        None => Spot::Top,
+    }
 }
 
 /// `months` (in order) in runs of months that follow each other.
