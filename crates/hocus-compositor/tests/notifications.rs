@@ -50,6 +50,12 @@ use zbus::{MatchRule, MessageStream, OwnedVariant, Variant};
 /// The full bar's right edge's distance from the screen's, and the gap.
 const CARDS_RIGHT: i32 = 1920 - 8 - 196 - 8;
 
+/// The time of a bubble a test hovers, in ms. Its countdown runs from
+/// when the shell hears it, the pointer comes once it is drawn, and on a
+/// loaded machine that takes long enough for a short one to go first
+/// (#1040): the pointer then never rests on it.
+const HOVERED_MS: i32 = 6000;
+
 /// What the client heard: `closed ID REASON`, `action ID KEY`.
 type Heard = Arc<Mutex<Vec<String>>>;
 
@@ -335,6 +341,17 @@ impl Bed {
         })?;
         anyhow::ensure!(done, "not {n} bubbles drawn: {:?}", self.bubbles());
         Ok(self.bubbles())
+    }
+
+    /// Rests the pointer on the one bubble, once drawn, until the shell
+    /// paused the countdowns.
+    fn hover(&mut self) -> anyhow::Result<()> {
+        let card = self.shows(1)?[0];
+        common::point(
+            &mut self.hp,
+            (f64::from(card.x + 60), f64::from(card.y + 30)),
+        )?;
+        self.logged("paused=true")
     }
 
     /// What the client heard so far.
@@ -635,16 +652,12 @@ fn hovering_a_bubble_pauses_its_countdown() -> anyhow::Result<()> {
     };
     let mut bed = start(&shell, |_, _| {})?;
     let id = bed.notify(Notice {
-        timeout: 1200,
+        timeout: HOVERED_MS,
         ..Notice::default()
     })?;
-    let card = bed.shows(1)?[0];
-    common::point(
-        &mut bed.hp,
-        (f64::from(card.x + 60), f64::from(card.y + 30)),
-    )?;
-    bed.logged("paused=true")?;
-    bed.idle(Duration::from_millis(2500))?;
+    bed.hover()?;
+    // Past its whole time.
+    bed.idle(Duration::from_millis(u64::try_from(HOVERED_MS)? + 1000))?;
     assert_eq!(bed.bubbles().len(), 1, "it went while hovered");
     assert!(bed.heard().is_empty(), "{:?}", bed.heard());
     // Away from it, it goes after what was left.
@@ -1207,16 +1220,11 @@ fn the_badge_counts_what_was_not_seen_and_opening_the_history_resets_it() -> any
     bed.logged("the bell unread=1")?;
     // One the pointer rested on: seen, not counted.
     let id = bed.notify(Notice {
-        timeout: 1500,
+        timeout: HOVERED_MS,
         summary: "Hugo dans #dev",
         ..Notice::default()
     })?;
-    let card = bed.shows(1)?[0];
-    common::point(
-        &mut bed.hp,
-        (f64::from(card.x + 60), f64::from(card.y + 30)),
-    )?;
-    bed.logged("paused=true")?;
+    bed.hover()?;
     bed.hp.pointer_move(400.0, 600.0);
     bed.expires(id)?;
     // A low one: counted.
