@@ -175,6 +175,11 @@ impl Words {
         }
     }
 
+    /// The to-do group's header, which opens the tasks' popover (#1043).
+    pub fn open_tasks(self) -> &'static str {
+        self.pick(txt::TO_DO_OPEN_THE_LIST)
+    }
+
     /// The windows' list: "Fenêtres, 3".
     pub fn windows(self, n: usize) -> String {
         format!("{}, {n}", self.pick(txt::WINDOWS))

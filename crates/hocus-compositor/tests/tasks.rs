@@ -1989,6 +1989,47 @@ fn a_projects_desktop_lists_its_tasks_and_adds_them_with_its_label() -> anyhow::
     Ok(())
 }
 
+/// #1043: on a project's desktop with no task of its own the group says
+/// "Rien à faire.", and a click on its header "À FAIRE" opens the tasks'
+/// popover on "Ici"; "Tout" there lists the other tasks.
+#[test]
+fn the_header_opens_the_popover_where_all_is_on_a_projects_desktop_without_tasks()
+-> anyhow::Result<()> {
+    let Some(mut bed) = Bed::start("header", "1920x1080", WITH_TASKS, SEVEN)? else {
+        return Ok(());
+    };
+    bed.group_after(0, &["more=+ 4 autres"])?;
+    let from = bed.mark();
+    let folder = bed._dir.path().join("hocus-site");
+    common::make_project(&mut bed.hp, &folder, "hocus-site")?;
+    bed.group_after(from, &["rows=[]", "more=none", "empty=true"])?;
+    // The header is the group's first stop of the ring, before the `+`.
+    bed.logged_after(from, &["the tasks' items", "items=Tasks@", " TaskAdd@"])?;
+    let from = bed.mark();
+    bed.click_item("Tasks")?;
+    bed.popover()?;
+    bed.logged_after(
+        from,
+        &[
+            "the tasks' popover shows it",
+            "count=0 rows=[]",
+            "scope=hocus-site/here",
+        ],
+    )?;
+    bed.ring_to("tasks:Everything")?;
+    let from = bed.mark();
+    bed.press(KEY_ENTER);
+    bed.logged_after(
+        from,
+        &[
+            "the tasks' popover shows it",
+            "count=7 rows=",
+            "scope=hocus-site/all",
+        ],
+    )?;
+    Ok(())
+}
+
 /// Spec §3.7: the palette's "Ajouter une tâche" opens the popover's
 /// field, holding the keyboard, as `Super+T` does.
 #[test]

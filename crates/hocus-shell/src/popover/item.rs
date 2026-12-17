@@ -78,7 +78,8 @@ pub enum Item {
     TodayLine(u8),
     /// Today's "+ N autres aujourd'hui": Day.5's calendar on today.
     TodayMore,
-    /// The mini form's to-do item (Day.4): the tasks' popover.
+    /// The mini form's to-do item (Day.4), or the full form's to-do
+    /// header (#1043): the tasks' popover.
     Tasks,
     /// The group's "+ N autres" (Day.4): the same popover, every task.
     TasksMore,
