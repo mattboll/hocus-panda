@@ -12,18 +12,18 @@ use std::{
     io::{BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
     path::Path,
-    process::{Child, Command, Stdio},
-    sync::{Arc, Mutex, PoisonError, mpsc},
+    process::Child,
+    sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
 
 use serde_json::{Value, json};
 
-/// How long a daemon has to listen.
-const DAEMON_WAIT: Duration = Duration::from_secs(10);
+pub mod bus;
 
 /// A `dbus-daemon` of the test's own, on a socket in its folder; stopped
-/// (its own process, by its handle) when dropped.
+/// (its own process, by its handle) when dropped, and with the test's
+/// process however it ends (#1039).
 pub struct PrivateBus {
     daemon: Child,
     pub address: String,
@@ -31,50 +31,8 @@ pub struct PrivateBus {
 
 impl PrivateBus {
     pub fn start(dir: &Path) -> anyhow::Result<Self> {
-        let socket = dir.join("bus");
-        let config = dir.join("bus.conf");
-        std::fs::write(
-            &config,
-            format!(
-                "<!DOCTYPE busconfig PUBLIC \"-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN\" \
-                 \"http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd\">\n\
-                 <busconfig><type>session</type><listen>unix:path={}</listen>\
-                 <auth>EXTERNAL</auth>\
-                 <policy context=\"default\"><allow send_destination=\"*\"/>\
-                 <allow receive_sender=\"*\"/><allow own=\"*\"/></policy></busconfig>\n",
-                socket.display()
-            ),
-        )?;
-        let mut daemon = Command::new("dbus-daemon")
-            .arg(format!("--config-file={}", config.display()))
-            .args(["--nofork", "--print-address=1"])
-            .env_clear()
-            .env("PATH", "/usr/bin:/bin")
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()?;
-        let out = daemon
-            .stdout
-            .take()
-            .ok_or_else(|| anyhow::anyhow!("no output from dbus-daemon"))?;
-        let (said, heard) = mpsc::channel();
-        std::thread::spawn(move || {
-            let mut line = String::new();
-            let read = BufReader::new(out).read_line(&mut line);
-            let _ = said.send(read.map(|_| line));
-        });
-        match heard.recv_timeout(DAEMON_WAIT) {
-            Ok(Ok(line)) if !line.trim().is_empty() => Ok(Self {
-                daemon,
-                address: format!("unix:path={}", socket.display()),
-            }),
-            other => {
-                let _ = daemon.kill();
-                let _ = daemon.wait();
-                anyhow::bail!("dbus-daemon did not listen: {other:?}")
-            }
-        }
+        let (daemon, address) = bus::start(dir)?;
+        Ok(Self { daemon, address })
     }
 }
 

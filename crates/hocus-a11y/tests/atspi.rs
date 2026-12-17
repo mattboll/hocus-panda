@@ -303,36 +303,9 @@ fn a_screen_reader_reads_the_tree_and_presses_a_button() {
     std::fs::create_dir_all(dir.join("config")).expect("config");
     let mut started = Started::default();
 
-    let socket = dir.join("bus");
-    let config = dir.join("bus.conf");
-    std::fs::write(
-        &config,
-        format!(
-            "<!DOCTYPE busconfig PUBLIC \"-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN\" \
-             \"http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd\">\n\
-             <busconfig><type>session</type><listen>unix:path={}</listen>\
-             <policy context=\"default\"><allow send_destination=\"*\"/>\
-             <allow receive_sender=\"*\"/><allow own=\"*\"/></policy></busconfig>\n",
-            socket.display()
-        ),
-    )
-    .expect("the bus's configuration");
-    let mut daemon = Command::new("dbus-daemon")
-        .arg(format!("--config-file={}", config.display()))
-        .args(["--nofork", "--print-address=1"])
-        .env_clear()
-        .env("PATH", "/usr/bin:/bin")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("dbus-daemon");
-    let address = daemon.stdout.take().map(lines);
+    // Ends with this test's process, however it ends (#1039).
+    let (daemon, bus) = crate::bus::start(&dir).expect("the private bus");
     started.daemon = Some(daemon);
-    let bus = address
-        .and_then(|heard| heard.recv_timeout(WAIT).ok())
-        .expect("the bus's address");
-    assert!(bus.contains(&socket.display().to_string()), "{bus}");
 
     // The accessibility bus, turned on as a screen reader turns it on. On
     // dbus-daemon: where dbus-broker is installed the launcher prefers it,
