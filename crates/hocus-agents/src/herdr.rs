@@ -159,6 +159,22 @@ pub fn state(status: &str) -> Option<State> {
 /// herdr's own (`herdr.sock`).
 pub const DEFAULT: &str = "default";
 
+/// The sessions `herdr session list --json` says herdr knows, running or
+/// stopped: herdr 0.8 keeps a session its server left, and `herdr session
+/// attach` starts it again with its tabs (#1042). None when `json` is not
+/// that list.
+pub fn sessions_listed(json: &[u8]) -> Option<Vec<String>> {
+    let value = serde_json::from_slice::<Value>(json).ok()?;
+    Some(
+        value
+            .get("sessions")?
+            .as_array()?
+            .iter()
+            .filter_map(|s| s.get("name")?.as_str().map(str::to_owned))
+            .collect(),
+    )
+}
+
 /// Whether `name` is a session's name as herdr takes it: ASCII letters,
 /// digits, `.`, `_` and `-`, not `.` nor `..`.
 pub fn session_name_ok(name: &str) -> bool {
@@ -1107,6 +1123,23 @@ mod tests {
 
     use super::*;
     use crate::process::Process;
+
+    /// `herdr session list --json` as herdr 0.8 prints it: a stopped
+    /// session is listed as a running one is.
+    #[test]
+    fn herdrs_sessions_are_listed_stopped_or_running() {
+        let json = br#"{"sessions":[{"default":true,"name":"default","running":false,
+            "session_dir":"/h/.config/herdr","socket_path":"/h/.config/herdr/herdr.sock"},
+            {"default":false,"name":"chapito","running":true,
+            "session_dir":"/h/.config/herdr/sessions/chapito",
+            "socket_path":"/h/.config/herdr/sessions/chapito/herdr.sock"}]}"#;
+        assert_eq!(
+            sessions_listed(json),
+            Some(vec!["default".to_owned(), "chapito".to_owned()])
+        );
+        assert_eq!(sessions_listed(b"name status\n"), None);
+        assert_eq!(sessions_listed(b""), None);
+    }
 
     /// `workspace.list`, `tab.list` and `agent.list` as herdr answers them
     /// (its API schema, `herdr api schema`, protocol 19): two workspaces,
