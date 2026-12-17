@@ -12,15 +12,13 @@ use std::sync::{
 use std::time::Duration;
 
 use crate::common;
+use common::id_of;
 
 use common::{
     ClientHandle, Command, Event, Pointed, Shows, WAIT, compositor, open_showing, open_with,
     wait_for_rect,
 };
-use hocus_compositor::{
-    Headless,
-    model::{Rect, WindowId},
-};
+use hocus_compositor::{Headless, model::Rect};
 
 const APP: &str = "test.slow";
 const KEY_A: u32 = 30;
@@ -228,14 +226,6 @@ fn a_client_that_ends_is_said_to_have_closed_its_connection() -> anyhow::Result<
     );
     assert!(!said.iter().any(|l| l.contains("WARN")), "{said:?}");
     Ok(())
-}
-
-fn id_of(hp: &Headless, app_id: &str) -> anyhow::Result<WindowId> {
-    hp.all_windows()
-        .into_iter()
-        .find(|w| w.1.as_deref() == Some(app_id))
-        .map(|w| w.0)
-        .ok_or_else(|| anyhow::anyhow!("no window {app_id}"))
 }
 
 /// A window covered whole by an opaque one is told it is suspended once

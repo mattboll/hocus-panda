@@ -143,46 +143,6 @@ fn giving_a_task_types_its_prompt_without_enter_and_links_it() -> anyhow::Result
     Ok(())
 }
 
-/// Project `name` made on desktop 1 of `hp`'s screen, in `folder`, over
-/// the control socket, as the Settings' and the launcher's line make it.
-fn make_project(hp: &mut Headless, name: &str, folder: &Path) -> anyhow::Result<()> {
-    use std::io::{BufRead, BufReader};
-    let path = hp
-        .control_socket()
-        .ok_or_else(|| anyhow::anyhow!("no control socket"))?;
-    let mut stream = std::os::unix::net::UnixStream::connect(path)?;
-    let reader = stream.try_clone()?;
-    let (said, heard) = std::sync::mpsc::channel::<String>();
-    std::thread::spawn(move || {
-        for line in BufReader::new(reader).lines().map_while(Result::ok) {
-            if said.send(line).is_err() {
-                return;
-            }
-        }
-    });
-    stream.write_all(b"msg screens\n")?;
-    let opened = hp.dispatch_until(WAIT, |_| heard.try_recv().is_ok())?;
-    anyhow::ensure!(opened, "the line never opened");
-    let screen = hp
-        .outputs()
-        .first()
-        .map(|o| o.0.clone())
-        .unwrap_or_default();
-    let line = format!("project-make\t{screen}\t1\t{name}\t{}\n", folder.display());
-    stream.write_all(line.as_bytes())?;
-    let mut answer = String::new();
-    hp.dispatch_until(WAIT, |_| {
-        while let Ok(line) = heard.try_recv() {
-            if line.contains("project-made") || line.contains("refused") {
-                answer = line;
-            }
-        }
-        !answer.is_empty()
-    })?;
-    anyhow::ensure!(answer.contains("project-made"), "not made: {answer:?}");
-    Ok(())
-}
-
 /// A compositor whose terminal is a stand-in, with project "hocus-site"
 /// made in `dir`'s `home/github/hocus-site`, then closed. The stand-in
 /// writes down where and what it runs in `terminal.log`, then says an
@@ -238,7 +198,7 @@ fn launching(dir: &Path) -> anyhow::Result<Launching> {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))?;
     }
-    make_project(&mut hp, "hocus-site", &folder)?;
+    common::make_project(&mut hp, &folder, "hocus-site")?;
     close(&mut hp)?;
     Ok(Launching {
         hp,

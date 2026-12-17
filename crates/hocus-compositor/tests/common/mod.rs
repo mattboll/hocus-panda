@@ -3452,6 +3452,15 @@ pub fn notify(
     })
 }
 
+/// The id of the window of `app_id`, on any desktop.
+pub fn id_of(hp: &Headless, app_id: &str) -> anyhow::Result<hocus_compositor::model::WindowId> {
+    hp.all_windows()
+        .into_iter()
+        .find(|w| w.1.as_deref() == Some(app_id))
+        .map(|w| w.0)
+        .ok_or_else(|| anyhow::anyhow!("no window {app_id}"))
+}
+
 /// The first screen's first desktop made project `name`, `folder` (made
 /// here) its folder, as the Settings' line makes one (`project-make`).
 pub fn make_project(hp: &mut Headless, folder: &Path, name: &str) -> anyhow::Result<()> {
