@@ -396,9 +396,7 @@ struct Ui {
     held: Option<Lines>,
     /// The task whose detail is open in the popover (spec §3.5): one at a
     /// time.
-    detail: Option<TaskId>,
-    /// Its whole description shown ("Plus"), not 3 rows.
-    detail_whole: bool,
+    detail: Option<Detail>,
     /// The bar the popover opened on last: its screen's desktop's project
     /// is the one it shows (spec §3.8).
     popover_on: Option<String>,
@@ -2094,7 +2092,7 @@ pub fn delete(key: &Key) {
                 at: now,
             },
         );
-        if ui.detail.as_ref() == Some(id) {
+        if ui.detail.as_ref().is_some_and(|d| d.task == *id) {
             ui.detail = None;
         }
         Some(())
@@ -2195,9 +2193,26 @@ pub fn untick_done(id: &TaskId) {
     wake();
 }
 
+/// A task's detail open, and how much of its description it shows.
+#[derive(Debug, Clone)]
+struct Detail {
+    task: TaskId,
+    /// Its whole description shown ("Plus"), not 3 rows.
+    whole: bool,
+}
+
+impl Detail {
+    fn of(task: &TaskId) -> Self {
+        Self {
+            task: task.clone(),
+            whole: false,
+        }
+    }
+}
+
 /// The task whose detail is open in the popover.
 pub fn detail() -> Option<TaskId> {
-    ui(|ui| ui.detail.clone())
+    ui(|ui| ui.detail.as_ref().map(|d| d.task.clone()))
 }
 
 /// A click on line `key`'s title: its detail opens, another's closing;
@@ -2207,12 +2222,11 @@ pub fn show_detail(key: &Key) {
         return;
     };
     let open = ui(|ui| {
-        ui.detail = if ui.detail.as_ref() == Some(id) {
+        ui.detail = if ui.detail.as_ref().is_some_and(|d| d.task == *id) {
             None
         } else {
-            Some(id.clone())
+            Some(Detail::of(id))
         };
-        ui.detail_whole = false;
         ui.detail.is_some()
     });
     tracing::debug!(task = id.0, open, "a task's detail");
@@ -2238,8 +2252,7 @@ pub fn open_on(output: &str, key: &Key) {
     });
     ui(|ui| {
         ui.everything |= !listed;
-        ui.detail = Some(id.clone());
-        ui.detail_whole = false;
+        ui.detail = Some(Detail::of(id));
     });
     tracing::debug!(
         task = id.0,
@@ -2252,10 +2265,7 @@ pub fn open_on(output: &str, key: &Key) {
 
 /// `Esc` on an open detail: it closes. Whether one was open.
 pub fn close_detail() -> bool {
-    let was = ui(|ui| {
-        ui.detail_whole = false;
-        ui.detail.take().is_some()
-    });
+    let was = ui(|ui| ui.detail.take().is_some());
     if was {
         wake();
     }
@@ -2264,14 +2274,15 @@ pub fn close_detail() -> bool {
 
 /// Whether the open detail shows its whole description.
 pub fn detail_whole() -> bool {
-    ui(|ui| ui.detail_whole)
+    ui(|ui| ui.detail.as_ref().is_some_and(|d| d.whole))
 }
 
 /// "Plus" in the open detail: its whole description (spec §3.5).
 pub fn show_whole_detail() {
     let id = ui(|ui| {
-        ui.detail_whole = ui.detail.is_some();
-        ui.detail.clone()
+        let detail = ui.detail.as_mut()?;
+        detail.whole = true;
+        Some(detail.task.clone())
     });
     tracing::debug!(task = ?id.map(|i| i.0), "a task's detail shows its whole description");
     wake();
