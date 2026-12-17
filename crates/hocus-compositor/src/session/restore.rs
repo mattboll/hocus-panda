@@ -664,8 +664,9 @@ pub enum Heard {
     /// This browser starts once and reopens its own windows (§13 D): a
     /// closed project's among them is closed (#915).
     RestoresItself(crate::browsers::Browser),
-    /// Herdr session `.0` is gone (#887): its window's agents resume each
-    /// in a terminal of its own.
+    /// Herdr session `.0` is gone (#887), herdr not listing it or not
+    /// there (#1042): its window's agents resume each in a terminal of
+    /// its own.
     HerdrGone(String),
 }
 
@@ -2328,7 +2329,8 @@ struct Relaunch {
     path: Vec<PathBuf>,
     shell: String,
     /// Where herdr's sessions' sockets are (#887): a session whose server
-    /// answers is attached to again.
+    /// answers, or that herdr still lists stopped (#1042), is attached to
+    /// again.
     herdr: Option<hocus_agents::tools::Places>,
 }
 
@@ -2402,8 +2404,10 @@ fn relaunch(asked: Relaunch, heard: channel::Sender<Heard>) {
             };
             if let Some(herdr) = &start.herdr {
                 // A herdr session's terminal (#887): attached to it again
-                // while its server runs, else its agents each in a
-                // terminal of its own resuming its conversation.
+                // while its server runs, or while herdr still lists it
+                // stopped, attaching starting it with its agents (#1042);
+                // else its agents each in a terminal of its own resuming
+                // its conversation.
                 let in_folder = |folder: &Path| {
                     let folder = if folder.is_dir() { folder } else { &home };
                     hocus_link::Launch {
@@ -2416,17 +2420,28 @@ fn relaunch(asked: Relaunch, heard: channel::Sender<Heard>) {
                 let attach = asked
                     .herdr
                     .as_ref()
-                    .filter(|places| {
-                        std::os::unix::net::UnixStream::connect(
+                    .and_then(|places| {
+                        let found =
+                            crate::resume::program_found("herdr", &asked.path, Some(&home))?;
+                        let running = std::os::unix::net::UnixStream::connect(
                             places.herdr_socket_of(&herdr.session),
                         )
-                        .is_ok()
+                        .is_ok();
+                        (running || herdr.listed(&found, places)).then_some((found, running))
                     })
-                    .and_then(|_| crate::resume::program_found("herdr", &asked.path, Some(&home)))
-                    .and_then(|found| herdr.command(&asked.shell, &found))
-                    .and_then(|command| crate::terminals::with_command(app, &command));
-                if let Some(command) = attach {
-                    tracing::info!(app = id, "a herdr session's terminal attaches to it again");
+                    .and_then(|(found, running)| {
+                        let command = herdr.command(&asked.shell, &found)?;
+                        Some((crate::terminals::with_command(app, &command)?, running))
+                    });
+                if let Some((command, running)) = attach {
+                    if running {
+                        tracing::info!(app = id, "a herdr session's terminal attaches to it again");
+                    } else {
+                        tracing::info!(
+                            app = id,
+                            "a stopped herdr session's terminal starts it again, its agents with it"
+                        );
+                    }
                     let mut launch = in_folder(&folder);
                     launch.argv.extend(command);
                     watched(launch);

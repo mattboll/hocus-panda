@@ -650,8 +650,9 @@ With the canvas's approval, the maintainer took these defaults:
   2026-11-19 by the maintainer's choice (#887): one herdr session per
   project, in one window on the project's desktop, attached to again as
   the project reopens (or at the next log in) while herdr's server still
-  runs it; its agents resumed each in a terminal of their own only when
-  the session is gone ("One herdr session per project", as built).
+  runs it, or still lists it stopped (#1042); its agents resumed each in
+  a terminal of their own only when herdr no longer knows the session
+  ("One herdr session per project", as built).
 - G. Projects in the Settings (rename, change the folder, forget): not
   in this sprint.
 - H. A tenth project when nine desktops are taken: a message says the
@@ -1056,18 +1057,26 @@ log out. The maintainer's choice replaces §13 E for this case.
   the window's place, in its folder, running `$SHELL -c 'herdr session
   attach NAME; exec $SHELL'` (`herdr` alone for the default session),
   `herdr` looked for as an agent's program is (§8.1, 2026-11-19), when the
-  session's socket answers. **The session gone** (its server stopped, a
-  reboot) or herdr nowhere: the window's place is taken once for each of
-  its agents, each resumed in a terminal of its own as before (§8.1);
-  without any, a terminal in its folder. Making the session again and
-  resuming the agents in its panes was not cheap (herdr's API would have
-  to start each in a pane of a new session): terminals.
+  session's socket answers, and as well when it does not but `herdr
+  session list` still lists the session, stopped (its server ended, a
+  reboot; #1042, 2026-12-17): herdr 0.8 keeps such a session, and
+  attaching starts it again with its tabs, each agent resuming its own
+  conversation, so Hocuspanda resumes none. herdr's list is read off the
+  loop, on the thread that brings the windows back, given 3 s. **The
+  session gone** (herdr no longer lists it: it was deleted) or herdr
+  nowhere: the window's place is taken once for each of its agents, each
+  resumed in a terminal of its own as before (§8.1); without any, a
+  terminal in its folder. Making the session again and resuming the
+  agents in its panes was not cheap (herdr's API would have to start each
+  in a pane of a new session): terminals.
 - **Tests** (`tests/projects.rs`, fake herdrs on sockets of the test's,
   their clients in a `/proc` of its own):
   `projects::each_herdr_sessions_agents_are_in_its_own_terminals_window`,
   `projects::a_project_keeps_its_herdr_session_and_attaches_to_it_again`,
-  `projects::a_herdr_session_gone_resumes_its_agents_each_in_a_terminal`;
+  `projects::a_herdr_session_gone_resumes_its_agents_each_in_a_terminal`,
+  `projects::a_stopped_herdr_session_is_attached_to_and_resumes_no_agent`;
   unit tests `herdr::tests::a_clients_session_is_read_off_its_command_line`,
+  `herdr::tests::herdrs_sessions_are_listed_stopped_or_running`,
   `restore::tests::a_herdr_sessions_terminal_reads_back_and_starts_once`.
 - **Not built**: the confirmation and the card name herdr's agents as
   before ("Claude Code, qui reprendra sa conversation"), not the session.
