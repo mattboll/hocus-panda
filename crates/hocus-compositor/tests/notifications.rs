@@ -509,16 +509,43 @@ impl Bed {
         found
     }
 
+    /// The history's popover once drawn at the height the shell last gave
+    /// it since it opened. Its bottom sits on the bar's: a line taken out
+    /// brings its top down, and a place read before the shell committed
+    /// that (a loaded machine) was the old one, a click there outside it,
+    /// which closed it (#1037).
+    fn settled_history(&mut self) -> anyhow::Result<Rect> {
+        let log = self.log();
+        let opened = log.rfind("a popover opens item=Notifications").unwrap_or(0);
+        let height: Option<i32> = log[opened..]
+            .lines()
+            .rev()
+            .filter_map(|l| l.split("the popover's size changes height=").nth(1))
+            .next()
+            .and_then(|h| h.trim().parse().ok());
+        let drawn = self.hp.dispatch_until(WAIT, |hp| {
+            let drawn = common::drawn_popovers(hp);
+            drawn.len() == 1 && height.is_none_or(|h| drawn[0].height == h)
+        })?;
+        anyhow::ensure!(
+            drawn,
+            "the history is not drawn {height:?} high: {:?}",
+            common::drawn_popovers(&self.hp)
+        );
+        Ok(common::drawn_popovers(&self.hp)[0])
+    }
+
     /// Where `name` (`Clear`, `Switch`, `Item(3)`, `Close(3)`…) is on the
-    /// screen, as the kit's dump last placed it.
-    pub(super) fn history_item(&self, name: &str) -> anyhow::Result<(f64, f64)> {
+    /// screen, as the kit's dump last placed it, on the history drawn at
+    /// its last size.
+    pub(super) fn history_item(&mut self, name: &str) -> anyhow::Result<(f64, f64)> {
         let at = self
             .history_places()
             .into_iter()
             .find(|(who, _)| who == name)
             .map(|(_, at)| at)
             .ok_or_else(|| anyhow::anyhow!("no {name} in the kit's dump"))?;
-        let popover = self.history();
+        let popover = self.settled_history()?;
         Ok((f64::from(popover.x) + at.0, f64::from(popover.y) + at.1))
     }
 
