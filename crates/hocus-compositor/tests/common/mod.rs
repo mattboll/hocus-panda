@@ -235,75 +235,12 @@ pub fn shell_script(
 pub const DAEMON_WAIT: Duration = Duration::from_secs(30);
 
 /// A D-Bus daemon of the test's own, its socket `bus` in `dir` (its
-/// configuration beside it), and its address, once it takes connections.
-/// The services of a `services` folder in `dir`, if there is one, are
-/// activatable there (a name that a call would start: #957's KDE Connect).
-///
-/// Its socket's file comes as the daemon binds it, a moment before it
-/// listens: a connection then is refused. It prints its address
-/// (`--print-address`) once it listens, which this waits for.
+/// configuration beside it), and its address, once it takes connections;
+/// it ends with the test's process however that ends (#1039). The
+/// services of a `services` folder in `dir`, if there is one, are
+/// activatable there (hocus-day's `fakes/bus.rs`).
 pub fn private_bus(dir: &Path) -> anyhow::Result<(std::process::Child, String)> {
-    use std::{
-        io::BufRead,
-        process::{Command, Stdio},
-    };
-    let socket = dir.join("bus");
-    let config = dir.join("bus.conf");
-    let services = dir.join("services");
-    let services = if services.is_dir() {
-        format!("<servicedir>{}</servicedir>", services.display())
-    } else {
-        String::new()
-    };
-    std::fs::write(
-        &config,
-        format!(
-            "<!DOCTYPE busconfig PUBLIC \"-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN\" \
-             \"http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd\">\n\
-             <busconfig><type>session</type><listen>unix:path={}</listen>{services}\
-             <policy context=\"default\"><allow send_destination=\"*\"/>\
-             <allow receive_sender=\"*\"/><allow own=\"*\"/></policy></busconfig>\n",
-            socket.display()
-        ),
-    )?;
-    let mut bus = Command::new("dbus-daemon")
-        .arg(format!("--config-file={}", config.display()))
-        .args(["--nofork", "--print-address=1"])
-        .env_clear()
-        .env("PATH", "/usr/bin:/bin")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .context("dbus-daemon")?;
-    let out = bus.stdout.take().context("dbus-daemon's output")?;
-    // Read off the test's thread: a daemon that hangs fails the test
-    // after a while rather than holding it.
-    let (said, heard) = mpsc::channel();
-    std::thread::spawn(move || {
-        let mut line = String::new();
-        let read = std::io::BufReader::new(out).read_line(&mut line);
-        let _ = said.send(read.map(|_| line));
-    });
-    let address = match heard.recv_timeout(DAEMON_WAIT) {
-        Ok(Ok(line)) if !line.trim().is_empty() => line.trim().to_owned(),
-        Ok(read) => {
-            let _ = bus.kill();
-            let _ = bus.wait();
-            anyhow::bail!("dbus-daemon ended without listening: {read:?}");
-        }
-        Err(_) => {
-            let _ = bus.kill();
-            let _ = bus.wait();
-            anyhow::bail!("dbus-daemon did not listen within {DAEMON_WAIT:?}");
-        }
-    };
-    anyhow::ensure!(
-        address.contains(&socket.display().to_string()),
-        "dbus-daemon listens at {address}, not {}",
-        socket.display()
-    );
-    Ok((bus, format!("unix:path={}", socket.display())))
+    Ok(crate::day_fakes::bus::start(dir)?)
 }
 
 /// Waits until the Unix socket at `path` takes connections, as a daemon's
