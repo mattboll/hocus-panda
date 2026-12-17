@@ -3,8 +3,10 @@
 //!
 //! - **The full form's group**, 14 px under Today (or where it would be),
 //!   the agents' group under it (`crate::column`): an 18 px header, "À
-//!   FAIRE" (Manrope 700, 11.5 px, spaced 0.1 em, `text.dim`) and on its
-//!   right the `+` (22 × 18, radius 6, its
+//!   FAIRE" (Manrope 700, 11.5 px, spaced 0.1 em, `text.dim`), a button
+//!   opening the tasks' popover (#1043), lit `0.06` under the pointer and
+//!   `0.08` while the popover it opened shows, and on its right the `+`
+//!   (22 × 18, radius 6, its
 //!   14 px plus `text.dim`, lit `0.06` under the pointer); a line per
 //!   task, at most 3 (fewer on a short bar, once Today gave way: the
 //!   column's room, as tall as the lines are): its 14 px box (radius 4, a
@@ -197,6 +199,20 @@ struct Laid {
 /// The group's `+`, from the group's top left.
 fn add_rect() -> Rectangle {
     Rectangle::new(Point::new(WIDTH + ADD_OUT - ADD.width, 0.0), ADD)
+}
+
+/// The header's button (#1043): its spaced label, 6 px past it each
+/// side as "+ N autres", the header's 18 px.
+fn header_rect(words: Words) -> Rectangle {
+    let label: f32 = words
+        .header()
+        .chars()
+        .map(|ch| kit::measure(&ch.to_string(), LABEL, MANROPE_BOLD) + LABEL_SPACING)
+        .sum();
+    Rectangle::new(
+        Point::new(-MORE_OUT, 0.0),
+        Size::new((label - LABEL_SPACING).max(0.0) + 2.0 * MORE_OUT, HEADER),
+    )
 }
 
 /// A line's box's button, its line from `top`.
@@ -1295,7 +1311,12 @@ impl Group {
                 (Item::DayLater, at(card.later)),
             ];
         }
-        let mut items = vec![(Item::TaskAdd, at(add_rect()))];
+        // The header opens the popover, on any desktop: "Tout" is there
+        // when the project's own tasks are few or none (#1043).
+        let mut items = vec![
+            (Item::Tasks, at(header_rect(self.words))),
+            (Item::TaskAdd, at(add_rect())),
+        ];
         let boxes = laid.rows.iter().filter(|r| r.acts());
         for (slot, row) in (0..=u8::MAX).zip(boxes) {
             items.push((Item::Task(slot), at(button_rect(row.top))));
@@ -1832,7 +1853,19 @@ impl Group {
             crate::setup::card::draw(f, card, words, o, lit, alpha);
             return;
         }
-        // The header: its label, spaced, and the `+`.
+        // The header: its button, its label, spaced, and the `+`.
+        let open = popover::with(|c| c.shows(&self.bar, Item::Tasks));
+        let lit = match (open, hover == Some(Item::Tasks)) {
+            (true, _) => Some(OPEN),
+            (false, true) => Some(HOVER),
+            (false, false) => None,
+        };
+        if let Some(lit) = lit {
+            f.fill(
+                &kit::rounded(at(header_rect(self.words)), BUTTON_RADIUS),
+                faded(lit.get(), alpha),
+            );
+        }
         let mut x = o.x;
         for ch in self.words.header().chars() {
             let ch = ch.to_string();
@@ -2128,6 +2161,9 @@ impl Items for Group {
                     let state = on.map(|a| self.words.agent_on_it(a)).unwrap_or_default();
                     Control::new(item, rect, Role::Button, name, PANDA / 2.0)
                         .node(|n| n.describe(state))
+                }
+                Item::Tasks if self.alone() == Some(Form::Full) => {
+                    Control::new(item, rect, Role::Button, said.open_tasks(), BUTTON_RADIUS)
                 }
                 Item::Tasks => {
                     Control::new(item, rect, Role::Button, said.tasks(open), MINI_RADIUS)
