@@ -11,6 +11,7 @@
 //! covered whole on its own (#1023).
 
 use crate::common;
+use common::id_of;
 
 use std::{
     path::Path,
@@ -526,14 +527,6 @@ fn covered(
     anyhow::ensure!(unseen, "the window under was never judged covered");
     common::at_rest(hp)?;
     Ok((under, over, under_id))
-}
-
-fn id_of(hp: &Headless, app_id: &str) -> anyhow::Result<WindowId> {
-    hp.all_windows()
-        .into_iter()
-        .find(|w| w.1.as_deref() == Some(app_id))
-        .map(|w| w.0)
-        .ok_or_else(|| anyhow::anyhow!("no window {app_id}"))
 }
 
 /// A window covered whole, drawing something new 60 times a second (a

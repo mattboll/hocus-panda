@@ -635,13 +635,7 @@ fn under_row<'a>(
         let target = Target::Panda(key.clone());
         let press = button(drawing)
             .padding(0)
-            .style(|_, status| {
-                if style::lit(status) {
-                    style::hovered(HOVER.get(), AGENT_PANDA / 2.0)
-                } else {
-                    style::clear()
-                }
-            })
+            .style(|_, status| style::hover(status, HOVER.get(), AGENT_PANDA / 2.0))
             .on_press(Msg::Act(target.clone()));
         let described = words.agent_on_it(&on);
         let panda = control(press, target.id(), Role::Button, words.go_to_agent(&on))
@@ -1148,13 +1142,7 @@ fn content<'a>(
             plus(f, Rectangle::new(Point::ORIGIN, s), false, 1.0);
         }))
         .padding(0)
-        .style(|_, status| {
-            if style::lit(status) {
-                style::hovered(HOVER.get(), ADD_RADIUS)
-            } else {
-                style::clear()
-            }
-        })
+        .style(|_, status| style::hover(status, HOVER.get(), ADD_RADIUS))
         .on_press(Msg::Act(Target::Add)),
         Target::Add.id(),
         Role::Button,
@@ -1672,13 +1660,7 @@ fn detail_link<'a>(
 ) -> El<'a> {
     let pressed = button(said(text, DETAIL_TEXT, font, LINK.get()))
         .padding(0)
-        .style(|_, status| {
-            if style::lit(status) {
-                style::hovered(HOVER.get(), 3.0)
-            } else {
-                style::clear()
-            }
-        })
+        .style(|_, status| style::hover(status, HOVER.get(), 3.0))
         .on_press(msg.clone());
     control(pressed, target.id(), Role::Button, name)
         .focus(focus == Some(&target), Msg::Focus(target), 3.0)
@@ -1758,13 +1740,7 @@ fn deleted_of<'a>(words: Words, line: &tasks::Line, focus: Option<&Target>, heig
     let target = Target::Undo(line.key.clone());
     let undo = button(said(words.undo(), LINE_TEXT, MANROPE_BOLD, LINK.get()))
         .padding([0.0, 4.0])
-        .style(|_, status| {
-            if style::lit(status) {
-                style::hovered(HOVER.get(), 4.0)
-            } else {
-                style::clear()
-            }
-        })
+        .style(|_, status| style::hover(status, HOVER.get(), 4.0))
         .on_press(Msg::Undo(Some(line.key.clone())));
     let undo = control(undo, target.id(), Role::Button, words.undo())
         .focus(focus == Some(&target), Msg::Focus(target), 4.0)
@@ -1786,13 +1762,7 @@ fn done_of<'a>(said_n: String, done: &[hocus_day::model::Task], focus: Option<&T
     let toggle = button(said(said_n.clone(), MORE_TEXT, MANROPE, DIM.get()))
         .padding([0.0, BUTTON_OUT])
         .height(MORE)
-        .style(|_, status| {
-            if style::lit(status) {
-                style::hovered(HOVER.get(), BOX_HOVER_RADIUS)
-            } else {
-                style::clear()
-            }
-        })
+        .style(|_, status| style::hover(status, HOVER.get(), BOX_HOVER_RADIUS))
         .on_press(Msg::Done);
     let toggle = control(toggle, Target::Done.id(), Role::Button, said_n)
         .focus(
@@ -1808,13 +1778,7 @@ fn done_of<'a>(said_n: String, done: &[hocus_day::model::Task], focus: Option<&T
             tick_box(f, Rectangle::new(Point::ORIGIN, s), true, false, 1.0);
         }))
         .padding(0)
-        .style(|_, status| {
-            if style::lit(status) {
-                style::hovered(HOVER.get(), BOX_HOVER_RADIUS)
-            } else {
-                style::clear()
-            }
-        })
+        .style(|_, status| style::hover(status, HOVER.get(), BOX_HOVER_RADIUS))
         .on_press(Msg::Untick(task.id.clone()));
         let tick = control(tick, target.id(), Role::CheckBox, task.title.clone())
             .node(|n| n.checked(true))

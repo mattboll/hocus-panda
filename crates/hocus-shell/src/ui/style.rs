@@ -95,6 +95,16 @@ pub fn hovered(fill: Color, radius: f32) -> button::Style {
     }
 }
 
+/// A button that draws nothing of its own but `fill` (as [`hovered`])
+/// under the pointer.
+pub fn hover(status: button::Status, fill: Color, radius: f32) -> button::Style {
+    if lit(status) {
+        hovered(fill, radius)
+    } else {
+        clear()
+    }
+}
+
 /// A list's scrollbar: a thumb `width` wide, no rail.
 pub fn scrollbar(width: f32) -> scrollable::Style {
     scrollbar_in(width, THUMB.get())
