@@ -950,6 +950,19 @@ impl Headless {
         self.app.state.mcp_shown()
     }
 
+    /// The names of the agents' seats, whether a connection holds them or
+    /// they rest (docs/design/mcp.md, "A seat of its own").
+    pub fn agent_seats(&self) -> Vec<String> {
+        self.app
+            .state
+            .mcp
+            .seats
+            .list
+            .iter()
+            .map(|s| s.seat.name().to_owned())
+            .collect()
+    }
+
     /// The task each agent known works on, as the shell is told it.
     pub fn agents_on_tasks(&self) -> Vec<(u64, String)> {
         self.app.state.agents_on_tasks()

@@ -373,6 +373,9 @@ impl State {
         // The halo, its reminder, the peek and the rows' pandas (6.16,
         // halo.rs).
         if self.agents_config_changed(&new.agents) {
+            // An agent added gets its seat now, before the applications
+            // started after (#1047).
+            self.mcp_seats_from_config();
             followed.push("[agents]");
         }
         // Idleness, locking, sleeping, the lid, the power button and the

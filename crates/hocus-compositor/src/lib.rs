@@ -300,6 +300,9 @@ fn start(options: Options) -> anyhow::Result<Started> {
         options.config,
         nested,
     )?;
+    // The agents' seats before any application: GTK takes only those
+    // there when it starts (#1047).
+    state.mcp_seats_from_config();
     socket::insert(&event_loop.handle(), socket, display)?;
     state.shell.program = options.shell;
     let system_bus = match (options.system_bus.clone(), &options.backend) {

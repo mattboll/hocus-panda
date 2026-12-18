@@ -38,7 +38,7 @@ use smithay::{
     wayland::seat::WaylandFocus,
 };
 
-use crate::{State, focus::KeyboardFocus, model::WindowId};
+use crate::{State, config::McpAccess, focus::KeyboardFocus, model::WindowId};
 
 /// Evdev codes are offset by 8 in XKB.
 const XKB_OFFSET: u32 = 8;
@@ -133,17 +133,33 @@ fn char_keysym(c: char) -> Keysym {
 }
 
 impl State {
+    /// The seat of each agent the configuration lets click and type, made
+    /// resting if it has none yet: as the compositor starts, before any
+    /// application, and as the file is read again for an agent added.
+    /// GTK, 3 and 4, takes only the seats there when it starts (#1047): a
+    /// seat made at the agent's first connection never reached an
+    /// application started before. An agent removed leaves its seat
+    /// resting: a seat is never taken away.
+    pub(crate) fn mcp_seats_from_config(&mut self) {
+        let named: Vec<String> = self
+            .config
+            .agents
+            .mcp
+            .iter()
+            .filter(|a| a.access == McpAccess::Act && a.input)
+            .map(|a| a.name.clone())
+            .collect();
+        for agent in named {
+            if !self.mcp.seats.list.iter().any(|s| s.agent == agent) {
+                self.mcp_seat_new(None, &agent);
+            }
+        }
+    }
+
     /// Connection `session` of `agent` gets a seat of its own: one of the
-    /// agent's no connection holds, else a new one.
+    /// agent's no connection holds (made as the compositor started, or
+    /// left by its last connection), else a new one.
     pub(crate) fn mcp_seat_join(&mut self, session: u64, agent: &str) {
-        let names = self.config.xkb_names();
-        let xkb = XkbConfig {
-            model: &names.model,
-            layout: &names.layout,
-            variant: &names.variant,
-            options: (!names.options.is_empty()).then(|| names.options.clone()),
-            ..XkbConfig::default()
-        };
         if let Some(rested) = self
             .mcp
             .seats
@@ -154,6 +170,14 @@ impl State {
             rested.session = Some(session);
             rested.since = Instant::now();
             let keyboard = rested.seat.get_keyboard();
+            let names = self.config.xkb_names();
+            let xkb = XkbConfig {
+                model: &names.model,
+                layout: &names.layout,
+                variant: &names.variant,
+                options: (!names.options.is_empty()).then(|| names.options.clone()),
+                ..XkbConfig::default()
+            };
             if let Some(keyboard) = keyboard
                 && let Err(err) = keyboard.set_xkb_config(self, xkb)
             {
@@ -162,6 +186,19 @@ impl State {
             tracing::info!(agent, session, "an MCP agent's seat, again");
             return;
         }
+        self.mcp_seat_new(Some(session), agent);
+    }
+
+    /// A new seat for `agent`, held by `session` or resting.
+    fn mcp_seat_new(&mut self, session: Option<u64>, agent: &str) {
+        let names = self.config.xkb_names();
+        let xkb = XkbConfig {
+            model: &names.model,
+            layout: &names.layout,
+            variant: &names.variant,
+            options: (!names.options.is_empty()).then(|| names.options.clone()),
+            ..XkbConfig::default()
+        };
         let mut name = format!("agent-{agent}");
         while self.mcp.seats.list.iter().any(|s| s.seat.name() == name) {
             self.mcp.seats.next += 1;
@@ -177,9 +214,9 @@ impl State {
             tracing::warn!(?err, agent, "an agent's seat has no keyboard");
         }
         seat.add_pointer();
-        tracing::info!(agent, session, "an MCP agent's seat");
+        tracing::info!(agent, ?session, "an MCP agent's seat");
         self.mcp.seats.list.push(AgentSeat {
-            session: Some(session),
+            session,
             agent: agent.to_owned(),
             seat,
             since: Instant::now(),
