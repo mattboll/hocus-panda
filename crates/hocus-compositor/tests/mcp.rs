@@ -696,6 +696,17 @@ fn acted(
     app_id: &'static str,
     secret: bool,
 ) -> anyhow::Result<(u64, common::ClientHandle)> {
+    acted_as(hp, app_id, secret, false)
+}
+
+/// The same, taking only the seats there when it starts when
+/// `first_seats`, as GTK does (#1047).
+fn acted_as(
+    hp: &mut Headless,
+    app_id: &'static str,
+    secret: bool,
+    first_seats: bool,
+) -> anyhow::Result<(u64, common::ClientHandle)> {
     let (_, handle) = common::open_showing(
         hp,
         app_id,
@@ -703,6 +714,7 @@ fn acted(
             app_id,
             size: (400, 300),
             secret,
+            first_seats,
         },
     )?;
     let id = hp
@@ -777,6 +789,78 @@ fn a_click_lands_through_the_agents_seat_and_the_users_focus_stays() -> anyhow::
     assert_eq!(result["isError"], true, "{result}");
     assert!(text(&result).contains("apps"), "{result}");
     assert_eq!(common::rect_of(&bed.hp, "foot"), Some(rect));
+    Ok(())
+}
+
+/// GTK, 3 and 4, takes only the seats there when it starts: the agent's
+/// seat is made as the compositor starts, before any application, so one
+/// started before the agent connects takes it (#1047).
+#[test]
+fn an_application_started_before_the_agent_takes_its_seat() -> anyhow::Result<()> {
+    let mut bed = bed_with(false, IN_APPS)?;
+    // There before any connection.
+    assert_eq!(bed.hp.agent_seats(), vec![AGENT_SEAT.to_owned()]);
+    let (id, handle) = acted_as(&mut bed.hp, "acted", false, true)?;
+    let mut agent = mcp(&bed.hp, "Claude")?;
+    let result = agent.tool(
+        &mut bed.hp,
+        "click",
+        json!({ "window": id, "x": 40, "y": 30, "intent": "Clique dans la fenêtre" }),
+    )?;
+    assert_eq!(result["isError"], false, "{result}");
+    let mut got = Vec::new();
+    let pressed = bed.hp.dispatch_until(WAIT, |_| {
+        seated(&handle, AGENT_SEAT, &mut got);
+        got.contains(&common::Seated::Press(0x110))
+    })?;
+    anyhow::ensure!(pressed, "no press on the agent's seat: {got:?}");
+    // The same seat, not a second one.
+    assert_eq!(bed.hp.agent_seats(), vec![AGENT_SEAT.to_owned()]);
+    Ok(())
+}
+
+/// An agent added to the file gets its seat as the file is read again:
+/// an application started after takes it, one started before is refused,
+/// told to restart once (#1047).
+#[test]
+fn an_agent_added_gets_its_seat_and_an_older_application_is_told_to_restart() -> anyhow::Result<()>
+{
+    let mut bed = bed_with(
+        false,
+        "[keyboard]\nlayouts = [\"us\"]\n\n[agents]\nshow-before-ms = 0\n",
+    )?;
+    assert!(bed.hp.agent_seats().is_empty());
+    let (early, _early) = acted_as(&mut bed.hp, "acted-early", false, true)?;
+    std::fs::write(&bed.file, IN_APPS)?;
+    let made = bed
+        .hp
+        .dispatch_until(WAIT, |hp| hp.agent_seats() == [AGENT_SEAT])?;
+    anyhow::ensure!(
+        made,
+        "no seat for the agent added: {:?}",
+        bed.hp.agent_seats()
+    );
+    let (late, handle) = acted_as(&mut bed.hp, "acted-late", false, true)?;
+    let mut agent = mcp(&bed.hp, "Claude")?;
+    let result = agent.tool(
+        &mut bed.hp,
+        "click",
+        json!({ "window": late, "x": 40, "y": 30, "intent": "Clique dans la fenêtre" }),
+    )?;
+    assert_eq!(result["isError"], false, "{result}");
+    let mut got = Vec::new();
+    let pressed = bed.hp.dispatch_until(WAIT, |_| {
+        seated(&handle, AGENT_SEAT, &mut got);
+        got.contains(&common::Seated::Press(0x110))
+    })?;
+    anyhow::ensure!(pressed, "no press on the agent's seat: {got:?}");
+    let result = agent.tool(
+        &mut bed.hp,
+        "click",
+        json!({ "window": early, "x": 40, "y": 30, "intent": "Clique dans la fenêtre" }),
+    )?;
+    assert_eq!(result["isError"], true, "{result}");
+    assert!(text(&result).contains("restart it once"), "{result}");
     Ok(())
 }
 

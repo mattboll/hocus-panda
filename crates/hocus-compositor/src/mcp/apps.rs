@@ -575,8 +575,9 @@ impl State {
             return self.mcp_done(
                 &waiting,
                 Err(
-                    "the window's application did not take the agent's seat: it handles the \
-                     first seat alone, and only the user's input reaches it"
+                    "the window's application did not take the agent's seat: it was started \
+                     before the agent's seat existed, and takes only the seats there when it \
+                     starts; restart it once and the agent can act in it"
                         .into(),
                 ),
             );

@@ -169,24 +169,34 @@ a capture, as in the user's own).
 | `capture` | `window` | a PNG of it, its logical size and scale |
 | `accessibility_tree` | `window` | its elements, as below |
 
-**A seat of its own.** Each connection of an agent the file names gets a
-`wl_seat` of its own, `agent-NAME`, with a pointer and a keyboard (the
-user's layouts, the one in use): its clicks and keys reach the window
-asked, even under another, while the user's pointer, keyboard focus and
-stacking stay as they are; nothing comes forward for it. Its keyboard
-follows its clicks. The keys it types go to that window alone, never to
-the desktop's shortcuts (the stop key among them). It works on a desktop
-no screen shows too: while it acted on a window there in the last 10 s
-the window gets a frame callback 10 times a second, and a capture of it
-wakes it first and waits for it to draw (200 ms at most). The seat rests
-when the connection ends (no focus, no pointer drawn) and the agent's next
-connection takes it again; it is never taken away, since applications
-still ask its pointer's cursor shape after, which ended the session.
-Limits: an application must take every seat (GTK
-and Qt do): one that has not taken the agent's 2 s after it came is
-refused, saying so; X11 windows are refused, saying so; an agent's click
-never starts a move or a resize, nor grabs a menu; its seat's selection
-and cursor shapes are its own (never the clipboard's history).
+**A seat of its own.** Each agent the file names with `act` and `input`
+has a `wl_seat` of its own, `agent-NAME`, with a pointer and a keyboard
+(the user's layouts, the one in use). It is made as the compositor
+starts, before any application, and for an agent added later as the file
+is read again: GTK, 3 and 4, takes only the seats there when the
+application starts, so a seat made at the agent's first connection never
+reached an application already running (#1047). Each connection of the
+agent takes it (another agent the file names gets one as it connects):
+its clicks and keys reach the window asked, even under another, while
+the user's pointer, keyboard focus and stacking stay as they are;
+nothing comes forward for it. Its keyboard follows its clicks. The keys
+it types go to that window alone, never to the desktop's shortcuts (the
+stop key among them). It works on a desktop no screen shows too: while
+it acted on a window there in the last 10 s the window gets a frame
+callback 10 times a second, and a capture of it wakes it first and waits
+for it to draw (200 ms at most). The seat rests until a connection takes
+it and after the connection ends (no focus, no pointer drawn), and the
+agent's next connection takes it again; it is never taken away, since
+applications still ask its pointer's cursor shape after, which ended the
+session: an agent removed from the file leaves its seat resting.
+Limits: an application must take the agent's seat, and GTK takes only
+the seats there when it starts: one that has not taken it 2 s after the
+call is refused, saying it was started before the agent's seat existed
+and must be restarted once (an application already running when the
+agent was added to the file); X11 windows are refused, saying so; an
+agent's click never starts a move or a resize, nor grabs a menu; its
+seat's selection and cursor shapes are its own (never the clipboard's
+history).
 
 **Trees** (`accessibility_tree`, and `click`/`scroll`/`wait_for` by
 `label`): what the window's application tells screen readers over
@@ -477,7 +487,10 @@ not name has no row. Undo applies
 to a request's actions as they were left: a window moved since by the
 user goes back too, a window closed since is skipped. Settings' undo
 writes the file as the Settings would; the Settings' recent changes do
-not list an agent's.
+not list an agent's. An application started before its agent's seat
+existed (running when the agent was added to the file) never takes it:
+the agent cannot click or type there until it is restarted once
+(#1047).
 
 ## As built (2026-11-12, lot A)
 

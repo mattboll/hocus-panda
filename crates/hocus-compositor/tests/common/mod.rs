@@ -421,11 +421,14 @@ pub enum Shows {
     /// keyboard, and a text input on each (enabled as it takes that seat's
     /// keyboard, for a password when `secret`), and says what each seat
     /// gives it, by the seat's name ([`Event::OnSeat`]), as an MCP agent's
-    /// seat reaches an application (docs/design/mcp.md).
+    /// seat reaches an application (docs/design/mcp.md). With
+    /// `first_seats`, only the seats there when it starts, as GTK 3 and
+    /// 4 do (#1047); else every seat, as it comes.
     Acted {
         app_id: &'static str,
         size: (u32, u32),
         secret: bool,
+        first_seats: bool,
     },
     /// An xdg toplevel of this size that says what its pointer gets:
     /// [`Event::Pointer`].
@@ -782,6 +785,7 @@ fn run_client(
         pointing: false,
         linking: None,
         acted: None,
+        first_seats: None,
         moving: None,
         dragging: None,
         drag: None,
@@ -868,6 +872,7 @@ fn run_client(
             app_id,
             size,
             secret,
+            first_seats,
         }) => {
             let xdg = client.xdg.as_ref().context("no xdg_wm_base")?;
             let surface = client.compositor.create_surface(&qh);
@@ -877,6 +882,9 @@ fn run_client(
             client.size = size;
             client.window = Some(window);
             client.acted = Some(secret);
+            if first_seats {
+                client.first_seats = Some(client.seats.seats().collect());
+            }
             client.text_inputs = globals
                 .bind::<ZwpTextInputManagerV3, _, _>(&qh, 1..=1, ())
                 .ok();
@@ -1332,6 +1340,9 @@ struct Client {
     /// An acted client's, and whether its text inputs take a password
     /// ([`Shows::Acted`]).
     acted: Option<bool>,
+    /// The only seats an acted client takes: those there when it started
+    /// ([`Shows::Acted`]'s `first_seats`).
+    first_seats: Option<Vec<wl_seat::WlSeat>>,
     /// Moves itself ([`Shows::Moving`]): the left press's serial, until
     /// the motion after it asks for the move.
     moving: Option<Option<u32>>,
@@ -1758,6 +1769,13 @@ impl SeatHandler for Client {
         capability: Capability,
     ) {
         if let Some(secret) = self.acted {
+            if self
+                .first_seats
+                .as_ref()
+                .is_some_and(|first| !first.contains(&seat))
+            {
+                return;
+            }
             let name = self
                 .seats
                 .info(&seat)
