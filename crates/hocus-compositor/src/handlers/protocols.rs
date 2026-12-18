@@ -24,8 +24,11 @@ use smithay::{
     },
 };
 
+use hocus_agents::LinkHere;
+
 use crate::{
     State,
+    model::WindowId,
     state::{TokenFrom, TokenMade, UserInput},
     windows::Activated,
 };
@@ -332,6 +335,110 @@ impl State {
         self.keep_token(token.clone(), true, from);
         self.opening("xdg-open's token");
         format!("{token}\n")
+    }
+
+    /// The relay asks where a web address opened with the default
+    /// browser `app` goes (#1014): to a window of that browser on the
+    /// desktop shown (the focused window's screen's, every screen's when
+    /// they are linked, the focused screen first), focused if it is not
+    /// the browser's window focused last, so that the browser opens the
+    /// tab there; with none here and the browser running, a new window;
+    /// else as `xdg-open` would. Only within [`RELAYED_WITHIN`] of the
+    /// user's last click or key: a link nobody clicked takes no focus.
+    pub fn link_here(&mut self, pid: Option<u32>, app: &str, address: &str) -> LinkHere {
+        let (answer, case, window) = self.where_a_link_goes(app, address);
+        tracing::info!(
+            ?pid,
+            app,
+            case,
+            window = window.map(|w| w.0),
+            "a link sent here"
+        );
+        answer
+    }
+
+    fn where_a_link_goes(
+        &mut self,
+        app: &str,
+        address: &str,
+    ) -> (LinkHere, &'static str, Option<WindowId>) {
+        let now: std::time::Duration = self.clock.now().into();
+        let recent = self
+            .pointer
+            .last_input_at
+            .is_some_and(|at| now.saturating_sub(at) < RELAYED_WITHIN);
+        if !recent {
+            return (
+                LinkHere::AsBefore,
+                "as before: no click or key in the last 2 s",
+                None,
+            );
+        }
+        let Some(browser) = crate::browsers::of_app(app) else {
+            return (
+                LinkHere::AsBefore,
+                "as before: not a browser it knows",
+                None,
+            );
+        };
+        let of_browser = |id: &WindowId| {
+            self.windows
+                .get(id)
+                .and_then(|m| crate::windows::app_id(&m.window))
+                .and_then(|a| crate::browsers::of_app(&a))
+                == Some(browser)
+        };
+        // The browser's windows, the one focused last first.
+        let windows: Vec<WindowId> = self
+            .model
+            .recent()
+            .iter()
+            .copied()
+            .filter(of_browser)
+            .collect();
+        let Some(&last) = windows.first() else {
+            return (
+                LinkHere::AsBefore,
+                "as before: the browser does not run",
+                None,
+            );
+        };
+        let focused_screen = self
+            .model
+            .focused()
+            .and_then(|id| self.output_of(id))
+            .or_else(|| self.output_under_pointer());
+        let screens = focused_screen
+            .map(|o| self.switching_with(&o))
+            .unwrap_or_default();
+        let here = windows
+            .iter()
+            .copied()
+            .filter(|id| self.on_current_desktop(*id) || self.model.is_everywhere(*id))
+            .filter_map(|id| {
+                let screen = self.output_of(id)?;
+                Some((screens.iter().position(|s| *s == screen)?, id))
+            })
+            // The focused screen first; on one screen, the window focused
+            // last (the list's order, which `min_by_key` keeps).
+            .min_by_key(|(screen, _)| *screen)
+            .map(|(_, id)| id);
+        match here {
+            Some(id) => {
+                if id != last {
+                    self.bring(id);
+                }
+                (LinkHere::Here, "a window here", Some(id))
+            }
+            None => (
+                LinkHere::NewWindow(crate::browsers::new_window_args(
+                    browser.kind,
+                    &[address.to_owned()],
+                )),
+                "a new window here",
+                None,
+            ),
+        }
     }
 }
 delegate_xdg_activation!(State);

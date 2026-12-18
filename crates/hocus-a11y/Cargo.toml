@@ -21,7 +21,15 @@ tracing.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+# The tests' private bus ends with their process (hocus-day's
+# tests/fakes/bus.rs, #1039): prctl and close_range.
+libc.workspace = true
 
 [[test]]
 name = "main"
 path = "tests/main.rs"
+
+# libc is used by hocus-day's tests/fakes/bus.rs, a module of the tests
+# here by `#[path]`: outside this crate, where cargo machete does not look.
+[package.metadata.cargo-machete]
+ignored = ["libc"]

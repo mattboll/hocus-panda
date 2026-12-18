@@ -160,7 +160,7 @@ group where it is.
 | 2 | Next meeting | Card (Day.2, variant B): 6 px colour bar, title (bold, 1 line, ellipsis), `HH:MM · dans N min`; a click opens the meeting, a button joins its call. Hidden when nothing remains today (as built, Day.2) | 44 px |
 | — | In use | The sign of what uses the microphone, the camera or the screen, under the card (5.12, as built): a tile a kind in use; none when nothing is | 36 px |
 | 4 | Today | The events after the meeting card (Day.3, variant A): time, colour dot, title, as many as fit, then "+ N autres aujourd'hui" (as built, Day.3) | 18 px header + 20 px a line |
-| 5 | To do | Approved 2026-11-04 (issue #428, variant C; as built, Day.4): the open tasks of the board's tasks' column chosen in Day.1 (else the local list), in the column's order; an 18 px header, "À FAIRE" / "TO DO" (Manrope 700, 11.5 px, spaced 0.1 em, `text.dim`) and on its right the `+` (22 × 18, radius 6, a 14 px plus) that opens the field to add a task as the first line; up to 3 tasks on 22 px lines (fewer on a short bar once Today gave way, #599), each a 14 px box (radius 4, a 1.5 px `rgba(255,255,255,0.38)` border) in a 22 × 22 button and its title (13 px, wrapped onto 3 rows at most, 18 px apart, the line growing 18 px a row; past 3 rows the third ends with an ellipsis, the title whole in a tooltip after 600 ms; #792); a click ticks it (`#6CC287`, a dark check, the title struck through and `text.faint`), the line goes 1.5 s later, a second click within them unticks; a change refused says "Pas enregistré" for 3 s; past 3, "+ N autres" opens the tasks' popover (§9). No board and no local task: hidden; a board with nothing open: "Rien à faire." | 18 px + 22 px a line, 18 more a title's row past the first (+ 20 px for "+ N", + 30 px for the field, 19 more a row as its text wraps, 5 rows at most) |
+| 5 | To do | Approved 2026-11-04 (issue #428, variant C; as built, Day.4): the open tasks of the board's tasks' column chosen in Day.1 (else the local list), in the column's order; an 18 px header, "À FAIRE" / "TO DO" (Manrope 700, 11.5 px, spaced 0.1 em, `text.dim`), a button 6 px past its label each side (radius 6, lit `0.06` under the pointer, `0.08` while its popover shows) that opens the tasks' popover (§9) on any desktop, so that "Tout" is reached on a project's desktop with few or no tasks of its own (#1043; said "À faire, ouvrir la liste" / "To do, open the list"), and on its right the `+` (22 × 18, radius 6, a 14 px plus) that opens the field to add a task as the first line; up to 3 tasks on 22 px lines (fewer on a short bar once Today gave way, #599), each a 14 px box (radius 4, a 1.5 px `rgba(255,255,255,0.38)` border) in a 22 × 22 button and its title (13 px, wrapped onto 3 rows at most, 18 px apart, the line growing 18 px a row; past 3 rows the third ends with an ellipsis, the title whole in a tooltip after 600 ms; #792); a click ticks it (`#6CC287`, a dark check, the title struck through and `text.faint`), the line goes 1.5 s later, a second click within them unticks; a change refused says "Pas enregistré" for 3 s; past 3, "+ N autres" opens the tasks' popover (§9). No board and no local task: hidden; a board with nothing open: "Rien à faire." | 18 px + 22 px a line, 18 more a title's row past the first (+ 20 px for "+ N", + 30 px for the field, 19 more a row as its text wraps, 5 rows at most) |
 | 3 | Agents | Header: the secretary (§7 B, 4.6, variant B), her 56 px head (#649), `AGENTS` and the total over her line; "Sources" in her briefing. One 46 px row per agent (4.1, track 4 "the lines"; #649): its panda (42 px, §7 A), its name (its Claude Code session's own, given with `/rename`, else as herdr names it, else its project's folder; #886), and on its right what it does: how long it has worked ("12 min"), "t'attend", "bloqué", or, for the calm rows, a 9 px dot whose word shows on hover (#831): "à voir" (finished, not seen yet, green), "en fond" (seen, something it started still runs, blue) or "repos" (grey); waiting, stuck and to-see rows tinted; a waiting or stuck agent's row is a 68 px card with what it asks or why it failed (§7 A). Waiting first (the longest first), then stuck, to see, working, in the background, resting; at most 5 rows (fewer on a short bar, as many as fit: they give way last, #599), then "+ N au repos" (or "+ N autres"). A click on a row goes to the agent (§8). Before any tool is plugged in, a card proposes those found (4.0); with none followed and none to propose, the group does not show (variant B) | 66 px + 46 px a row, 68 px a card (+ 20 px for the rest) |
 | 6 | Spacer | Takes what is left | flexible |
 | — | Windows | The windows of the screen's current desktop (#604, as built): the focused one first, then by most recent focus, at most 3 on 30 px lines (its icon, its title, a ✕ that asks it to close), the focused one lit; past 3, "+ N autres" opens the overview (windows.md §12b); none without a window; in the spacer's room only, 14 px over the desktops; `[panel] windows = false` hides it | 30 px a line (+ 20 px for "+ N") |
@@ -569,8 +569,13 @@ moving part is a group of the still drawing that a frame transforms.
 - **A, a panda per state** (in the agents' rows, 42 px; 4.1, #649):
   working (at its laptop), waiting (holds out its hat, ear radiating),
   finished (arms up), stuck (smoking ears), resting (asleep, at 55 %). On
-  a change, the changed agent's panda hops once (650 ms: 4 px up, down,
-  2 px up, down) and plays its mood. A waiting or stuck agent's row is a
+  a change, the changed agent's panda goes from its mood to the new one
+  on its cut-out rig (#946 pass 2, approved 2026-12-09): it hops (4 px up
+  then 2 px, as gravity and a bounce; done jumps higher, twice), stuck
+  flinches and sags instead, resting breathes out and falls asleep
+  instead; its expression swaps behind a blink, its arms and its hat
+  travel on arcs, its props leave and come, then its props play their
+  burst; 3.2 to 3.7 s, 5.2 s into resting, then it is still. A waiting or stuck agent's row is a
   **card** (68 px, radius 9; level C of the #649 mockup): its panda 60 px,
   2 px in, 8 px before its name (13.5 px) over the state's word (12 px,
   700, the state's colour) over what it asks or why it failed (11.5 px,
@@ -633,7 +638,8 @@ moving part is a group of the still drawing that a frame transforms.
     or a shell on the CPU: it fades in and out in place, without sliding.
   - **A click** on it (panda or bubble) goes to the agent (§8), the streak
     from the panda, and it goes back at once.
-  - Several at once: the latest replaces the one out; it never stacks.
+  - Several at once: in turn, the next once the one out is back (#946);
+    it never stacks.
   - Nothing is drawn at rest: it is a surface of the shell's above the
     windows, beside each bar, taking the pointer only where it draws, and
     gone once back.
@@ -2096,7 +2102,8 @@ bar's items", below).
    moves, and only then; `parts::moving_lit` for both, a chevron turning
    in a button; `ui::moved` to draw a control moved by an offset of the
    moment, a field shaking at a wrong password, laid out and hit where it
-   rests). Text that may hold a secret (what an agent's
+   rests; `ui::month` for a month's days, the calendar's grid and a
+   picker's, laid out at sizes of its own). Text that may hold a secret (what an agent's
    tool said) is drawn and kept out of the dump (`ui::unsaid`). A
    scrollable lays its content out as wide as its viewport at least:
    rows of a width of their own go in a container. A surface whose parts a layout of its own places (the
@@ -2936,9 +2943,11 @@ issue #388): it stays out 8 s, and also comes out when an agent finishes.
   with otherwise (answered, working again; a finished one seen; its window
   getting the keyboard), as the halo ends: the bubble would say something
   no longer true; and when the secretary's briefing opens (4.7b).
-- **The latest replaces the one out**: while that one is out and still,
-  the new one takes its place there (its words, its row) for 8 s more;
-  while it goes back, the new one comes out afresh.
+- **In turn** (#946, which replaced "the latest replaces the one out"):
+  one coming while another agent's is out, or going back, waits its turn;
+  once that one is back in, the next comes out, unless its agent was
+  dealt with meanwhile; none is skipped. An agent's peek still replaces
+  the winking panda's (screens).
 - **Reduced motion, or a shell on the CPU**: no slide; it fades in over
   260 ms (`ease-out`) and out over 220 ms (`ease-in`) in place. On the CPU
   the shell's buffers have no alpha: the bubble's card holds the panda
@@ -4113,11 +4122,165 @@ spec (issue #428).
   under it says how many are past the six. Opened by hovering, it takes the keyboard when
   its field opens. `Tab` goes through the `+` and each box, `Space` or
   `Enter` acts, `Esc` closes the field, then the popover.
-- **The keyboard in the bar**: the `+`, each box and "+ N autres" are the
-  bar's items: `Tab` and `Shift+Tab` (or the arrows) go through them with
-  the bar's others, from the `+` down; `Space` or `Enter` on a box ticks
-  it, on the `+` opens the field, which takes the keys (its ring stays on
+- **Due dates** (#1015, spec §3.3, as built so far): a task's due date
+  at its first row's right, terse (Martian Mono 11 px): "aujourd'hui"
+  (`text`), "demain", "ven.", "12 janv." (`text.dim`), late in amber
+  `#F5C46E` ("hier", "3 j de retard"); only the first row makes room for
+  it, the title wrapping under it across the line. In the popover every
+  date shows; in the bar's group only late ones, today's and tomorrow's.
+  A day typed at the end of the field's title ("… demain", "… vendredi
+  14h") is the new task's due date, the words left out of its title.
+  Recognised, the words sit on a chip's tint where they are (the accent
+  at 0.28, radius 5; no text moves under the caret), as they are typed;
+  `Ctrl+Z` in the field, on such words, keeps them as words (once: typing
+  on, " 14h", makes words recognised again), else the field's own undo.
+  A rename recognises none.
+- **Capture from anywhere** (spec §3.7): `Super+T` (`[shortcuts] tasks`)
+  opens the tasks' popover on the focused window's screen (else the
+  pointer's), from its group's `+`, its field holding the keyboard
+  wherever it was; the task goes at the top. `Esc` in the field closes
+  it and the popover, the keyboard back where it was; open with the
+  field holding the keyboard, `Super+T` closes it. The palette's
+  "Ajouter une tâche" opens it the same way (it never closes it). On a
+  project's
+  desktop the task added gets the project's label (`Change::Add`'s
+  `project`), from the popover or the group's `+` alike.
+- **A task's menu** (#1015, spec §3.1, in the popover): a right click on
+  a line, or `Menu` / `Shift+F10` on its box, opens it under the line's
+  first row, over the list (208 px, 5 px in, 30 px rows, 13 px words,
+  their keys in Martian Mono, a rule before "Ouvrir dans Planka" and
+  "Supprimer", the latter in the windows' close orange; the popover grows
+  if it reaches past its foot): "Renommer" (`F2`), "Échéance ›", "Monter
+  en haut", "Projet ›", "Ouvrir dans Planka" (a Planka board's, even read only: the
+  card's page, `SERVER/cards/ID`, by `xdg-open`), "Supprimer" (`Suppr`),
+  each only when the source can (`Snapshot::caps`); none, no menu. A
+  right click on a line of the bar's group opens the popover from that
+  line with its menu open, which acts there. "Échéance ›" opens beside it: "Aujourd'hui", "Demain", the next
+  working day when it is not tomorrow ("Lundi" on a Friday or a
+  Saturday), "Choisir…", then a rule and "Retirer" when the task has
+  one; each the end of that day. "Choisir…" gives the menu's place to
+  the calendar's month as a picker (board T2; the kit's `ui::month`,
+  the calendar's own grid at other sizes): 232 px, 10 px in, radius 12,
+  the menu's glass; the month (13 px 700), then the letters and the
+  weeks the month spans, no week numbers, days of 28 px 2 px apart
+  (Martian Mono 12 px, radius 7), today ringed. It opens on today, which
+  holds the keyboard (outlined when the keys opened it); the calendar's
+  keys move it (`←` `→`, `↑` `↓`, `Page Up` `Page Down` turning the
+  month, `Home` `End`), and screen readers hear the day ("mercredi 4
+  novembre, aujourd'hui"). A day clicked, or `Enter`, is the due date,
+  one `Change::Edit`; `Esc` or a press elsewhere closes it, sending
+  nothing, the ring back on the task's box.
+  "Projet ›" opens beside it the same way: the open projects, then the
+  closed ones (`tasks::projects`, from the compositor's projects), each
+  after its monogram (16 px, 9.5 px bold `text.dim` on `0.08`), a rule,
+  "Aucun"; one is `Change::Project` (the label put on, the one it had
+  taken off), shown at once. The arrows go through them (`→` in, `←`
+  out), `Enter` acts, `Esc` or a click elsewhere closes it. It opens in
+  120 ms, grown from 0.96 about its top left and faded in (`ui::grown`,
+  its colours read at each frame; at once with reduced motion), drawn
+  again only while it opens.
+- **Projects** (spec §3.8): a task's project is its label named as a
+  project (case and accents ignored). On a project's desktop the bar's
+  group lists that project's tasks only (`tasks::lines_at`), and so does
+  the popover opened on that screen, its header saying "À faire ·
+  hocus-site" and holding "Ici · Tout" (the kit's `ui::parts::segmented`:
+  22 px on `0.06`, the chosen segment `0.12`; radio buttons, stops of the
+  ring before the `+`); "Ici" again at each opening. With "Tout", or on a
+  desktop without a project, each task of a project has its monogram on
+  a 20 px row under its title, in the popover only. A move in a filtered
+  view is among what it shows: below a task shown is right after it in
+  the column, whatever lies hidden between (spec §2.6).
+- **Rename in place** (spec §3.2): `F2` on a box, "Renommer", or a double
+  click on a title: the title becomes the field's editor where it was,
+  same font and wrap, the whole title selected; `Enter` or a click
+  elsewhere writes it (`Change::Edit`), said "Renommée : « … »"; `Esc`
+  leaves it as it was. The new title shows at once.
+- **Delete** (spec §3.4): `Suppr` on a box, or "Supprimer": the line
+  says "Supprimée · Annuler" as tall for 5 s, then goes and only then is
+  sent (`Change::Delete`); "Annuler", or `Ctrl+Z` in the popover (the
+  last one), puts it back, nothing sent. The bar's group leaves such a
+  line out meanwhile.
+- **The detail** (spec §3.5): a click on a title (no 4 px move), or
+  `Enter` on it (a title is a button after its box for `Tab`), opens
+  under it, in 12 px `text.dim` rows of 18 px: the description's first
+  three rows, then "Plus" (bold, the links' blue) which shows the rest;
+  "Échéance : …", "Projet : …" (its first label), and "Ouvrir dans
+  Planka" on a Planka board. A link in the description (`http://`,
+  `https://`, to a space, without a sentence's end) is a button in the
+  links' blue opening it by `xdg-open`, wrapped or not; links, "Plus"
+  and "Ouvrir dans Planka" are stops of the ring after their title. A
+  second click, `Esc` or another title closes it; one at a time. Not
+  built yet: the latest note (T3), the settle.
+- **"Fait · N"** (spec §3.6): at the popover's foot, 12.5 px
+  `text.dim`, when the done column has tasks: a click (or `Enter`) lists
+  them under it (the column's last 5), ticked and struck through; a box
+  unticks its task (`Change::Untick`), which leaves the list and comes
+  back among the open ones when the source moved it.
+- **Other hands** (spec §6, as built): an agent's change (mcp.md
+  "Tasks") rings the group 2 px outside in violet `#B69CFF`, and the
+  line it names, in the bar and the popover, for `show-before-ms`; the
+  lines it touched wear `rgba(182,156,255,0.20)` fading over 2 s (a
+  step with reduced motion; drawn again only while it fades,
+  `agents::Tint`); a task it added carries its mark, its initial on
+  violet 14 px round, before the title for the session, the title's
+  first row wrapping after it (`draw::mark_room`; said "Ajoutée par
+  Claude · 10:42" to screen readers); a task it ticked shows its box in
+  violet, then goes as the user's tick. While the user holds the tasks
+  (a line dragged, a title renamed, a task's menu open: `tasks::held`),
+  its change waits until they let go (`agents::let_go_if_free`).
+- **The keyboard in the bar**: the header, the `+`, each box and "+ N
+  autres" are the bar's items: `Tab` and `Shift+Tab` (or the arrows) go
+  through them with the bar's others, from the header down; `Space` or
+  `Enter` on the header opens the popover (#1043), on a box ticks it, on
+  the `+` opens the field, which takes the keys (its ring stays on
   the `+`, which has the keyboard again as the field closes).
+- **Reordering** (#1003, T1; spec: #1003's comment "Tasks: reordered,
+  and more (approved spec)" §1, §2). By the keys: on a box, in the group
+  or the popover, `Alt+↑` / `Alt+↓` move its task one place, `Alt+Home` /
+  `Alt+End` to the top or the bottom, among the open tasks; the ring rides
+  with the line (in the group, `Alt+↓` on the third sends it to fourth,
+  into "+ N autres", and the ring goes onto "+ N autres"). Moves less than
+  600 ms apart are one write, sent once the keys rest (`tasks::PAUSE`).
+  By the hand: a press on a line's title (the box ticks) lifts it once
+  the pointer moved 4 px (`tasks::LIFT_FROM`; the pointer `grab` over a
+  title, `grabbing` while held); it follows the pointer on y, past the
+  first or last slot 18 px at most (`tasks::banded`); a neighbour makes
+  room once the line's middle passed its own by 4 px (`tasks::slot_of`).
+  In the popover the list is wrapped in the kit's `ui::held` (a press and
+  the pointer's way told past the widget, in the scrollable's content),
+  the others are `ui::moved` offsets, the held line a layer over the list
+  (`stack`, `tasks::draw::lifted`: 1.025, a lighter glass, an 18 % rim, a
+  shadow); within 28 px of the list's edge it scrolls itself, up to
+  600 px/s (`ui::held::EDGE`); a popover opened by a hover stays while a
+  line is held (`popover::Event::Hold`). In the group's canvas the same
+  (1.03, a smaller shadow), and "+ N autres" is a drop target: lit `0.08`
+  under a line held, dropped there the line goes fourth and shrinks into
+  it (0.6 and out, 180 ms), the fourth rising into the three. While a
+  line is held, the views show the lines as they were (`tasks::hold`): a
+  sync waits for the drop. Let go, it lands in the room left for it and
+  is written at once (`tasks::drop`), its lift, glass and shadow going in
+  120 ms as it lands (`ui::spring::Raise`, timed, not sprung); dropped
+  where it was taken, nothing is written; `Esc` puts it back.
+  Only the hand's and the keys' moves slide, in the view they were made
+  in (`tasks::Slide`; a drop in the popover shows in the group at once):
+  the kit's springs (`ui::spring`: settle, land with the hand's speed,
+  lift; solved from their start, so nothing is queued per frame), each
+  line's offset sliding to its new place, drawn again only while a spring
+  moves; with reduced motion or on the CPU they cut. Said in the shell's
+  log and to screen readers (`a11y::say`: a polite status in the first
+  bar's window, as the agents' announcements): "« … » déplacée en 2e
+  position sur 7", "Déjà en tête", "Déjà en dernier". The order shown is
+  the user's moves over the source's (`tasks::Moved`) until the source
+  has them; offline they stay, sent when it answers; a move refused (a
+  viewer's `403`) lifts again in 90 ms, travels back to its place (its
+  land spring starting once lifted), lets its lift go there and, once
+  there, shows "Pas
+  enregistré" 3 s, an amber (`#F5C46E`) label at its line's top right
+  over a fade of the glass, its title kept (`tasks::draw::unmoved`; "Pas
+  enregistré : « … » revient en 4e position" said), not retried. Written
+  relative (`Change::Move { task, after }`, day.md "The worker"): a
+  filtered view (T2's project view, not built yet) will move among what
+  it shows with the same `after`.
 - **Names** (said in the shell's log, for screen readers to come, §11):
   "Ajouter une tâche" / "Add a task"; a box "Cocher « … »" / "Décocher
   « … »" ("Tick "…"" / "Untick "…""); the mini item "À faire : 7 tâches"
@@ -5316,6 +5479,82 @@ What the approved s8b mockup shows for 8.5 B (issue #490; the overview,
   Settings › Agents' five moods 72 px; avatars 40 px, still.
 - **Screen readers**: the pandas stay decoration, no node; the mini
   item's waiting panda is a button named as the agent's row is.
+
+### #946, the bar's pandas on a rig (lots 1-4, 2026-12-15)
+
+- **The rig** is `hocus_pandas::rig`: each mood's still drawing cut into
+  parts on pivots as it is read (`rig/cut.rs`: feet, body, arms, head,
+  ears, face, bow, hat, props, the elements kept as written), and an
+  `Actor` stepped by the time that passed, at 240 Hz inside a step
+  (springs, holds, the hop as gravity), written as an SVG frame while it
+  moves: the drawing's view box grown by 48 units each side, drawn as
+  large round the same place; none once every part is still, the still
+  drawing drawn from then on. The theme's dress is laid over the face,
+  moving with the head.
+- **At rest it is the still drawing**, pixel for pixel, for the six moods
+  in every dress (tested at three scales); every change of the 5 × 5 and
+  the pointer's replay come back to it within 6 s, then nothing is drawn.
+- **In the bar** (`agents/draw.rs`): a row whose agent changes state
+  changes its panda from its last mood (the pointer over one and the
+  mini item's waiting one replay their mood: a 0.7 hop, their burst);
+  the row's own hop is the rig's then, its height drawn as an offset
+  (`Drawn::lift`). A panda falling asleep dims to 55 % on the rig's
+  timing. The other pandas of the group (not one in the background,
+  #831) look toward the changed row, the nearest first (50 ms + 1.1 ms a
+  pixel, 0.75 s, fully at 90 px). A new agent's panda drops in from
+  70 px, bounces, looks left then right, then plays its burst; the
+  others look at it. A sliding row's panda feels the row's acceleration
+  (taken on the slide's curve), its ears and head lagging.
+- **The leave**: the shell keeps the row of an agent that left (one it
+  showed) 2.3 s (`agents::LEAVE`), laid out among the others but not
+  counted, not a button; its panda takes the wink pose and waves its hat,
+  bows, hops and falls out fading over 30 units, gone by 2.4 s. Then the
+  group is laid out again: the row fades where it is (300 ms) and those
+  under it slide up on the bar's curve. The group's own height changes at
+  once (no 260 ms fold of the surface). With reduced motion or dots, the
+  row goes at once.
+- **The halo's wave** (§6): as an agent starts waiting, the group runs
+  the wave's timing over its rows (its band's middle from 20 % of the
+  bar's height above it to 20 % under, 600 ms, `cubic-bezier(0.3, 0.6,
+  0.3, 1)`, from the bar's top and the group's place in it): each row's
+  panda is lifted as the middle passes its row's (3.5 px; the waiting
+  one 6 px, replaying its burst; not one in the background), and the
+  secretary's rings and hops start as it passes her header, no longer
+  at once. The compositor says the 5-minute reminder
+  (`ToShell::AgentReminded`, when its wave ran): the same wave and
+  lifts, without her rings. The shell times the first wave itself: under
+  a higher state of the halo (a meeting), it lifts the pandas though the
+  compositor shows no wave.
+- **The mini form**: the badge pops on a spring (4 Hz, 0.35, 8 %) when
+  its count changes; the first agent to wait opens the square (320 ms,
+  `cubic-bezier(0.2, 0.9, 0.25, 1.08)`, growing from its top and fading
+  in) and its panda drops in from 40 px; another taking its place hops
+  in. The square closes at once (no 220 ms close).
+- **The notification history's empty state** (the maintainer,
+  2026-12-15): the wink panda (140 px) waves its hat once as the popover
+  opens empty or empties (its burst in place, no hop), then holds still;
+  it replaces the dozing resting panda. The group's "Aucun agent en
+  cours." has no panda in the bar, so the spec's 110 px breathing one is
+  not built.
+- **The secretary on the rig** (her three drawings cut as the agents'
+  pandas, `Actor::secretary`): as her mood changes her ear's colour (and
+  her clipboard's dot) turns over 300 ms behind a blink; waiting, her ear
+  twitches and her head dips. She looks toward a row that changed (from
+  her head's middle, 90 px a full look, 80 ms after, 0.9 s). As the
+  halo's wave passes her, her three rings (the waiting panda's two, in
+  her amber, 0.8 s each over 2.4 s) go out of her ear and she hops twice,
+  0.62 s apart (3.6 px at her 56 px head, then a little lower); in the
+  mini form her badge hops with her. She wears no theme's dress, as
+  before. Not built: her look in the mini form.
+- **Peeks in turn** (Decided 11): the compositor keeps the peeks that
+  come while one is out (`peek.rs`, "a peek waits its turn") and lets
+  the next out once the one out is back in.
+- **Not yet built** (next lots): the peek by the agent's own panda
+  (leaving its row, hopping to the bar's edge, leaning out, jumping out
+  growing to 200 px, and back the same way): today the shell still
+  draws its own 200 px panda on the peek's surface, which the
+  compositor slides out from under the bar. The briefing, the peek, the lock and the compositor's
+  pandas still play #649's bursts.
 
 ### Weather (#814, 2026-11-19)
 

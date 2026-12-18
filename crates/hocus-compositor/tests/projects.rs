@@ -16,7 +16,7 @@
 use crate::common;
 
 use std::{
-    io::{BufRead, BufReader, Read, Write},
+    io::{BufRead, BufReader, Write},
     os::unix::net::UnixStream,
     path::{Path, PathBuf},
     sync::mpsc,
@@ -237,34 +237,6 @@ fn on(hp: &mut Headless, index: usize) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// `hocus msg a11y`'s answer, from a thread while the loop runs.
-fn a11y(hp: &mut Headless) -> anyhow::Result<String> {
-    let path = hp
-        .control_socket()
-        .context("no control socket")?
-        .to_path_buf();
-    let (said, heard) = mpsc::channel();
-    std::thread::spawn(move || {
-        let asked = (|| -> std::io::Result<String> {
-            let mut stream = UnixStream::connect(&path)?;
-            stream.set_read_timeout(Some(WAIT))?;
-            stream.write_all(b"msg a11y\n")?;
-            let mut answer = String::new();
-            stream.read_to_string(&mut answer)?;
-            Ok(answer)
-        })();
-        let _ = said.send(asked);
-    });
-    let mut answer = None;
-    hp.dispatch_until(WAIT, |_| {
-        if answer.is_none() {
-            answer = heard.try_recv().ok();
-        }
-        answer.is_some()
-    })?;
-    Ok(answer.context("no answer")??)
-}
-
 /// Runs until the shell has logged `text`.
 fn logged(hp: &mut Headless, log: &Path, text: &str) -> anyhow::Result<()> {
     let done = hp.dispatch_until(WAIT, |_| common::logged(log).contains(text))?;
@@ -346,11 +318,7 @@ fn a_desktop_made_a_project_is_named_everywhere_and_a_name_taken_is_refused() ->
     // The bar's tiles say it to screen readers, and the list's title is
     // its name.
     logged(&mut hp, &log, "Bureau 2, projet hocus-site, 1 fenêtre")?;
-    let said = a11y(&mut hp)?;
-    assert!(
-        said.contains("Bureau 2, projet hocus-site"),
-        "screen readers read:\n{said}"
-    );
+    common::a11y_holding(&mut hp, &["Bureau 2, projet hocus-site"])?;
     // The tiles where the user sees them: the surface drawn at its new
     // size, the project's line above the tiles it said. The shell says the
     // project as soon as it knows it, and on a loaded machine draws it a
@@ -2832,16 +2800,24 @@ fn herdr_terminal(
     Ok((terminal, id))
 }
 
-/// A fake `herdr` program in `bin`: it writes its arguments into
-/// `marks/herdr`.
-fn fake_herdr_program(places: &Places, bin: &Path) -> anyhow::Result<()> {
+/// A fake `herdr` program in `bin`: `herdr session list --json` lists
+/// sessions `stopped`, as herdr 0.8 keeps them (#1042); anything else it
+/// is asked writes its arguments into `marks/herdr`.
+fn fake_herdr_program(places: &Places, bin: &Path, stopped: &[&str]) -> anyhow::Result<()> {
     use std::os::unix::fs::PermissionsExt;
     std::fs::create_dir_all(bin)?;
     let program = bin.join("herdr");
+    let listed: Vec<String> = stopped
+        .iter()
+        .map(|name| format!(r#"{{"default":false,"name":"{name}","running":false}}"#))
+        .collect();
     std::fs::write(
         &program,
         format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\n",
+            "#!/bin/sh\nif [ \"$1 $2\" = 'session list' ]; then \
+             printf '%s\\n' '{{\"sessions\":[{}]}}'; exit 0; fi\n\
+             printf '%s\\n' \"$*\" >> '{}'\n",
+            listed.join(","),
             places.root.join("marks/herdr").display()
         ),
     )?;
@@ -2938,7 +2914,7 @@ fn a_project_keeps_its_herdr_session_and_attaches_to_it_again() -> anyhow::Resul
     let bin = home.join("bin");
     let folder = places.folder.canonicalize()?;
     agent_terminal(&places, &bin, &home)?;
-    fake_herdr_program(&places, &bin)?;
+    fake_herdr_program(&places, &bin, &[])?;
     let transcript = home.join("t.jsonl");
     std::fs::write(&transcript, "{}\n")?;
     herdr_session(&home, "alpha", "site", (ALPHA_SERVER, ALPHA_PANE))?;
@@ -3061,9 +3037,9 @@ fn a_project_keeps_its_herdr_session_and_attaches_to_it_again() -> anyhow::Resul
     Ok(())
 }
 
-/// A project's herdr session gone as it reopens (its server stopped): its
-/// agents' conversations resume each in a terminal of its own, as before
-/// herdr's sessions were kept.
+/// A project's herdr session gone as it reopens (its server stopped, and
+/// herdr no longer lists it): its agents' conversations resume each in a
+/// terminal of its own, as before herdr's sessions were kept.
 #[test]
 fn a_herdr_session_gone_resumes_its_agents_each_in_a_terminal() -> anyhow::Result<()> {
     let places = places()?;
@@ -3074,6 +3050,7 @@ fn a_herdr_session_gone_resumes_its_agents_each_in_a_terminal() -> anyhow::Resul
     std::fs::create_dir_all(transcript.parent().context("its folder")?)?;
     std::fs::write(&transcript, "{}\n")?;
     agent_terminal(&places, &bin, &home)?;
+    fake_herdr_program(&places, &bin, &["beta"])?;
     closed_project(
         &places,
         "hocus-site",
@@ -3121,6 +3098,71 @@ fn a_herdr_session_gone_resumes_its_agents_each_in_a_terminal() -> anyhow::Resul
     Ok(())
 }
 
+/// A project's herdr session stopped as it reopens (its server ended, a
+/// reboot) that herdr still lists (#1042): one terminal at its window's
+/// place, in its folder, attaching to it, which starts it again with its
+/// agents; Hocuspanda resumes none.
+#[test]
+fn a_stopped_herdr_session_is_attached_to_and_resumes_no_agent() -> anyhow::Result<()> {
+    let places = places()?;
+    let home = places.root.join("home");
+    let bin = home.join("bin");
+    let folder = places.folder.canonicalize()?;
+    let transcript = home.join(format!(".claude/projects/x/{SESSION}.jsonl"));
+    std::fs::create_dir_all(transcript.parent().context("its folder")?)?;
+    std::fs::write(&transcript, "{}\n")?;
+    agent_terminal(&places, &bin, &home)?;
+    fake_herdr_program(&places, &bin, &["alpha"])?;
+    closed_project(
+        &places,
+        "hocus-site",
+        &folder,
+        &format!(
+            "{}[window.herdr]\nsession = \"alpha\"\n\n[[window.herdr.agents]]\n\
+             tool = \"claude-code\"\nsession = \"{SESSION}\"\nfolder = \"{}\"\n\
+             transcript = \"{}\"\n",
+            saved("foot"),
+            folder.display(),
+            transcript.display()
+        ),
+    )?;
+    let mut hp = alone_with(Config {
+        home: Some(home.clone()),
+        agent_places: Some(herdr_places(&home, &bin)),
+        ..config_with_apps(&places)
+    })?;
+    let socket = hp
+        .control_socket()
+        .context("no control socket")?
+        .to_path_buf();
+    fake_claude(&places, &bin, &socket)?;
+    hp.project_open("hocus-site", SCREEN)
+        .map_err(|why| anyhow::anyhow!("{why}"))?;
+    let back = hp.dispatch_until(WAIT, |hp| !hp.project_coming_back("hocus-site"))?;
+    anyhow::ensure!(back, "not back: {:?}", hp.all_windows());
+    let marks = marks_of(&places, "foot");
+    assert_eq!(marks.len(), 1, "{marks:?}");
+    let (args, dir) = marks.last().context("no terminal")?;
+    assert!(
+        args.ends_with("-c herdr session attach alpha; exec $SHELL"),
+        "{args}"
+    );
+    assert_eq!(dir, &folder);
+    let attached = hp.dispatch_until(WAIT, |_| places.root.join("marks/herdr").exists())?;
+    anyhow::ensure!(attached, "herdr never ran");
+    assert_eq!(
+        std::fs::read_to_string(places.root.join("marks/herdr"))?,
+        "session attach alpha\n"
+    );
+    assert!(marks_of(&places, "claude").is_empty());
+    assert!(
+        hp.project_not_back().is_none(),
+        "{:?}",
+        hp.project_not_back()
+    );
+    Ok(())
+}
+
 // --- Log out and log in, off any project (#967) ------------------------------------------
 
 /// A terminal running herdr and one running Claude Code, on a desktop of
@@ -3137,7 +3179,7 @@ fn a_terminal_off_a_project_comes_back_running_its_herdr_or_its_agent() -> anyho
     std::fs::create_dir_all(transcript.parent().context("its folder")?)?;
     std::fs::write(&transcript, "{}\n")?;
     let wrapper = agent_terminal(&places, &bin, &home)?;
-    fake_herdr_program(&places, &bin)?;
+    fake_herdr_program(&places, &bin, &[])?;
     herdr_session(&home, "alpha", "site", (ALPHA_SERVER, ALPHA_PANE))?;
     let config = Config {
         home: Some(home.clone()),
@@ -3246,7 +3288,7 @@ fn a_terminal_that_started_herdr_after_its_clients_were_listed_comes_back_attach
     std::fs::create_dir_all(client.parent().context("its folder")?)?;
     std::os::unix::fs::symlink(sh, &client)?;
     let wrapper = terminal_wrapper(&places, Some(&client.display().to_string()), None)?;
-    fake_herdr_program(&places, &bin)?;
+    fake_herdr_program(&places, &bin, &[])?;
     herdr_session(
         &home,
         hocus_agents::herdr::DEFAULT,

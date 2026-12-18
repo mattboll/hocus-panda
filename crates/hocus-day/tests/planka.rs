@@ -17,7 +17,7 @@ use std::{
 
 use hocus_day::{
     Change, Clock, Day, Env, Login, Snapshot, SourceError, State, Update, Workers, config,
-    model::TaskId,
+    model::{Edit, TaskId},
     secrets::{Secrets, Token},
 };
 use serde_json::{Value, json};
@@ -40,7 +40,8 @@ struct Card {
     list: String,
     name: String,
     position: f64,
-    due: Option<&'static str>,
+    due: Option<String>,
+    description: Option<String>,
 }
 
 struct Board {
@@ -52,12 +53,21 @@ struct Board {
     offline: bool,
     /// `/api/bootstrap`'s `oidc`: none, or whether it is enforced.
     oidc: Option<bool>,
+    /// The token's user only views the board: its writes get `403`.
+    viewer: bool,
     lists: Vec<List>,
     cards: Vec<Card>,
+    /// Its labels (id, name) and which card wears which (card, label).
+    labels: Vec<(String, String)>,
+    card_labels: Vec<(String, String)>,
     /// What it was asked to change: `POST …` and `PATCH …` with their
     /// bodies.
     asked: Vec<(String, Value)>,
     next: u64,
+    /// Its cards' comments (card, text, time), the oldest first; how many
+    /// times a card's were read.
+    comments: Vec<(String, String, String)>,
+    comments_read: u32,
 }
 
 impl Board {
@@ -78,11 +88,11 @@ impl Board {
             "type": "project",
             "position": card.position,
             "name": card.name,
-            "description": null,
+            "description": card.description,
             "dueDate": card.due,
             "isDueCompleted": false,
             "stopwatch": null,
-            "commentsTotal": 0,
+            "commentsTotal": self.comments.iter().filter(|c| c.0 == card.id).count(),
             "isClosed": false,
             "listChangedAt": "2026-11-01T09:00:00.000Z",
             "createdAt": "2026-11-01T09:00:00.000Z",
@@ -136,11 +146,15 @@ impl Board {
                 "users": [{"id": "100", "name": "Alex", "username": "alex"}],
                 "projects": [{"id": "2", "name": "Équipe"}],
                 "boardMemberships": [],
-                "labels": [],
+                "labels": self.labels.iter().map(|(id, name)| json!({
+                    "id": id, "boardId": "1", "position": 65536, "name": name, "color": "berry-red",
+                })).collect::<Vec<_>>(),
                 "lists": lists,
                 "cards": cards,
                 "cardMemberships": [],
-                "cardLabels": [],
+                "cardLabels": self.card_labels.iter().map(|(card, label)| json!({
+                    "id": format!("{card}-{label}"), "cardId": card, "labelId": label,
+                })).collect::<Vec<_>>(),
                 "taskLists": [],
                 "tasks": [],
                 "attachments": [],
@@ -170,6 +184,7 @@ impl Fake {
             http_only: None,
             offline: false,
             oidc: None,
+            viewer: false,
             lists: vec![
                 List {
                     id: "10",
@@ -211,10 +226,15 @@ impl Fake {
                     name: (*name).to_owned(),
                     position: *position,
                     due: None,
+                    description: None,
                 })
                 .collect(),
+            labels: Vec::new(),
+            card_labels: Vec::new(),
             asked: Vec::new(),
             next: 0,
+            comments: Vec::new(),
+            comments_read: 0,
         }));
         let served = board.clone();
         std::thread::Builder::new()
@@ -364,7 +384,8 @@ fn answer(
                 list: (*list).to_owned(),
                 name: name.to_owned(),
                 position,
-                due: None,
+                due: body["dueDate"].as_str().map(str::to_owned),
+                description: body["description"].as_str().map(str::to_owned),
             };
             let item = board.card_json(&card);
             board.cards.push(card);
@@ -374,9 +395,42 @@ fn answer(
             board
                 .asked
                 .push((format!("PATCH /api/cards/{id}"), body.clone()));
+            if board.viewer {
+                return (
+                    403,
+                    json!({"code": "E_FORBIDDEN", "problems": ["Not enough rights"]}),
+                );
+            }
             let Some(list) = body["listId"].as_str().map(str::to_owned) else {
-                return (422, json!({"code": "E_UNPROCESSABLE_ENTITY"}));
+                // Its name, due date or description.
+                let Some(card) = board.cards.iter_mut().find(|c| c.id == *id) else {
+                    return not_found("Card not found");
+                };
+                if let Some(name) = body["name"].as_str() {
+                    name.clone_into(&mut card.name);
+                }
+                if let Some(due) = body.get("dueDate") {
+                    card.due = due.as_str().map(str::to_owned);
+                }
+                if let Some(description) = body.get("description") {
+                    card.description = description.as_str().map(str::to_owned);
+                }
+                let card = card.clone();
+                return (200, json!({"item": board.card_json(&card)}));
             };
+            let trash = board
+                .lists
+                .iter()
+                .any(|l| l.id == list && (l.kind == "trash" || l.kind == "archive"));
+            if trash {
+                // Planka 2's trash: no position.
+                let Some(card) = board.cards.iter_mut().find(|c| c.id == *id) else {
+                    return not_found("Card not found");
+                };
+                card.list = list;
+                let card = card.clone();
+                return (200, json!({"item": board.card_json(&card)}));
+            }
             let Some(position) = body["position"].as_f64().filter(|p| *p >= 0.0) else {
                 return (
                     422,
@@ -393,6 +447,85 @@ fn answer(
             card.position = position;
             let card = card.clone();
             (200, json!({"item": board.card_json(&card)}))
+        }
+        ("POST", ["api", "boards", "1", "labels"]) => {
+            board
+                .asked
+                .push(("POST /api/boards/1/labels".to_owned(), body.clone()));
+            let Some(name) = body["name"].as_str() else {
+                return (400, json!({"code": "E_MISSING_OR_INVALID_PARAMS"}));
+            };
+            board.next += 1;
+            let id = format!("l{}", board.next);
+            board.labels.push((id.clone(), name.to_owned()));
+            (
+                200,
+                json!({"item": {"id": id, "boardId": "1", "name": name, "color": body["color"]}}),
+            )
+        }
+        ("POST", ["api", "cards", id, "card-labels"]) => {
+            board
+                .asked
+                .push((format!("POST /api/cards/{id}/card-labels"), body.clone()));
+            let Some(label) = body["labelId"].as_str() else {
+                return (400, json!({"code": "E_MISSING_OR_INVALID_PARAMS"}));
+            };
+            if !board.labels.iter().any(|(l, _)| l == label) {
+                return not_found("Label not found");
+            }
+            board.card_labels.push(((*id).to_owned(), label.to_owned()));
+            (
+                200,
+                json!({"item": {"id": "x", "cardId": id, "labelId": label}}),
+            )
+        }
+        ("DELETE", ["api", "cards", id, "card-labels", label]) => {
+            board.asked.push((
+                format!("DELETE /api/cards/{id}/card-labels/{label}"),
+                Value::Null,
+            ));
+            let label = label.trim_start_matches("labelId:");
+            let before = board.card_labels.len();
+            board.card_labels.retain(|(c, l)| !(c == id && l == label));
+            if board.card_labels.len() == before {
+                return not_found("Card label not found");
+            }
+            (200, json!({"item": {"cardId": id, "labelId": label}}))
+        }
+        ("POST", ["api", "cards", id, "comments"]) => {
+            board
+                .asked
+                .push((format!("POST /api/cards/{id}/comments"), body.clone()));
+            let Some(text) = body["text"].as_str() else {
+                return (400, json!({"code": "E_MISSING_OR_INVALID_PARAMS"}));
+            };
+            board.next += 1;
+            let at = format!("2026-11-04T14:{:02}:00.000Z", board.next);
+            board
+                .comments
+                .push(((*id).to_owned(), text.to_owned(), at.clone()));
+            (
+                200,
+                json!({"item": {"id": format!("m{}", board.next), "cardId": id, "userId": "100", "text": text, "createdAt": at, "updatedAt": null}}),
+            )
+        }
+        ("GET", ["api", "cards", id, "comments"]) => {
+            board.comments_read += 1;
+            let items: Vec<Value> = board
+                .comments
+                .iter()
+                .rev()
+                .filter(|c| c.0 == *id)
+                .map(|c| json!({"id": "m", "cardId": c.0, "userId": "100", "text": c.1, "createdAt": c.2, "updatedAt": null}))
+                .collect();
+            (200, json!({"items": items, "included": {"users": []}}))
+        }
+        ("DELETE", ["api", "cards", id]) => {
+            board
+                .asked
+                .push((format!("DELETE /api/cards/{id}"), Value::Null));
+            board.cards.retain(|c| c.id != *id);
+            (200, json!({"item": {"id": id}}))
         }
         _ => not_found("Not found"),
     }
@@ -474,10 +607,14 @@ impl Drop for Running {
 
 fn summary(s: &Snapshot) -> String {
     format!(
-        "{:?} tasks={:?} pending={:?}",
+        "{:?} tasks={:?} pending={:?} dropped={:?}",
         s.state,
-        titles(s),
-        s.pending
+        s.tasks
+            .iter()
+            .map(|t| (t.title.as_str(), t.due, &t.labels))
+            .collect::<Vec<_>>(),
+        s.pending,
+        s.dropped
     )
 }
 
@@ -508,7 +645,7 @@ fn sprint() -> anyhow::Result<Fake> {
     ])?;
     fake.with(|b| {
         if let Some(c) = b.cards.iter_mut().find(|c| c.id == "c1") {
-            c.due = Some("2026-11-05T17:00:00.000Z");
+            c.due = Some("2026-11-05T17:00:00.000Z".to_owned());
         }
     });
     Ok(fake)
@@ -592,15 +729,81 @@ fn an_untick_puts_the_card_back_where_it_was() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// #1016: with "En cours" set, a task an agent takes goes to its top and
+/// shows first; let go, it is back where it was.
+#[test]
+fn a_start_moves_the_card_to_en_cours_and_a_stop_puts_it_back() -> anyhow::Result<()> {
+    let fake = sprint()?;
+    fake.with(|b| {
+        b.lists.push(List {
+            id: "15",
+            name: Some("En cours"),
+            position: Some(160000.0),
+            kind: "active",
+        });
+    });
+    let mut run = start(&planka(&fake, "doing = \"en cours\"\n"), Some(TOKEN))?;
+    let read = run.until(fresh)?;
+    assert_eq!(read.doing, Some(Vec::new()));
+    let task = TaskId::new("c2");
+    run.change(Change::Start { task: task.clone() });
+    let started = run.until(|s| s.pending.is_empty() && s.is_doing(&task))?;
+    assert_eq!(
+        titles(&started),
+        ["Appeler Sam", "Relire la spec", "Écrire le bilan"]
+    );
+    assert_eq!(fake.ids("15"), ["c2"]);
+    assert_eq!(fake.ids("11"), ["c1", "c3"]);
+    // Read again: as the board has it.
+    run.workers.refresh();
+    let again = run.until(|s| s.pending.is_empty() && s.is_doing(&task))?;
+    assert_eq!(again.doing, Some(vec![task.clone()]));
+    assert_eq!(again.doing_count(), 1);
+    run.change(Change::Stop { task: task.clone() });
+    let stopped = run.until(|s| s.pending.is_empty() && !s.is_doing(&task))?;
+    assert_eq!(
+        titles(&stopped),
+        ["Relire la spec", "Appeler Sam", "Écrire le bilan"]
+    );
+    assert!(fake.ids("15").is_empty());
+    assert_eq!(fake.ids("11"), ["c1", "c2", "c3"]);
+    let asked = fake.asked();
+    assert_eq!(asked.len(), 2, "{asked:?}");
+    assert_eq!(asked[0].1["listId"], "15");
+    assert_eq!(
+        asked[1].1,
+        json!({"listId": "11", "position": 131072.0}),
+        "back where it was"
+    );
+    Ok(())
+}
+
+/// Without "En cours" ("Aucune"), a task an agent takes stays where it is.
+#[test]
+fn without_en_cours_a_start_moves_nothing() -> anyhow::Result<()> {
+    let fake = sprint()?;
+    let mut run = start(&planka(&fake, ""), Some(TOKEN))?;
+    let read = run.until(fresh)?;
+    assert_eq!(read.doing, None);
+    run.change(Change::Start {
+        task: TaskId::new("c2"),
+    });
+    let after = run.until(|s| s.pending.is_empty() && s.taken.is_some())?;
+    assert_eq!(
+        titles(&after),
+        ["Relire la spec", "Appeler Sam", "Écrire le bilan"]
+    );
+    assert!(fake.asked().is_empty(), "{:?}", fake.asked());
+    Ok(())
+}
+
 #[test]
 fn add_creates_a_card_at_the_top_of_the_add_column() -> anyhow::Result<()> {
     let fake = sprint()?;
     // The tasks' column by default.
     let mut run = start(&planka(&fake, ""), Some(TOKEN))?;
     run.until(fresh)?;
-    run.change(Change::Add {
-        title: "Nouvelle tâche".to_owned(),
-    });
+    run.change(Change::add("Nouvelle tâche"));
     let tasks = run.until(|s| s.pending.is_empty() && s.tasks.len() == 4)?;
     assert_eq!(titles(&tasks)[0], "Nouvelle tâche");
     let asked = fake.asked();
@@ -616,9 +819,7 @@ fn add_creates_a_card_at_the_top_of_the_add_column() -> anyhow::Result<()> {
     let fake = sprint()?;
     let mut run = start(&planka(&fake, "add = \"backlog\"\n"), Some(TOKEN))?;
     run.until(fresh)?;
-    run.change(Change::Add {
-        title: "Plus tard".to_owned(),
-    });
+    run.change(Change::add("Plus tard"));
     // Nothing changes in the bar: done once the worker is.
     run.workers.flush(Duration::from_secs(20));
     assert_eq!(fake.asked()[0].0, "POST /api/lists/10/cards");
@@ -695,9 +896,7 @@ fn offline_the_change_is_kept_and_sent_when_the_server_answers() -> anyhow::Resu
     run.change(Change::Tick {
         task: TaskId::new("c1"),
     });
-    run.change(Change::Add {
-        title: "Hors ligne".to_owned(),
-    });
+    run.change(Change::add("Hors ligne"));
     let kept = run.until(|s| {
         s.pending.len() == 2
             && s.pending
@@ -807,5 +1006,347 @@ fn the_tasks_account_is_the_one_the_workers_start() -> anyhow::Result<()> {
         .ok_or_else(|| anyhow::anyhow!("an account"))?;
     assert_eq!(account.id.as_str(), "planka-tasks-planka.example.org-1234");
     assert_eq!(entry.kind, config::TaskKind::Planka);
+    Ok(())
+}
+
+// --- Reordering (#1003, T1) ---------------------------------------------------------------
+
+fn patches(fake: &Fake) -> Vec<(String, Value)> {
+    fake.asked()
+        .into_iter()
+        .filter(|(what, _)| what.starts_with("PATCH"))
+        .collect()
+}
+
+fn moved(task: &str, after: Option<&str>) -> Change {
+    Change::Move {
+        task: TaskId::new(task),
+        after: after.map(TaskId::new),
+    }
+}
+
+/// Spec §11 T1: one `PATCH`, its position between `top()` and the former
+/// first's.
+#[test]
+fn a_move_to_the_top_sends_one_patch_above_the_first() -> anyhow::Result<()> {
+    let fake = sprint()?;
+    let mut run = start(&planka(&fake, ""), Some(TOKEN))?;
+    run.until(fresh)?;
+    run.change(moved("c3", None));
+    let tasks = run.until(|s| s.pending.is_empty() && titles(s)[0] == "Écrire le bilan")?;
+    assert_eq!(
+        titles(&tasks),
+        ["Écrire le bilan", "Relire la spec", "Appeler Sam"]
+    );
+    assert_eq!(fake.ids("11"), ["c3", "c1", "c2"]);
+    let asked = patches(&fake);
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert_eq!(asked[0].0, "PATCH /api/cards/c3");
+    assert_eq!(asked[0].1["listId"], "11");
+    let position = asked[0].1["position"].as_f64().unwrap_or(-1.0);
+    assert!(position > 0.0 && position < 65536.0, "{position}");
+    Ok(())
+}
+
+/// Spec §2.6 (a filtered view, the bottom): a move after a card is
+/// halfway to the one that follows it, whatever lies between in the view;
+/// after the last, the last's + 65536; no other card is touched.
+#[test]
+fn a_move_after_a_card_goes_halfway_to_the_next_and_past_the_last() -> anyhow::Result<()> {
+    let fake = sprint()?;
+    let mut run = start(&planka(&fake, ""), Some(TOKEN))?;
+    run.until(fresh)?;
+    // As a view showing c1 and c3 only would: c3 right after c1.
+    run.change(moved("c3", Some("c1")));
+    run.until(|s| s.pending.is_empty() && titles(s)[1] == "Écrire le bilan")?;
+    assert_eq!(fake.ids("11"), ["c1", "c3", "c2"]);
+    run.change(moved("c1", Some("c2")));
+    run.until(|s| s.pending.is_empty() && titles(s)[2] == "Relire la spec")?;
+    assert_eq!(fake.ids("11"), ["c3", "c2", "c1"]);
+    let asked = patches(&fake);
+    assert_eq!(asked.len(), 2, "{asked:?}");
+    assert_eq!(asked[0].1, json!({"listId": "11", "position": 98304.0}));
+    assert_eq!(asked[1].1, json!({"listId": "11", "position": 196608.0}));
+    Ok(())
+}
+
+/// Spec §11 T1: a card moved by another client between the drag and the
+/// send; the task still lands after the card it was dropped after. And
+/// two moves of one task queued offline send one `PATCH`, the last.
+#[test]
+fn moves_queued_offline_send_the_last_after_the_card_wherever_it_went() -> anyhow::Result<()> {
+    let fake = sprint()?;
+    let mut run = start(&planka(&fake, ""), Some(TOKEN))?;
+    run.until(fresh)?;
+    fake.with(|b| b.offline = true);
+    run.change(moved("c1", Some("c3")));
+    run.change(moved("c1", Some("c2")));
+    // The first move can be refused before the second is queued: wait for
+    // the one pending to be the last move, refused (#1026).
+    let kept = run.until(|s| {
+        s.pending.len() == 1
+            && s.pending[0].change == moved("c1", Some("c2"))
+            && matches!(s.pending[0].refused, Some(SourceError::Offline(_)))
+    })?;
+    assert_eq!(kept.pending[0].change, moved("c1", Some("c2")));
+    // Meanwhile another client puts c2 at the top.
+    fake.with(|b| {
+        if let Some(c) = b.cards.iter_mut().find(|c| c.id == "c2") {
+            c.position = 1024.0;
+        }
+    });
+    fake.with(|b| b.offline = false);
+    run.workers.refresh();
+    let tasks =
+        run.until(|s| fresh(s) && s.pending.is_empty() && titles(s)[1] == "Relire la spec")?;
+    assert_eq!(
+        titles(&tasks),
+        ["Appeler Sam", "Relire la spec", "Écrire le bilan"]
+    );
+    assert_eq!(fake.ids("11"), ["c2", "c1", "c3"]);
+    let asked = patches(&fake);
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert_eq!(asked[0].0, "PATCH /api/cards/c1");
+    Ok(())
+}
+
+/// Spec §2.3, §10 9: a `403` on a move drops it (said in `dropped`),
+/// nothing more is sent; a move queued then its task ticked is dropped.
+#[test]
+fn a_refused_move_is_dropped_and_a_tick_drops_a_queued_move() -> anyhow::Result<()> {
+    let fake = sprint()?;
+    let mut run = start(&planka(&fake, ""), Some(TOKEN))?;
+    run.until(fresh)?;
+    fake.with(|b| b.viewer = true);
+    run.change(moved("c2", None));
+    let refused = run.until(|s| s.pending.is_empty() && !s.dropped.is_empty())?;
+    assert_eq!(refused.dropped[0].change, moved("c2", None));
+    assert!(matches!(
+        refused.dropped[0].refused,
+        Some(SourceError::Refused(_))
+    ));
+    assert_eq!(fake.ids("11"), ["c1", "c2", "c3"]);
+    run.workers.refresh();
+    run.until(|s| fresh(s) && s.pending.is_empty())?;
+    assert_eq!(patches(&fake).len(), 1, "not tried again");
+    // Offline, a move then the task's tick: the tick alone is sent.
+    fake.with(|b| {
+        b.viewer = false;
+        b.offline = true;
+    });
+    run.change(moved("c3", None));
+    run.change(Change::Tick {
+        task: TaskId::new("c3"),
+    });
+    run.until(|s| s.pending.len() == 1)?;
+    fake.with(|b| b.offline = false);
+    run.workers.refresh();
+    run.until(|s| fresh(s) && s.pending.is_empty() && s.tasks.len() == 2)?;
+    let asked = patches(&fake);
+    assert_eq!(asked.len(), 2, "{asked:?}");
+    assert_eq!(asked[1].1["listId"], "12");
+    Ok(())
+}
+
+/// The requests that changed something, without their bodies.
+fn changes(fake: &Fake) -> Vec<String> {
+    fake.asked().into_iter().map(|(what, _)| what).collect()
+}
+
+#[test]
+fn rename_due_project_and_delete_are_one_call_each() -> anyhow::Result<()> {
+    let fake = sprint()?;
+    let mut run = start(&planka(&fake, ""), Some(TOKEN))?;
+    let read = run.until(fresh)?;
+    // A board this user edits: everything offered.
+    assert!(read.caps.rename && read.caps.due && read.caps.project && read.caps.delete);
+
+    run.change(Change::Edit {
+        task: TaskId::new("c2"),
+        edit: Edit {
+            title: Some("Appeler Sam demain".to_owned()),
+            ..Edit::default()
+        },
+    });
+    let tasks = run.until(|s| s.pending.is_empty() && titles(s).contains(&"Appeler Sam demain"))?;
+    assert_eq!(titles(&tasks)[1], "Appeler Sam demain");
+    assert_eq!(changes(&fake), ["PATCH /api/cards/c2"]);
+    assert_eq!(fake.asked()[0].1, json!({"name": "Appeler Sam demain"}));
+
+    // "Demain": the end of tomorrow (the clock's 4 November, UTC).
+    let tomorrow: jiff::Timestamp = "2026-11-05T23:59:59Z".parse()?;
+    run.change(Change::Edit {
+        task: TaskId::new("c2"),
+        edit: Edit {
+            due: Some(Some(tomorrow)),
+            ..Edit::default()
+        },
+    });
+    run.until(|s| s.pending.is_empty() && s.tasks[1].due == Some(tomorrow))?;
+    assert_eq!(fake.asked().len(), 2);
+    assert_eq!(
+        fake.asked()[1].1,
+        json!({"dueDate": "2026-11-05T23:59:59Z"})
+    );
+
+    // A project: its label made on the board, then put on the card.
+    run.change(Change::Project {
+        task: TaskId::new("c2"),
+        project: Some("hocus-site".to_owned()),
+        was: None,
+    });
+    let tasks = run.until(|s| s.pending.is_empty() && s.tasks[1].labels == ["hocus-site"])?;
+    assert_eq!(
+        changes(&fake)[2..],
+        [
+            "POST /api/boards/1/labels",
+            "POST /api/cards/c2/card-labels"
+        ]
+    );
+    assert_eq!(
+        tasks.tasks[1].project_in(&["Hocus-Site".to_owned()]),
+        Some("Hocus-Site")
+    );
+    // Another card to the same project: the label is the board's already
+    // (case and accents ignored).
+    run.change(Change::Project {
+        task: TaskId::new("c1"),
+        project: Some("HOCUS-SITE".to_owned()),
+        was: None,
+    });
+    run.until(|s| s.pending.is_empty() && !s.tasks[0].labels.is_empty())?;
+    assert_eq!(changes(&fake)[4..], ["POST /api/cards/c1/card-labels"]);
+    // Taken off.
+    run.change(Change::Project {
+        task: TaskId::new("c1"),
+        project: None,
+        was: Some("hocus-site".to_owned()),
+    });
+    run.until(|s| s.pending.is_empty() && s.tasks[0].labels.is_empty())?;
+    assert_eq!(
+        changes(&fake)[5..],
+        [format!(
+            "DELETE /api/cards/c1/card-labels/labelId:{}",
+            fake.with(|b| b.labels[0].0.clone())
+        )]
+    );
+
+    // Deleted: Planka 2's trash, one call.
+    run.change(Change::Delete {
+        task: TaskId::new("c3"),
+    });
+    let tasks = run.until(|s| s.pending.is_empty() && s.tasks.len() == 2)?;
+    assert_eq!(titles(&tasks), ["Relire la spec", "Appeler Sam demain"]);
+    assert_eq!(changes(&fake)[6..], ["PATCH /api/cards/c3"]);
+    assert_eq!(fake.asked()[6].1, json!({"listId": "14"}));
+    assert_eq!(fake.ids("14"), ["c3"]);
+    Ok(())
+}
+
+#[test]
+fn planka_1_deletes_for_good_and_the_done_columns_top_is_read() -> anyhow::Result<()> {
+    let fake = sprint()?;
+    // Planka 1: no archive, no trash lists.
+    fake.with(|b| b.lists.retain(|l| l.kind == "active" || l.kind == "closed"));
+    fake.with(|b| {
+        for i in 0..6 {
+            b.cards.push(Card {
+                id: format!("d{}", i + 2),
+                list: "12".to_owned(),
+                name: format!("Fait {i}"),
+                position: 8192.0 * f64::from(i + 1),
+                due: None,
+                description: None,
+            });
+        }
+    });
+    let mut run = start(&planka(&fake, ""), Some(TOKEN))?;
+    let read = run.until(fresh)?;
+    // The latest ticked: the done column's first 5.
+    let done: Vec<&str> = read.done.iter().map(|t| t.title.as_str()).collect();
+    assert_eq!(done, ["Fait hier", "Fait 0", "Fait 1", "Fait 2", "Fait 3"]);
+    run.change(Change::Delete {
+        task: TaskId::new("c3"),
+    });
+    run.until(|s| s.pending.is_empty() && s.tasks.len() == 2)?;
+    assert_eq!(changes(&fake), ["DELETE /api/cards/c3"]);
+    // Unticking one of them: back to the top of the tasks.
+    run.change(Change::Untick {
+        task: TaskId::new("d3"),
+    });
+    let tasks = run.until(|s| s.pending.is_empty() && s.tasks.len() == 3)?;
+    assert_eq!(titles(&tasks)[0], "Fait 1");
+    Ok(())
+}
+
+#[test]
+fn a_refused_edit_is_put_back_and_dropped() -> anyhow::Result<()> {
+    let fake = sprint()?;
+    fake.with(|b| b.viewer = true);
+    let mut run = start(&planka(&fake, ""), Some(TOKEN))?;
+    run.until(fresh)?;
+    run.change(Change::Edit {
+        task: TaskId::new("c2"),
+        edit: Edit {
+            title: Some("Autre".to_owned()),
+            ..Edit::default()
+        },
+    });
+    let tasks = run.until(|s| s.pending.is_empty() && !s.dropped.is_empty())?;
+    assert_eq!(titles(&tasks)[1], "Appeler Sam");
+    assert!(matches!(
+        tasks.dropped[0].refused,
+        Some(SourceError::Refused(_))
+    ));
+    Ok(())
+}
+
+/// #1016: a note is one comment on its card, shown at once; a comment
+/// written elsewhere is read when the board's count says so, and only
+/// then; the last 5, the latest first.
+#[test]
+fn a_note_is_a_comment_and_comments_are_read_when_their_count_changes() -> anyhow::Result<()> {
+    let fake = sprint()?;
+    let mut run = start(&planka(&fake, ""), Some(TOKEN))?;
+    let read = run.until(fresh)?;
+    assert!(read.caps.note);
+    assert_eq!(fake.with(|b| b.comments_read), 0, "no comment, none read");
+    run.change(Change::Note {
+        task: TaskId::new("c1"),
+        text: "Claude · PR ouverte".to_owned(),
+    });
+    let noted = run.until(|s| s.pending.is_empty() && s.tasks[0].notes.len() == 1)?;
+    assert_eq!(noted.tasks[0].notes[0].text, "Claude · PR ouverte");
+    let asked = fake.asked();
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert_eq!(asked[0].0, "POST /api/cards/c1/comments");
+    assert_eq!(asked[0].1["text"], "Claude · PR ouverte");
+    // Six comments on c2 from elsewhere: its last 5 read, once.
+    fake.with(|b| {
+        for n in 1..=6 {
+            let at = format!("2026-11-03T09:0{n}:00.000Z");
+            b.comments.push(("c2".to_owned(), format!("Vu {n}"), at));
+        }
+    });
+    run.workers.refresh();
+    let read = run.until(|s| fresh(s) && s.tasks[1].notes.len() == 5)?;
+    let notes: Vec<&str> = read.tasks[1]
+        .notes
+        .iter()
+        .map(|n| n.text.as_str())
+        .collect();
+    assert_eq!(notes, ["Vu 6", "Vu 5", "Vu 4", "Vu 3", "Vu 2"]);
+    assert_eq!(read.tasks[0].notes[0].text, "Claude · PR ouverte");
+    let reads = fake.with(|b| b.comments_read);
+    run.workers.refresh();
+    run.until(fresh)?;
+    run.workers.refresh();
+    let again = run.until(fresh)?;
+    assert_eq!(
+        fake.with(|b| b.comments_read),
+        reads,
+        "read again unchanged"
+    );
+    assert_eq!(again.tasks[1].notes.len(), 5);
     Ok(())
 }

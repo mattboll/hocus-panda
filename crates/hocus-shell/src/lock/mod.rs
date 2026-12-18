@@ -159,7 +159,13 @@ impl Locked {
             return Vec::new();
         };
         self.sizes.clear();
+        // The next lock is drawn anew: its first frame says so even when
+        // it shows what this one last showed (#1036).
+        self.said.clear();
         tracing::info!("the session is unlocked: the lock goes");
+        // Its pictures are a screen's pixels each: not kept for the
+        // next lock (#1020).
+        wallpaper::forget();
         crate::notifications::locked(false);
         let mut effects: Vec<Effect> = lock.surfaces.into_values().map(Effect::Remove).collect();
         // The bar's clock waited: it draws again.
@@ -340,6 +346,7 @@ mod tests {
             motion: true,
             output: "eDP-1".into(),
             screens: Vec::new(),
+            scales: Default::default(),
         }
     }
 
@@ -439,6 +446,7 @@ mod tests {
             motion: false,
             output: "eDP-1".into(),
             screens: Vec::new(),
+            scales: Default::default(),
         };
         let mut lock = Lock {
             shown,

@@ -613,6 +613,8 @@ impl State {
         let Some(pointer) = self.seat.get_pointer() else {
             return;
         };
+        // The screens the cursor leaves draw again, not every one (#1023).
+        let was = self.cursor_screens();
         // The laser's trail follows, over everything.
         self.ink_pointer(location);
         // A right press that moved: Super and a drag resizes, as it always
@@ -650,7 +652,7 @@ impl State {
             pointer.frame(self);
             self.radial_motion(location);
             if !self.nested {
-                self.redraw = true;
+                self.redraw_cursor(was);
             }
             return;
         }
@@ -673,7 +675,7 @@ impl State {
             self.pointer.frame_cursor = None;
             self.overview_motion(location);
             if !self.nested {
-                self.redraw = true;
+                self.redraw_cursor(was);
             }
             return;
         }
@@ -695,7 +697,7 @@ impl State {
             );
             pointer.frame(self);
             self.pointer.frame_cursor = None;
-            self.redraw = true;
+            self.redraw_cursor(was);
             return;
         }
         // Against a bar's edge, or out of the bar in front (#519): first,
@@ -705,6 +707,7 @@ impl State {
         // (#957): before what is under the pointer is found.
         self.file_drag_motion(location);
         let mut under = self.surface_under(location);
+        let mut cursor_changed = false;
         if !pointer.is_grabbed() {
             let seam = self.seam_near(location);
             self.hover_seam(seam);
@@ -726,7 +729,7 @@ impl State {
             }
             if cursor != self.pointer.frame_cursor {
                 self.pointer.frame_cursor = cursor;
-                self.redraw = true;
+                cursor_changed = true;
             }
         }
         pointer.motion(
@@ -740,9 +743,9 @@ impl State {
         );
         pointer.frame(self);
         // The compositor draws the cursor on screens of its own; nested,
-        // the host does.
-        if !self.nested {
-            self.redraw = true;
+        // the host does, but for the frame's cursors.
+        if !self.nested || cursor_changed {
+            self.redraw_cursor(was);
         }
     }
 

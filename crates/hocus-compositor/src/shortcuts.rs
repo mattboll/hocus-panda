@@ -77,6 +77,9 @@ pub enum Action {
     /// The emoji picker, under the focused application's caret; open, it
     /// closes (5.7).
     Emoji,
+    /// The tasks' popover, its field holding the keyboard, on the focused
+    /// window's screen (#1015, spec §3.7); open, it closes.
+    Tasks,
     /// The screen capture, on every screen (5.8).
     Capture,
     /// A capture taken at once, without choosing (5.8).
@@ -428,6 +431,7 @@ shortcuts! {
     all_desktops: ["Super+Shift+W", "corner:top-right", "swipe:3:down"] => Action::AllDesktops,
     clipboard: ["Super+V"] => Action::Clipboard,
     emoji: ["Super+period"] => Action::Emoji,
+    tasks: ["Super+T"] => Action::Tasks,
     volume_up: ["XF86AudioRaiseVolume"] => Action::Level(LevelKey::VolumeUp),
     volume_down: ["XF86AudioLowerVolume"] => Action::Level(LevelKey::VolumeDown),
     mute: ["XF86AudioMute"] => Action::Level(LevelKey::Mute),
@@ -631,6 +635,7 @@ impl State {
             Action::AllDesktops => self.toggle_all_desktops(),
             Action::Clipboard => self.toggle_clipboard(),
             Action::Emoji => self.toggle_emoji(),
+            Action::Tasks => self.toggle_tasks(),
             Action::Capture => self.open_capture(),
             Action::CaptureNow(what) => self.capture_now(what),
             Action::Record => self.record_shortcut(),

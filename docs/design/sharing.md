@@ -178,6 +178,16 @@ notifications held and **Arrêter le partage** are in that sign's popover
   if one is (else the frame is owed and drawn again at the next pace). A
   shared window on another desktop, or minimised, is sent its frame
   callbacks so that it keeps drawing.
+- **The loop's budget while a share streams** (#1017): at rest, the
+  stream's pace and the rings' steps at most (`a_screen_shared_at_rest_wakes_the_loop_at_its_pace`:
+  about 45 turns a second); a window drawing, a few turns a frame (its
+  commit, the frame handed over, its buffer back); a consumer that takes
+  nothing, the same. The way back from the streams' and the read-back
+  threads to the loop is a calloop channel, whose every `Sender` dropped
+  wakes the loop: the handles that carry it are cloned for each frame, so
+  they share one `Sender` (an `Arc`), never a clone of their own. One made
+  and dropped at each turn had the loop wake itself again at once, at a
+  whole core for the length of a share.
 - **The ring** (`share/ring.rs`): on GLES, a pixel shader of the mockup's
   `box-shadow`s (a 2 px ring outside the window's edge and its corners, the
   glow its box blurred, outside only), from `0.9, 18px, 0.45` to `0.6, 8px,

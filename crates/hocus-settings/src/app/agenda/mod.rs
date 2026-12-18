@@ -120,6 +120,8 @@ pub enum Msg {
     Panel,
     Menu(usize),
     Column(usize, usize),
+    /// "Colonne en cours" set to a column of the board, or none (#1016).
+    Doing(Option<usize>),
     ChangeBoard,
     CancelBoard,
     Address(String),
@@ -303,6 +305,16 @@ impl App {
             .and_then(|s| s.day.tasks.first().cloned())
     }
 
+    /// The configuration's "En cours" column in the board read: `None`
+    /// while it is not read, `Some(None)` for none.
+    pub(super) fn agenda_doing_column(&self) -> Option<Option<usize>> {
+        let entry = self.agenda_board()?;
+        let BoardRead::Read(Board::Read(found)) = &self.agenda.board else {
+            return None;
+        };
+        Some(choice::doing_named(&found.board, &entry.columns()))
+    }
+
     /// The configuration's columns chosen in the board read.
     pub(super) fn agenda_columns(&self) -> Option<(&planka::FoundBoard, [usize; CHOICES])> {
         let entry = self.agenda_board()?;
@@ -422,6 +434,11 @@ impl App {
             Msg::Column(which, column) => {
                 self.agenda.menu = None;
                 self.agenda_column(which, column);
+                Task::none()
+            }
+            Msg::Doing(column) => {
+                self.agenda.menu = None;
+                self.agenda_doing(column);
                 Task::none()
             }
             Msg::ChangeBoard => {
@@ -618,6 +635,53 @@ impl App {
             tasks: name(columns[0]),
             done: name(columns[1]),
             add: name(columns[2]),
+            doing: self
+                .agenda_doing_column()
+                .flatten()
+                .map(name)
+                .unwrap_or_default(),
+        });
+        self.ask_day(choice, said(done, lang, model::BOARD), Doing::New, None);
+    }
+
+    /// "Colonne en cours" set to `column` of the board, or none (#1016):
+    /// the other columns as they are.
+    fn agenda_doing(&mut self, column: Option<usize>) {
+        let Some(entry) = self.agenda_board() else {
+            return;
+        };
+        let Some((found, columns)) = self.agenda_columns() else {
+            return;
+        };
+        let name = |i: usize| {
+            found
+                .board
+                .columns
+                .get(i)
+                .map(|c| c.name.clone())
+                .unwrap_or_default()
+        };
+        let Ok((server, board)) = planka::address(&entry.address, &entry.board) else {
+            return;
+        };
+        let lang = self.lang;
+        let doing = column.map(name).unwrap_or_default();
+        let done = words::column_done(
+            lang,
+            words::ColumnDone {
+                column: words::DOING_COLUMN.get(lang),
+                name: match column {
+                    Some(_) => &doing,
+                    None => words::NO_COLUMN.get(lang),
+                },
+            },
+        );
+        let choice = Choice::Planka(PlankaChoice {
+            address: format!("{server}/boards/{board}"),
+            tasks: name(columns[0]),
+            done: name(columns[1]),
+            add: name(columns[2]),
+            doing,
         });
         self.ask_day(choice, said(done, lang, model::BOARD), Doing::New, None);
     }
@@ -688,6 +752,8 @@ impl App {
                     tasks: name(columns[0]),
                     done: name(columns[1]),
                     add: name(columns[2]),
+                    // A new board: no "En cours" until chosen.
+                    doing: String::new(),
                 });
                 // Read again once written, with the token now kept.
                 self.agenda.board_of = None;
@@ -732,7 +798,12 @@ impl App {
                 .iter()
                 .map(|&i| found.board.columns.get(i).map_or("", |c| c.name.as_str()))
                 .collect();
-            serde_json::json!({ "name": found.board.name, "columns": names })
+            let doing = self
+                .agenda_doing_column()
+                .flatten()
+                .and_then(|i| found.board.columns.get(i))
+                .map(|c| c.name.as_str());
+            serde_json::json!({ "name": found.board.name, "columns": names, "doing": doing })
         });
         serde_json::json!({
             "online": match &self.agenda.online {

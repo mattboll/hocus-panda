@@ -60,6 +60,8 @@ input = true           # click, drag and type in its apps (default true)
 draw = true            # draw on the screen (default false, #825)
 notifications = true   # read the bell and its journal; pin and tidy when
                        # "act" (default false, #923)
+tasks = true           # read the tasks; add, move, edit and tick them when
+                       # "act" (default false, #1015)
 client = "claude-code" # what the Settings plugged it into, and the day
 since = "2026-11-12"
 ```
@@ -167,24 +169,34 @@ a capture, as in the user's own).
 | `capture` | `window` | a PNG of it, its logical size and scale |
 | `accessibility_tree` | `window` | its elements, as below |
 
-**A seat of its own.** Each connection of an agent the file names gets a
-`wl_seat` of its own, `agent-NAME`, with a pointer and a keyboard (the
-user's layouts, the one in use): its clicks and keys reach the window
-asked, even under another, while the user's pointer, keyboard focus and
-stacking stay as they are; nothing comes forward for it. Its keyboard
-follows its clicks. The keys it types go to that window alone, never to
-the desktop's shortcuts (the stop key among them). It works on a desktop
-no screen shows too: while it acted on a window there in the last 10 s
-the window gets a frame callback 10 times a second, and a capture of it
-wakes it first and waits for it to draw (200 ms at most). The seat rests
-when the connection ends (no focus, no pointer drawn) and the agent's next
-connection takes it again; it is never taken away, since applications
-still ask its pointer's cursor shape after, which ended the session.
-Limits: an application must take every seat (GTK
-and Qt do): one that has not taken the agent's 2 s after it came is
-refused, saying so; X11 windows are refused, saying so; an agent's click
-never starts a move or a resize, nor grabs a menu; its seat's selection
-and cursor shapes are its own (never the clipboard's history).
+**A seat of its own.** Each agent the file names with `act` and `input`
+has a `wl_seat` of its own, `agent-NAME`, with a pointer and a keyboard
+(the user's layouts, the one in use). It is made as the compositor
+starts, before any application, and for an agent added later as the file
+is read again: GTK, 3 and 4, takes only the seats there when the
+application starts, so a seat made at the agent's first connection never
+reached an application already running (#1047). Each connection of the
+agent takes it (another agent the file names gets one as it connects):
+its clicks and keys reach the window asked, even under another, while
+the user's pointer, keyboard focus and stacking stay as they are;
+nothing comes forward for it. Its keyboard follows its clicks. The keys
+it types go to that window alone, never to the desktop's shortcuts (the
+stop key among them). It works on a desktop no screen shows too: while
+it acted on a window there in the last 10 s the window gets a frame
+callback 10 times a second, and a capture of it wakes it first and waits
+for it to draw (200 ms at most). The seat rests until a connection takes
+it and after the connection ends (no focus, no pointer drawn), and the
+agent's next connection takes it again; it is never taken away, since
+applications still ask its pointer's cursor shape after, which ended the
+session: an agent removed from the file leaves its seat resting.
+Limits: an application must take the agent's seat, and GTK takes only
+the seats there when it starts: one that has not taken it 2 s after the
+call is refused, saying it was started before the agent's seat existed
+and must be restarted once (an application already running when the
+agent was added to the file); X11 windows are refused, saying so; an
+agent's click never starts a move or a resize, nor grabs a menu; its
+seat's selection and cursor shapes are its own (never the clipboard's
+history).
 
 **Trees** (`accessibility_tree`, and `click`/`scroll`/`wait_for` by
 `label`): what the window's application tells screen readers over
@@ -335,6 +347,117 @@ user does.
   notifications": the application and how many, never a title, a text
   or the words searched.
 
+## Tasks (#1015)
+
+Approved on #1003 (spec §5 and §6; mockup: the tools'
+`mockups/s1003`, board T3). An agent reads the user's tasks, and adds,
+moves, edits and ticks them if the user wants it; it never deletes one:
+deleting is the user's.
+
+| Tool | Arguments | Result |
+|---|---|---|
+| `list_tasks` | `project` (a name; `""`: those of none; left out: all), `column` (`todo`, the default, `doing`, `done`), `due_before` (a date or RFC 3339), `limit` (50, at most 200) | `tasks`, in the user's order: `id`, `title`, `due` (RFC 3339), `project`, `position` (from 1), `url` (its card's page, when the source has one: Planka's), `note` (its latest: `text`, `at`) |
+| `get_task` | `id` | `task`, its `description` whole, its last 5 `notes` |
+| `add_task` | `title` (200), `description` (4,000), `due`, `project` (left out: the project of the desktop of the window `hocus mcp` runs in; `""`: none), `at` (`bottom`, the default, or `top`), `intent` | `task`, once its card is made |
+| `tick_task` / `untick_task` | `id`, `intent` | `ticked` / `unticked` (back where it was) |
+| `move_task` | `id`, `after` (a task's id) or `at` (`top`, `bottom`), `intent` | its new `position` |
+| `edit_task` | `id`, any of `title`, `description`, `due` (`null` takes it off), `project` (`""`: none), `intent` | `before`, `after` |
+| `claim_task` / `release_task` (#1016) | `id`, `intent` | `task`; refused when another agent holds it, naming it / when the caller does not |
+| `note_task` (#1016) | `id`, `text` (1,000, on one line), `intent` | `note`: its `text` (the agent's name, ` · `, the words) and `at` |
+
+- **The right**: `tasks`, a check box of the agent's card (Settings ›
+  Act on the desktop, "Tasks"), off by default. Without it every one of
+  these tools is refused (`no-tasks`); with it a `read` agent lists and
+  reads; changing needs `access = "act"`. Refused while locked and while
+  the agents are stopped, as the others. One right for all the tasks.
+- **Limits**: 20 additions an agent an hour (`too-many-tasks`), counted on
+  the monotonic clock for the session; one action at a time, as every
+  tool. What the tasks' source cannot do (a Planka viewer, a column
+  without order) is refused, saying so.
+- **Where**: the shell holds the tasks (the day's tasks' account); the
+  compositor checks the right and the hour's additions, shows, journals
+  and undoes, and asks the shell (`agent-tasks`, answered by token),
+  which answers off its window's thread; an addition once the day's
+  snapshot has its card (8 s at most). `hocus mcp` puts its own pids
+  (itself, then its parents) in `add_task`'s `from`: the compositor finds
+  the window it runs in, and that desktop's project.
+- **The link** (#1016): `claim_task` links the task to the caller's
+  session, kept by the compositor in `$XDG_STATE_HOME/hocuspanda/
+  task-agents.json`; a session holds one task. The user makes it too:
+  a task's menu's "Donner à ▸" lists the running agents whose window the
+  compositor knows (each with its panda and its mood); the one chosen
+  gets its window and the keyboard, the task's prompt typed there on the
+  user's own keyboard (title — description — card's address — `task id:
+  …`, on one line: a line break is typed as a space, never `Enter`; a
+  character no key of the layout types is left out), and the task linked
+  to its session, taken from another agent's if one held it
+  (`give-task`). "Lancer un agent", on a task with a project only
+  (`launch-task`): the project opens if it is closed (else it shows), and
+  a terminal (`[programs] terminal`, else the first found) opens on its
+  desktop in its folder running `$SHELL -c 'AGENT; exec $SHELL'`, AGENT
+  being `claude 'PROMPT'`, `codex 'PROMPT'` or `[agents] launch-command`
+  and the prompt last, as `[agents] launch` says (Settings › Agents
+  "Lancer un agent avec"; unset, the first of Claude Code and Codex
+  followed, else Claude Code). The prompt is the one above and a sentence
+  asking the agent to note with `note_task`, not tick. Its terminal is
+  started off the loop; the task is linked to the first agent reported
+  under that terminal's process (its pids or its ancestors) within 10
+  minutes, taken from another agent's if one held it.
+- **What shows**: before a change, for `show-before-ms`, the bar's tasks'
+  group ringed in violet 2 px outside, and the task's line when it names
+  one; the tag at the top of the focused screen. Its row says "range tes
+  tâches…" ("ajoute une tâche…" for an addition). The lines it touched
+  wear a violet tint (`rgba(182,156,255,0.20)`) fading over 2 s (a step
+  with reduced motion); a
+  task it added carries its mark (its initial on violet, 14 px) before
+  the title for the session; a task it ticked shows its box filled in
+  violet, then goes as the user's tick. Nothing of this is written to the
+  card. While the user holds the tasks (drags a line, renames a title,
+  has a task's menu open), a change waits until they let go.
+- **The toast**: "Claude a ajouté « Test givre flaky sur la CI » à
+  hocus-site", "a déplacé 3 tâches", "a coché « … »", its first intent
+  quoted; « Annuler » removes the card an addition made (not when the
+  user renamed it since), unticks a tick, ticks an untick, moves a task
+  back after the one it followed, and restores an edit; « Voir » opens the
+  tasks' popover on the task's detail.
+- **The journal** says "ajouté 2 tâches · hocus-site", "coché 1 tâche",
+  "lu les tâches": counts and the project, never a title.
+- **Claims (#1016, as built)**: the link task ↔ agent is the
+  compositor's, kept in `$XDG_STATE_HOME/hocuspanda/task-agents.json`
+  (written by the projects' thread). The caller's session is the agent
+  `hocus mcp` runs under (its pids, as for `add_task`): its tool's session
+  id, so that it holds across a restart and a project's reopening; an MCP
+  agent no hook follows is its own session. One task a session: taking
+  another lets the first go. The shell is told each agent's task
+  (`agents-on-tasks`, after the agents' line); the agent's row names the
+  task instead of its folder. The toast says "a pris « … »"; its
+  « Annuler » lets the task go, unless it changed hands since. A project
+  closed keeps its agents' links: its agents resumed are the same
+  sessions.
+- **"En cours" (#1016, as built)**: with a column set in Settings ›
+  Calendar and tasks (`doing` in `[[day.tasks]]`; the local list's
+  `doing` array, always there), a task taken (claimed, given, launched)
+  goes to its top, and one let go (released, its claim undone, another
+  taken) comes back after the card it was under. The compositor tells
+  the shell the tasks held (`tasks-held`), whether their agent runs or
+  not; the shell moves a card when that changes, never at a read. The
+  bar's group shows "En cours"'s tasks first; `list_tasks`' `todo`
+  lists the rest, `column: "doing"` those alone. Without the column
+  ("Aucune"), nothing moves.
+- **Notes (#1016, as built)**: `note_task` writes a line on a task, to
+  do or done, under the agent's name ("Claude · PR #1022 ouverte"); no
+  claim is needed. Planka keeps it as a comment of the card
+  (`POST /api/cards/{id}/comments`, Planka 1's `…/comment-actions`); the
+  local list in its task's `notes`. Planka's are read back
+  (`GET /api/cards/{id}/comments`, the last 5) only for a card of the
+  tasks' or the done column whose `commentsTotal` changed since the last
+  read; Planka 1 gives no count, so its notes shown are those written
+  from here. The task's detail shows the latest under its project: the
+  author in the agents' violet, the words, its time today ("14:32"), else
+  its day. The toast says "a noté sur « … »" and that it cannot be undone;
+  the journal "noté sur 1 tâche". A note refused for want of the server is
+  kept and sent again, as a move is.
+
 ## The journal
 
 In the compositor's memory only, never on disk nor in its log above
@@ -364,7 +487,10 @@ not name has no row. Undo applies
 to a request's actions as they were left: a window moved since by the
 user goes back too, a window closed since is skipped. Settings' undo
 writes the file as the Settings would; the Settings' recent changes do
-not list an agent's.
+not list an agent's. An application started before its agent's seat
+existed (running when the agent was added to the file) never takes it:
+the agent cannot click or type there until it is restarted once
+(#1047).
 
 ## As built (2026-11-12, lot A)
 

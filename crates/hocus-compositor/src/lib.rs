@@ -107,7 +107,9 @@ mod slow_frames;
 mod snapshot;
 mod socket;
 mod state;
+mod suspend;
 mod switcher;
+mod task_agents;
 mod terminals;
 pub mod test_gpu;
 mod text_input;
@@ -298,6 +300,9 @@ fn start(options: Options) -> anyhow::Result<Started> {
         options.config,
         nested,
     )?;
+    // The agents' seats before any application: GTK takes only those
+    // there when it starts (#1047).
+    state.mcp_seats_from_config();
     socket::insert(&event_loop.handle(), socket, display)?;
     state.shell.program = options.shell;
     let system_bus = match (options.system_bus.clone(), &options.backend) {
@@ -490,6 +495,9 @@ impl App {
         // pointer moving (#737).
         state.pointer_after_turn();
         backend.after_dispatch(state);
+        // The windows nobody sees told so, once its frame judged them
+        // (#1022).
+        state.tell_suspended();
         state.space.refresh();
         state.popups.cleanup();
         if let Err(err) = state.display_handle.flush_clients() {

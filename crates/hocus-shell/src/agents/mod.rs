@@ -86,12 +86,34 @@ pub struct Said {
     /// The agents acting on the desktop through `hocus mcp`
     /// (docs/design/mcp.md), as rows of their own ([`crate::mcp`]).
     pub mcp: Vec<AgentShown>,
+    /// The task each agent works on, by its id (#1016).
+    pub on_tasks: Vec<(u64, String)>,
 }
 
 impl Said {
     /// Every agent with a row: the tools' and herdr's, then the MCP ones.
+    /// An agent on a task the day lists is named by the task, instead of
+    /// its folder (spec #1003 §4.2).
     pub fn all(&self) -> Vec<AgentShown> {
-        self.agents.iter().chain(&self.mcp).cloned().collect()
+        let day = (!self.on_tasks.is_empty()).then(crate::day::snapshot);
+        let title = |id: u64| {
+            let (_, task) = self.on_tasks.iter().find(|(a, _)| *a == id)?;
+            let tasks = day.as_ref()?.tasks()?;
+            tasks
+                .tasks
+                .iter()
+                .chain(&tasks.done)
+                .find(|t| t.id.0 == *task)
+                .map(|t| t.title.clone())
+        };
+        self.agents
+            .iter()
+            .chain(&self.mcp)
+            .map(|a| match title(a.id) {
+                Some(name) => AgentShown { name, ..a.clone() },
+                None => a.clone(),
+            })
+            .collect()
     }
 
     /// `tool`'s state, absent when not said.
@@ -463,6 +485,13 @@ fn change(with: impl FnOnce(&mut Said)) {
     if before == after {
         return;
     }
+    // The tasks' lines wear their agents' pandas, in their moods.
+    if before.on_tasks != after.on_tasks
+        || (!after.on_tasks.is_empty()
+            && (before.agents != after.agents || before.mcp != after.mcp))
+    {
+        crate::tasks::agents::on_tasks_changed(&after.on_tasks);
+    }
     let shows = after.shows(now_us());
     let brief = Brief::of(&after.all());
     tracing::debug!(
@@ -488,7 +517,15 @@ pub fn lay_out() -> Layout {
     let said = said();
     // Hidden (`[panel] agents`, 6.4): nothing, as with no tool followed.
     let shows = if crate::column::groups().agents {
-        said.shows(now_us())
+        // The rows of those that left stay a moment, not counted.
+        let kept = kept();
+        let mut with = said.clone();
+        with.agents.extend(kept.iter().cloned());
+        let mut shows = with.shows(now_us());
+        if let Shows::Lines(lines) = &mut shows {
+            lines.total = lines.total.saturating_sub(kept.len());
+        }
+        shows
     } else {
         Shows::Hidden
     };
@@ -561,7 +598,118 @@ pub fn set_tools(tools: Vec<AgentTool>) {
 
 /// The compositor says the agents.
 pub fn set_agents(agents: Vec<AgentShown>) {
+    left(&agents);
     change(|said| said.agents = agents);
+}
+
+/// The compositor says which task each agent works on (#1016).
+pub fn set_on_tasks(on_tasks: Vec<(u64, String)>) {
+    tracing::debug!(agents = on_tasks.len(), "the agents' tasks");
+    change(|said| said.on_tasks = on_tasks);
+}
+
+/// The agent working on task `task` (its id), as the compositor said it:
+/// its own name (its folder), not the task's (spec #1003 §4.2).
+pub fn on_task(task: &str) -> Option<AgentShown> {
+    let said = SAID.lock().unwrap_or_else(PoisonError::into_inner);
+    let said = said.as_ref()?;
+    let (id, _) = said.on_tasks.iter().find(|(_, t)| t == task)?;
+    said.agents
+        .iter()
+        .chain(&said.mcp)
+        .find(|a| a.id == *id)
+        .cloned()
+}
+
+/// Who an agent is in a few letters: its tool's short name ("Claude",
+/// "Codex"), else its own name.
+pub fn who(agent: &AgentShown) -> String {
+    agent
+        .source
+        .split('+')
+        .find_map(|s| match s {
+            "claude-code" => Some("Claude"),
+            "codex" => Some("Codex"),
+            _ => None,
+        })
+        .map_or_else(|| agent.name.clone(), str::to_owned)
+}
+
+/// The halo's reminders of a waiting agent (§6, 5 min by default), as
+/// the compositor says them: how many, and the latest's agent. Each bar's
+/// group runs the wave over its pandas once for each.
+static REMINDED: Mutex<(u64, u64)> = Mutex::new((0, 0));
+
+/// The compositor says the halo reminded the user of waiting agent `id`.
+pub fn reminded(id: u64) {
+    {
+        let mut reminded = REMINDED.lock().unwrap_or_else(PoisonError::into_inner);
+        *reminded = (reminded.0 + 1, id);
+    }
+    tracing::debug!(id, "the halo reminds of a waiting agent");
+    popover::send(vec![popover::Effect::Wake(AGENTS_NAMESPACE)]);
+}
+
+/// How many reminders came, and the latest's agent.
+pub fn reminders() -> (u64, u64) {
+    *REMINDED.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// How long the row of an agent that left stays, its panda leaving
+/// (#946: it waves, bows, hops and falls out); then it folds.
+pub const LEAVE: std::time::Duration = std::time::Duration::from_millis(2300);
+
+/// The agents that left with a row shown, as last said, and since when:
+/// their rows kept [`LEAVE`] while their pandas play it; none when the
+/// pandas do not move or are not shown.
+static LEFT: Mutex<Vec<(AgentShown, std::time::Instant)>> = Mutex::new(Vec::new());
+
+/// The agents are now `agents`: those gone that had a row keep it a moment.
+fn left(agents: &[AgentShown]) {
+    let gone = |id: u64| !agents.iter().any(|a| a.id == id);
+    let mut left = LEFT.lock().unwrap_or_else(PoisonError::into_inner);
+    left.retain(|(a, _)| gone(a.id));
+    if !(crate::pandas::lively() && pandas()) {
+        left.clear();
+        return;
+    }
+    let shown: Vec<u64> =
+        draw::layout().map_or_else(Vec::new, |l| l.rows.iter().map(|r| r.id).collect());
+    let now = std::time::Instant::now();
+    for agent in said().agents {
+        if gone(agent.id)
+            && shown.contains(&agent.id)
+            && !left.iter().any(|(a, _)| a.id == agent.id)
+        {
+            tracing::debug!(id = agent.id, "an agent's row stays as its panda leaves");
+            left.push((agent, now));
+        }
+    }
+}
+
+/// Whether agent `id` left, its row kept while its panda leaves.
+pub fn leaving(id: u64) -> bool {
+    LEFT.lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .any(|(a, _)| a.id == id)
+}
+
+/// Whether a row kept for an agent that left is due to fold by `now`:
+/// the group is to be laid out again.
+pub fn left_due(now: std::time::Instant) -> bool {
+    LEFT.lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .any(|(_, since)| now.saturating_duration_since(*since) >= LEAVE)
+}
+
+/// The agents whose rows are kept now, those due folded.
+fn kept() -> Vec<AgentShown> {
+    let mut left = LEFT.lock().unwrap_or_else(PoisonError::into_inner);
+    let now = std::time::Instant::now();
+    left.retain(|(_, since)| now.saturating_duration_since(*since) < LEAVE);
+    left.iter().map(|(a, _)| a.clone()).collect()
 }
 
 /// The MCP agents' rows ([`crate::mcp`]): drawn again when their words
@@ -1409,6 +1557,17 @@ mod tests {
         shown(1, "working", 0, "build")
     }
 
+    #[test]
+    fn an_agent_on_a_task_is_its_tools_short_name_else_its_own() {
+        let mut a = shown(1, "working", 0, "site");
+        a.source = "claude-code".into();
+        assert_eq!(who(&a), "Claude");
+        a.source = "herdr+codex".into();
+        assert_eq!(who(&a), "Codex");
+        a.source = "command".into();
+        assert_eq!(who(&a), "site");
+    }
+
     fn shown(id: u64, state: &str, since: u64, name: &str) -> AgentShown {
         AgentShown {
             id,
@@ -1459,6 +1618,7 @@ mod tests {
                 tools,
                 agents,
                 mcp: Vec::new(),
+                on_tasks: Vec::new(),
             }
             .shows(0)
         };

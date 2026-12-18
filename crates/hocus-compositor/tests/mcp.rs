@@ -72,6 +72,18 @@ fn bed_in(
     bell: bool,
     screens: &[&str],
 ) -> anyhow::Result<Bed> {
+    bed_listing(shell, text, a11y, bell, screens, None)
+}
+
+/// The same, the local tasks' list holding `local` (#1015).
+fn bed_listing(
+    shell: bool,
+    text: &str,
+    a11y: Option<String>,
+    bell: bool,
+    screens: &[&str],
+    local: Option<&str>,
+) -> anyhow::Result<Bed> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();
     let bus = if bell {
@@ -83,6 +95,9 @@ fn bed_in(
         std::fs::create_dir_all(root.join(sub))?;
     }
     std::fs::write(root.join("state/hocuspanda/day-sources"), "later\n")?;
+    if let Some(local) = local {
+        std::fs::write(root.join("state/hocuspanda/tasks.json"), local)?;
+    }
     let file = root.join("config/config.toml");
     std::fs::write(&file, text)?;
     let log = root.join("shell.log");
@@ -93,6 +108,8 @@ fn bed_in(
         keyboard: read.keyboard,
         a11y_bus: a11y,
         pictures: Some(root.join("Pictures")),
+        // The tasks' agents are kept there (#1016).
+        state_dir: Some(root.join("state/hocuspanda")),
         plain_background: true,
         lang: hocus_words::Lang::French,
         ..Config::default()
@@ -679,6 +696,17 @@ fn acted(
     app_id: &'static str,
     secret: bool,
 ) -> anyhow::Result<(u64, common::ClientHandle)> {
+    acted_as(hp, app_id, secret, false)
+}
+
+/// The same, taking only the seats there when it starts when
+/// `first_seats`, as GTK does (#1047).
+fn acted_as(
+    hp: &mut Headless,
+    app_id: &'static str,
+    secret: bool,
+    first_seats: bool,
+) -> anyhow::Result<(u64, common::ClientHandle)> {
     let (_, handle) = common::open_showing(
         hp,
         app_id,
@@ -686,6 +714,7 @@ fn acted(
             app_id,
             size: (400, 300),
             secret,
+            first_seats,
         },
     )?;
     let id = hp
@@ -760,6 +789,78 @@ fn a_click_lands_through_the_agents_seat_and_the_users_focus_stays() -> anyhow::
     assert_eq!(result["isError"], true, "{result}");
     assert!(text(&result).contains("apps"), "{result}");
     assert_eq!(common::rect_of(&bed.hp, "foot"), Some(rect));
+    Ok(())
+}
+
+/// GTK, 3 and 4, takes only the seats there when it starts: the agent's
+/// seat is made as the compositor starts, before any application, so one
+/// started before the agent connects takes it (#1047).
+#[test]
+fn an_application_started_before_the_agent_takes_its_seat() -> anyhow::Result<()> {
+    let mut bed = bed_with(false, IN_APPS)?;
+    // There before any connection.
+    assert_eq!(bed.hp.agent_seats(), vec![AGENT_SEAT.to_owned()]);
+    let (id, handle) = acted_as(&mut bed.hp, "acted", false, true)?;
+    let mut agent = mcp(&bed.hp, "Claude")?;
+    let result = agent.tool(
+        &mut bed.hp,
+        "click",
+        json!({ "window": id, "x": 40, "y": 30, "intent": "Clique dans la fenêtre" }),
+    )?;
+    assert_eq!(result["isError"], false, "{result}");
+    let mut got = Vec::new();
+    let pressed = bed.hp.dispatch_until(WAIT, |_| {
+        seated(&handle, AGENT_SEAT, &mut got);
+        got.contains(&common::Seated::Press(0x110))
+    })?;
+    anyhow::ensure!(pressed, "no press on the agent's seat: {got:?}");
+    // The same seat, not a second one.
+    assert_eq!(bed.hp.agent_seats(), vec![AGENT_SEAT.to_owned()]);
+    Ok(())
+}
+
+/// An agent added to the file gets its seat as the file is read again:
+/// an application started after takes it, one started before is refused,
+/// told to restart once (#1047).
+#[test]
+fn an_agent_added_gets_its_seat_and_an_older_application_is_told_to_restart() -> anyhow::Result<()>
+{
+    let mut bed = bed_with(
+        false,
+        "[keyboard]\nlayouts = [\"us\"]\n\n[agents]\nshow-before-ms = 0\n",
+    )?;
+    assert!(bed.hp.agent_seats().is_empty());
+    let (early, _early) = acted_as(&mut bed.hp, "acted-early", false, true)?;
+    std::fs::write(&bed.file, IN_APPS)?;
+    let made = bed
+        .hp
+        .dispatch_until(WAIT, |hp| hp.agent_seats() == [AGENT_SEAT])?;
+    anyhow::ensure!(
+        made,
+        "no seat for the agent added: {:?}",
+        bed.hp.agent_seats()
+    );
+    let (late, handle) = acted_as(&mut bed.hp, "acted-late", false, true)?;
+    let mut agent = mcp(&bed.hp, "Claude")?;
+    let result = agent.tool(
+        &mut bed.hp,
+        "click",
+        json!({ "window": late, "x": 40, "y": 30, "intent": "Clique dans la fenêtre" }),
+    )?;
+    assert_eq!(result["isError"], false, "{result}");
+    let mut got = Vec::new();
+    let pressed = bed.hp.dispatch_until(WAIT, |_| {
+        seated(&handle, AGENT_SEAT, &mut got);
+        got.contains(&common::Seated::Press(0x110))
+    })?;
+    anyhow::ensure!(pressed, "no press on the agent's seat: {got:?}");
+    let result = agent.tool(
+        &mut bed.hp,
+        "click",
+        json!({ "window": early, "x": 40, "y": 30, "intent": "Clique dans la fenêtre" }),
+    )?;
+    assert_eq!(result["isError"], true, "{result}");
+    assert!(text(&result).contains("restart it once"), "{result}");
     Ok(())
 }
 
@@ -1968,5 +2069,514 @@ fn linked_switch_desktop_switches_every_screen_and_says_so() -> anyhow::Result<(
         ]),
         "{result}"
     );
+    Ok(())
+}
+
+// --- The user's tasks (#1015) ---------------------------------------------------------
+
+const TASKS: &str = "[agents]\nshow-before-ms = 0\n\n\
+                     [[agents.mcp]]\nname = \"Claude\"\naccess = \"act\"\ntasks = true\n\n\
+                     [[agents.mcp]]\nname = \"Looker\"\ntasks = true\n\n\
+                     [[agents.mcp]]\nname = \"Other\"\naccess = \"act\"\n\n\
+                     [[agents.mcp]]\nname = \"Codex\"\naccess = \"act\"\ntasks = true\n";
+
+const LOCAL: &str = r#"{"todo": [
+    {"id": "a", "title": "Relire la spec", "due": null, "position": 0.0},
+    {"id": "b", "title": "Payer le loyer", "due": null, "position": 1.0}
+], "done": []}"#;
+
+impl Bed {
+    /// The local list's file, read.
+    fn local(&self) -> anyhow::Result<Value> {
+        let file = self._dir.path().join("state/hocuspanda/tasks.json");
+        Ok(serde_json::from_str(&std::fs::read_to_string(file)?)?)
+    }
+
+    /// The titles of the local list's tasks to do, in its order.
+    fn todo(&self) -> Vec<String> {
+        todo_in(&self._dir.path().join("state/hocuspanda/tasks.json"))
+    }
+}
+
+/// The titles of the tasks to do of the local list's `file`, in its order.
+fn todo_in(file: &Path) -> Vec<String> {
+    std::fs::read_to_string(file)
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .and_then(|l| l["todo"].as_array().cloned())
+        .unwrap_or_default()
+        .iter()
+        .map(|t| t["title"].as_str().unwrap_or_default().to_owned())
+        .collect()
+}
+
+/// Spec #1003 §11 T2: an agent without `tasks` gets `no-tasks` on every
+/// tool; a `read` agent lists but cannot add; the 21st addition in an
+/// hour is refused; the journal says counts, never a title.
+#[test]
+fn the_tasks_right_a_looking_agent_and_the_hours_additions() -> anyhow::Result<()> {
+    let mut bed = bed_listing(true, TASKS, None, false, &["1920x1080"], Some(LOCAL))?;
+    let mut other = mcp(&bed.hp, "Other")?;
+    for (tool, args) in [
+        ("list_tasks", json!({})),
+        ("get_task", json!({ "id": "a" })),
+        ("add_task", json!({ "title": "x", "intent": "x" })),
+        ("tick_task", json!({ "id": "a", "intent": "x" })),
+        ("untick_task", json!({ "id": "a", "intent": "x" })),
+        (
+            "move_task",
+            json!({ "id": "a", "at": "bottom", "intent": "x" }),
+        ),
+        (
+            "edit_task",
+            json!({ "id": "a", "title": "y", "intent": "x" }),
+        ),
+        (
+            "note_task",
+            json!({ "id": "a", "text": "y", "intent": "x" }),
+        ),
+    ] {
+        let refused = other.tool(&mut bed.hp, tool, args)?;
+        assert_eq!(refused["isError"], true, "{tool}: {refused}");
+        assert!(
+            text(&refused).contains("may not read nor change the user's tasks"),
+            "{tool}: {refused}"
+        );
+    }
+    let mut looker = mcp(&bed.hp, "Looker")?;
+    let listed = looker.tool(&mut bed.hp, "list_tasks", json!({}))?;
+    assert_eq!(listed["isError"], false, "{listed}");
+    let titles: Vec<&str> = listed["structuredContent"]["tasks"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|t| t["title"].as_str().unwrap_or_default())
+        .collect();
+    assert_eq!(titles, ["Relire la spec", "Payer le loyer"]);
+    assert_eq!(listed["structuredContent"]["tasks"][1]["position"], 2);
+    let refused = looker.tool(
+        &mut bed.hp,
+        "add_task",
+        json!({ "title": "x", "intent": "x" }),
+    )?;
+    assert_eq!(refused["isError"], true, "{refused}");
+    assert_eq!(bed.todo().len(), 2, "nothing added");
+    // Twenty additions an hour, then refused.
+    let mut claude = mcp(&bed.hp, "Claude")?;
+    for n in 1..=20 {
+        let added = claude.tool(
+            &mut bed.hp,
+            "add_task",
+            json!({ "title": format!("Secret {n}"), "project": "", "intent": "Noter" }),
+        )?;
+        assert_eq!(added["isError"], false, "{n}: {added}");
+    }
+    let todo = bed.todo();
+    assert_eq!(todo.len(), 22);
+    assert_eq!(
+        todo[..2],
+        ["Relire la spec", "Payer le loyer"],
+        "added at the bottom"
+    );
+    let refused = claude.tool(
+        &mut bed.hp,
+        "add_task",
+        json!({ "title": "Secret 21", "intent": "Noter" }),
+    )?;
+    assert_eq!(refused["isError"], true, "{refused}");
+    assert!(text(&refused).contains("20 tasks"), "{refused}");
+    assert_eq!(bed.todo().len(), 22);
+    // The journal: how many, never what.
+    let journal = claude.tool(&mut bed.hp, "journal", json!({}))?;
+    let said = journal.to_string();
+    assert!(said.contains("1 tasks"), "{said}");
+    assert!(!said.contains("Secret"), "a title in the journal: {said}");
+    let lines = bed.hp.mcp_shown().journal;
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.said == hocus_link::McpSaid::ReadTasks { count: 2 }),
+        "{lines:?}"
+    );
+    Ok(())
+}
+
+/// Spec #1003 §11 T2: `add_task` from an agent on hocus-site's desktop
+/// adds at the bottom with the label; the group and the line are ringed
+/// first; the toast says it; « Annuler » removes the card.
+#[test]
+fn an_agents_task_lands_at_the_bottom_with_its_desktops_project_and_goes_with_annuler()
+-> anyhow::Result<()> {
+    let config = TASKS.replace("show-before-ms = 0", "show-before-ms = 600");
+    let mut bed = bed_listing(true, &config, None, false, &["1920x1080"], Some(LOCAL))?;
+    // The window the agent runs in: this test's own, on hocus-site's
+    // desktop.
+    common::open(&mut bed.hp, "foot", (640, 400))?;
+    let folder = bed._dir.path().join("hocus-site");
+    common::make_project(&mut bed.hp, &folder, "hocus-site")?;
+    let mut claude = mcp(&bed.hp, "Claude")?;
+    let id = claude.send(
+        "tools/call",
+        json!({ "name": "add_task", "arguments": {
+            "title": "Test givre flaky sur la CI", "intent": "Noter le test qui flanche"
+        } }),
+    )?;
+    // Ringed first: the bar's tasks, the tag over the screen.
+    let ringed = bed.hp.dispatch_until(WAIT, |hp| {
+        hp.mcp_shown()
+            .show
+            .is_some_and(|s| matches!(s.at, hocus_link::McpAt::Tasks { .. }))
+    })?;
+    anyhow::ensure!(ringed, "the tasks were not ringed first");
+    assert_eq!(bed.todo().len(), 2, "shown before it is done");
+    let added = claude.answer(&mut bed.hp, id)?["result"].clone();
+    assert_eq!(added["isError"], false, "{added}");
+    let task = &added["structuredContent"]["task"];
+    assert_eq!(task["position"], 3, "{added}");
+    assert_eq!(task["project"], "hocus-site", "{added}");
+    let local = bed.local()?;
+    let last = &local["todo"][2];
+    assert_eq!(last["title"], "Test givre flaky sur la CI", "{local}");
+    assert!(
+        last.to_string().contains("hocus-site"),
+        "its label: {local}"
+    );
+    // The toast says it, then « Annuler » takes the card away.
+    let toasted = bed.hp.dispatch_until(WAIT, |hp| {
+        hp.mcp_shown().toast.is_some_and(|t| {
+            t.summary.tasks_added == 1 && t.summary.tasks_project.as_deref() == Some("hocus-site")
+        })
+    })?;
+    anyhow::ensure!(toasted, "no toast: {:?}", bed.hp.mcp_shown().toast);
+    let at = control_at(&mut bed, hocus_link::MCP_TOAST_NAMESPACE, "mcp-toast:Undo")?;
+    common::click_on(&mut bed.hp, at, hocus_link::MCP_TOAST_NAMESPACE)?;
+    let dir = bed._dir.path().join("state/hocuspanda/tasks.json");
+    let gone = bed.hp.dispatch_until(WAIT, |_| {
+        std::fs::read_to_string(&dir).is_ok_and(|t| !t.contains("Test givre"))
+    })?;
+    anyhow::ensure!(gone, "not taken away: {}", bed.local()?);
+    assert_eq!(bed.todo(), ["Relire la spec", "Payer le loyer"]);
+    Ok(())
+}
+
+/// Spec #1003 §6.3: an agent's change waits while the user holds the
+/// tasks, a task's menu open or a title being renamed, as during a drag
+/// (the user wins); it is done once they let go.
+#[test]
+fn an_agents_change_waits_while_a_tasks_menu_or_its_rename_is_open() -> anyhow::Result<()> {
+    const BTN_RIGHT: u32 = 0x111;
+    const KEY_ENTER: u32 = 28;
+    let mut bed = bed_listing(true, TASKS, None, false, &["1920x1080"], Some(LOCAL))?;
+    let log = bed.log.clone();
+    let logged = |hp: &mut Headless, from: usize, what: &str| -> anyhow::Result<()> {
+        let seen = hp.dispatch_until(WAIT, |_| {
+            crate::tasks::plain(&log)
+                .get(from..)
+                .is_some_and(|l| l.contains(what))
+        })?;
+        anyhow::ensure!(seen, "never logged: {what}");
+        Ok(())
+    };
+    // A right click on the bar's first task: its menu, in the popover.
+    let found = bed.hp.dispatch_until(WAIT, |_| {
+        crate::tasks::logged_item(&crate::tasks::plain(&log), "Task(0)").is_some()
+    })?;
+    anyhow::ensure!(found, "no task in the bar");
+    let (x, y) =
+        crate::tasks::logged_item(&crate::tasks::plain(&log), "Task(0)").unwrap_or_default();
+    let right = f64::from(bed.hp.outputs()[0].1.width) - 8.0;
+    let from = crate::tasks::plain(&log).len();
+    common::over(
+        &mut bed.hp,
+        (right + x, 8.0 + y),
+        hocus_link::TASKS_NAMESPACE,
+    )?;
+    bed.hp.button(BTN_RIGHT, true);
+    bed.hp.button(BTN_RIGHT, false);
+    logged(&mut bed.hp, from, "a task's menu opens")?;
+    // The agent ticks a task meanwhile: it waits.
+    let mut claude = mcp(&bed.hp, "Claude")?;
+    let id = claude.send(
+        "tools/call",
+        json!({ "name": "tick_task", "arguments": { "id": "b", "intent": "Cocher le loyer" } }),
+    )?;
+    common::wait(&mut bed.hp, std::time::Duration::from_millis(1500))?;
+    assert_eq!(bed.todo().len(), 2, "done under the open menu");
+    // "Renommer": the title in its field; it still waits.
+    let from = crate::tasks::plain(&log).len();
+    for key in [common::KEY_DOWN, KEY_ENTER] {
+        bed.hp.key(key, true);
+        bed.hp.key(key, false);
+    }
+    logged(&mut bed.hp, from, "a task is renamed in its line")?;
+    common::wait(&mut bed.hp, std::time::Duration::from_millis(1500))?;
+    assert_eq!(bed.todo().len(), 2, "done under the rename");
+    // Let go (`Esc` puts the title back): done.
+    bed.hp.key(KEY_ESC, true);
+    bed.hp.key(KEY_ESC, false);
+    let ticked = claude.answer(&mut bed.hp, id)?["result"].clone();
+    assert_eq!(ticked["isError"], false, "{ticked}");
+    // Answered once ticked as the user ticks; the list's file follows on
+    // the day's thread, not before the answer (#1027).
+    let file = bed._dir.path().join("state/hocuspanda/tasks.json");
+    let written = bed
+        .hp
+        .dispatch_until(WAIT, |_| todo_in(&file) == ["Relire la spec"])?;
+    anyhow::ensure!(written, "not ticked: {:?}", bed.todo());
+    Ok(())
+}
+
+/// Spec #1003 §11 T3: `claim_task` by a second agent on a held task is
+/// refused, naming the first; the first lets it go, the second takes it;
+/// the link is kept in the state's `task-agents.json`.
+#[test]
+fn a_second_claim_on_a_held_task_is_refused_naming_the_first() -> anyhow::Result<()> {
+    let mut bed = bed_listing(true, TASKS, None, false, &["1920x1080"], Some(LOCAL))?;
+    let mut claude = mcp(&bed.hp, "Claude")?;
+    let mut codex = mcp(&bed.hp, "Codex")?;
+    let claimed = claude.tool(
+        &mut bed.hp,
+        "claim_task",
+        json!({ "id": "a", "intent": "Je relis la spec" }),
+    )?;
+    assert_eq!(claimed["isError"], false, "{claimed}");
+    assert_eq!(
+        bed.hp.task_agents(),
+        [("a".to_owned(), "Claude".to_owned())]
+    );
+    let refused = codex.tool(
+        &mut bed.hp,
+        "claim_task",
+        json!({ "id": "a", "intent": "Je la prends" }),
+    )?;
+    assert_eq!(refused["isError"], true, "{refused}");
+    assert!(
+        text(&refused).contains("held by another agent: Claude"),
+        "{refused}"
+    );
+    let not_its = codex.tool(
+        &mut bed.hp,
+        "release_task",
+        json!({ "id": "a", "intent": "Je la laisse" }),
+    )?;
+    assert_eq!(not_its["isError"], true, "{not_its}");
+    let file = bed._dir.path().join("state/hocuspanda/task-agents.json");
+    let kept = bed.hp.dispatch_until(WAIT, |_| {
+        std::fs::read_to_string(&file).is_ok_and(|t| t.contains("\"Claude\""))
+    })?;
+    anyhow::ensure!(kept, "the link is not kept");
+    let released = claude.tool(
+        &mut bed.hp,
+        "release_task",
+        json!({ "id": "a", "intent": "Je la laisse" }),
+    )?;
+    assert_eq!(released["isError"], false, "{released}");
+    let taken = codex.tool(
+        &mut bed.hp,
+        "claim_task",
+        json!({ "id": "a", "intent": "Je la prends" }),
+    )?;
+    assert_eq!(taken["isError"], false, "{taken}");
+    assert_eq!(bed.hp.task_agents(), [("a".to_owned(), "Codex".to_owned())]);
+    // An unknown task is refused, nothing linked.
+    let none = claude.tool(
+        &mut bed.hp,
+        "claim_task",
+        json!({ "id": "zz", "intent": "x" }),
+    )?;
+    assert_eq!(none["isError"], true, "{none}");
+    assert_eq!(bed.hp.task_agents().len(), 1);
+    Ok(())
+}
+
+/// The titles of the tasks `list_tasks` answered.
+fn listed_titles(listed: &Value) -> Vec<String> {
+    listed["structuredContent"]["tasks"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|t| t["title"].as_str().unwrap_or_default().to_owned())
+        .collect()
+}
+
+/// #1016: a claim moves the task to "En cours" (the local list's
+/// "doing"), where `list_tasks column=doing` finds it; released, it is
+/// back where it was.
+#[test]
+fn a_claim_moves_the_task_to_en_cours_and_a_release_puts_it_back() -> anyhow::Result<()> {
+    let mut bed = bed_listing(true, TASKS, None, false, &["1920x1080"], Some(LOCAL))?;
+    let mut claude = mcp(&bed.hp, "Claude")?;
+    let file = bed._dir.path().join("state/hocuspanda/tasks.json");
+    let doing = |file: &Path| -> Vec<String> {
+        std::fs::read_to_string(file)
+            .ok()
+            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+            .and_then(|l| l["doing"].as_array().cloned())
+            .unwrap_or_default()
+            .iter()
+            .map(|t| t["title"].as_str().unwrap_or_default().to_owned())
+            .collect()
+    };
+    let claimed = claude.tool(
+        &mut bed.hp,
+        "claim_task",
+        json!({ "id": "b", "intent": "Je paie" }),
+    )?;
+    assert_eq!(claimed["isError"], false, "{claimed}");
+    let moved = bed
+        .hp
+        .dispatch_until(WAIT, |_| doing(&file) == ["Payer le loyer"])?;
+    anyhow::ensure!(moved, "not in \"doing\": {:?}", bed.local()?);
+    assert_eq!(bed.todo(), ["Relire la spec"]);
+    // Read as the bar shows them: "En cours" first, then the rest.
+    let until = std::time::Instant::now() + WAIT;
+    let listed = loop {
+        let listed = claude.tool(&mut bed.hp, "list_tasks", json!({ "column": "doing" }))?;
+        if listed_titles(&listed) == ["Payer le loyer"] || std::time::Instant::now() > until {
+            break listed;
+        }
+        bed.hp
+            .dispatch_until(std::time::Duration::from_millis(100), |_| false)?;
+    };
+    assert_eq!(listed_titles(&listed), ["Payer le loyer"], "{listed}");
+    let todo = claude.tool(&mut bed.hp, "list_tasks", json!({}))?;
+    assert_eq!(listed_titles(&todo), ["Relire la spec"], "{todo}");
+    let released = claude.tool(
+        &mut bed.hp,
+        "release_task",
+        json!({ "id": "b", "intent": "Je la laisse" }),
+    )?;
+    assert_eq!(released["isError"], false, "{released}");
+    let back = bed.hp.dispatch_until(WAIT, |_| {
+        doing(&file).is_empty() && todo_in(&file).len() == 2
+    })?;
+    anyhow::ensure!(back, "not back: {:?}", bed.local()?);
+    assert_eq!(bed.todo(), ["Relire la spec", "Payer le loyer"]);
+    Ok(())
+}
+
+/// Spec #1003 §6 7: « Annuler » on a claim's toast releases the task.
+#[test]
+fn undoing_a_claim_releases_the_task() -> anyhow::Result<()> {
+    let mut bed = bed_listing(true, TASKS, None, false, &["1920x1080"], Some(LOCAL))?;
+    let mut claude = mcp(&bed.hp, "Claude")?;
+    let claimed = claude.tool(
+        &mut bed.hp,
+        "claim_task",
+        json!({ "id": "a", "intent": "Je relis la spec" }),
+    )?;
+    assert_eq!(claimed["isError"], false, "{claimed}");
+    assert_eq!(
+        bed.hp.task_agents(),
+        [("a".to_owned(), "Claude".to_owned())]
+    );
+    let toasted = bed
+        .hp
+        .dispatch_until(WAIT, |hp| hp.mcp_shown().toast.is_some())?;
+    anyhow::ensure!(toasted, "no toast");
+    let toast = bed
+        .hp
+        .mcp_shown()
+        .toast
+        .ok_or_else(|| anyhow::anyhow!("no toast"))?;
+    assert!(toast.undo, "{toast:?}");
+    let at = control_at(&mut bed, hocus_link::MCP_TOAST_NAMESPACE, "mcp-toast:Undo")?;
+    common::click_on(&mut bed.hp, at, hocus_link::MCP_TOAST_NAMESPACE)?;
+    let released = bed
+        .hp
+        .dispatch_until(WAIT, |hp| hp.task_agents().is_empty())?;
+    anyhow::ensure!(released, "still held: {:?}", bed.hp.task_agents());
+    let file = bed._dir.path().join("state/hocuspanda/task-agents.json");
+    let kept = bed.hp.dispatch_until(WAIT, |_| {
+        std::fs::read_to_string(&file).is_ok_and(|t| !t.contains("\"Claude\""))
+    })?;
+    anyhow::ensure!(kept, "the release is not kept");
+    Ok(())
+}
+
+/// Spec #1003 §11 T3: `note_task` writes a line under the agent's name,
+/// kept with the task (the local list's file), read back by `get_task`
+/// and `list_tasks`; its toast says it cannot be undone. A `read` agent
+/// cannot note; an unknown task or an empty note is refused.
+#[test]
+fn a_note_is_kept_under_the_agents_name_and_read_back() -> anyhow::Result<()> {
+    let mut bed = bed_listing(true, TASKS, None, false, &["1920x1080"], Some(LOCAL))?;
+    let mut claude = mcp(&bed.hp, "Claude")?;
+    let noted = claude.tool(
+        &mut bed.hp,
+        "note_task",
+        json!({ "id": "a", "text": "PR #1022 ouverte,\n tests verts", "intent": "Je note où j'en suis" }),
+    )?;
+    assert_eq!(noted["isError"], false, "{noted}");
+    let said = "Claude · PR #1022 ouverte, tests verts";
+    assert_eq!(noted["structuredContent"]["note"]["text"], said, "{noted}");
+    assert!(
+        noted["structuredContent"]["note"]["at"].is_string(),
+        "{noted}"
+    );
+    let file = bed._dir.path().join("state/hocuspanda/tasks.json");
+    let note_of = |file: &Path| {
+        std::fs::read_to_string(file)
+            .ok()
+            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+            .map(|l| l["todo"][0]["notes"][0]["text"].clone())
+            .unwrap_or_default()
+    };
+    let kept = bed.hp.dispatch_until(WAIT, |_| note_of(&file) == said)?;
+    anyhow::ensure!(kept, "not kept: {:?}", bed.local()?);
+    // The toast: one task noted, nothing to undo.
+    let toasted = bed
+        .hp
+        .dispatch_until(WAIT, |hp| hp.mcp_shown().toast.is_some())?;
+    anyhow::ensure!(toasted, "no toast");
+    let toast = bed
+        .hp
+        .mcp_shown()
+        .toast
+        .ok_or_else(|| anyhow::anyhow!("gone"))?;
+    assert_eq!(toast.summary.tasks_noted, 1);
+    assert_eq!(toast.summary.task_title.as_deref(), Some("Relire la spec"));
+    assert!(!toast.undo);
+    // Read back, once the day's snapshot has it.
+    let until = std::time::Instant::now() + WAIT;
+    let read = loop {
+        let read = claude.tool(&mut bed.hp, "get_task", json!({ "id": "a" }))?;
+        if read["structuredContent"]["task"]["notes"][0]["text"] == said
+            || std::time::Instant::now() > until
+        {
+            break read;
+        }
+        bed.hp.dispatch(std::time::Duration::from_millis(50))?;
+    };
+    assert_eq!(
+        read["structuredContent"]["task"]["notes"][0]["text"], said,
+        "{read}"
+    );
+    let listed = claude.tool(&mut bed.hp, "list_tasks", json!({}))?;
+    assert_eq!(
+        listed["structuredContent"]["tasks"][0]["note"]["text"], said,
+        "{listed}"
+    );
+    assert!(
+        listed["structuredContent"]["tasks"][1]["note"].is_null(),
+        "{listed}"
+    );
+    // A looking agent reads but does not note; nor is a task that is not.
+    let mut looker = mcp(&bed.hp, "Looker")?;
+    let refused = looker.tool(
+        &mut bed.hp,
+        "note_task",
+        json!({ "id": "a", "text": "x", "intent": "x" }),
+    )?;
+    assert_eq!(refused["isError"], true, "{refused}");
+    for args in [
+        json!({ "id": "zz", "text": "x", "intent": "x" }),
+        json!({ "id": "a", "text": "  ", "intent": "x" }),
+    ] {
+        let refused = claude.tool(&mut bed.hp, "note_task", args)?;
+        assert_eq!(refused["isError"], true, "{refused}");
+    }
+    let notes = bed.local()?["todo"][0]["notes"].clone();
+    assert_eq!(notes.as_array().map(Vec::len), Some(1), "{notes}");
     Ok(())
 }

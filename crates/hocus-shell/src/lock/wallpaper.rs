@@ -4,9 +4,10 @@
 //! never shows windows).
 //!
 //! Drawn on a thread of its own with the compositor's function
-//! ([`hocus_link::wallpaper::render`]), at twice the screen's logical
-//! size (smooth either way); until a screen's is drawn, its previous stays, and
-//! the plain dark before the first. Drawn, the lock's surfaces are woken.
+//! ([`hocus_link::wallpaper::render`]), at the screen's pixel size, the
+//! size the lock's surface is shown at; dropped at unlock ([`forget`]),
+//! drawn again at the next lock (#1020): until a screen's is drawn at a
+//! lock, the plain dark. Drawn, the lock's surfaces are woken.
 
 use std::{
     collections::HashMap,
@@ -17,14 +18,41 @@ use std::{
 };
 
 use hocus_link::wallpaper::{LockLook, Look, Wallpapers};
-use iced::advanced::image::Handle;
+use iced::{Size, advanced::image::Handle};
 
-/// What a screen's lock shows, at its size.
+/// A screen as the lock's picture is drawn for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Screen {
+    /// Its pixels: the lock surface's buffer, which the picture fills.
+    pub pixels: (u32, u32),
+    /// Its scale, in 120ths: a moving wallpaper's cells are drawn at
+    /// their logical size.
+    pub scale: u32,
+}
+
+impl Screen {
+    /// Under a lock surface `size` large in its own pixels, drawn `zoom`
+    /// times larger (the text size) on a screen at `scale` (120ths, 1 when
+    /// the compositor does not say it).
+    pub fn of(size: Size, zoom: f32, scale: Option<u32>) -> Self {
+        let scale = scale.filter(|s| *s > 0).unwrap_or(120);
+        let k = zoom * scale as f32 / 120.0;
+        Self {
+            pixels: (
+                (size.width * k).round() as u32,
+                (size.height * k).round() as u32,
+            ),
+            scale,
+        }
+    }
+}
+
+/// What a screen's lock shows, on that screen.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Key {
     look: Look,
     blurred: bool,
-    size: (u32, u32),
+    screen: Screen,
 }
 
 #[derive(Debug, Default)]
@@ -50,18 +78,9 @@ pub fn set(wallpapers: Wallpapers) -> bool {
     changed
 }
 
-/// A size of the lock's own, twice as large in the screen's logical pixels.
-fn on_screen((width, height): (u32, u32)) -> (u32, u32) {
-    let k = 2.0 * crate::layer::text_factor();
-    (
-        (width as f32 * k).round() as u32,
-        (height as f32 * k).round() as u32,
-    )
-}
-
-/// The lock's background on `output`, `size` logical pixels large: its
-/// picture once drawn (the previous meanwhile); `None` before any.
-pub fn background(output: &str, size: (u32, u32)) -> Option<Handle> {
+/// The lock's background on `output`, at its `screen`'s pixels: its
+/// picture once drawn at this lock; `None` before.
+pub fn background(output: &str, screen: Screen) -> Option<Handle> {
     let wallpapers = WALLPAPERS
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -70,9 +89,7 @@ pub fn background(output: &str, size: (u32, u32)) -> Option<Handle> {
     let key = Key {
         look: wallpapers.lock_look(output),
         blurred: wallpapers.lock == LockLook::Blurred,
-        // Twice the screen's logical size whatever the text size, which
-        // the lock's own pixels are at.
-        size: on_screen(size),
+        screen,
     };
     let mut made = MADE.lock().unwrap_or_else(PoisonError::into_inner);
     let made = made.get_or_insert_with(Made::default);
@@ -91,6 +108,20 @@ pub fn background(output: &str, size: (u32, u32)) -> Option<Handle> {
         }
     }
     shown.map(|(_, handle)| handle.clone())
+}
+
+/// The session is unlocked: the pictures go, and a picture still being
+/// drawn is dropped as it comes. The next lock draws them again.
+pub fn forget() {
+    let mut made = MADE.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(gone) = made.take()
+        && !gone.shown.is_empty()
+    {
+        tracing::debug!(
+            pictures = gone.shown.len(),
+            "the lock's wallpapers are let go"
+        );
+    }
 }
 
 /// The thread, started with the first background asked.
@@ -126,8 +157,12 @@ fn jobs() -> Option<&'static Mutex<Sender<Job>>> {
 }
 
 fn draw(output: String, key: Key) {
-    let mut rendered =
-        hocus_link::wallpaper::render(&key.look, (key.size.0 as i32, key.size.1 as i32));
+    let Screen { pixels, scale } = key.screen;
+    let mut rendered = hocus_link::wallpaper::render_at(
+        &key.look,
+        (pixels.0 as i32, pixels.1 as i32),
+        f64::from(scale) / 120.0,
+    );
     if key.blurred {
         rendered = hocus_link::wallpaper::soften(&rendered);
     }
@@ -142,6 +177,8 @@ fn draw(output: String, key: Key) {
         output,
         picture = %key.look.picture,
         blurred = key.blurred,
+        width = pixels.0,
+        height = pixels.1,
         "the lock's wallpaper is drawn"
     );
     let handle = Handle::from_rgba(
@@ -161,4 +198,78 @@ fn draw(output: String, key: Key) {
     crate::popover::tell(hocus_link::ToCompositor::Wake(
         hocus_link::LOCK_NAMESPACE.to_owned(),
     ));
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use super::*;
+
+    /// The pictures held, and those being drawn.
+    fn held() -> usize {
+        MADE.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .map_or(0, |made| made.shown.len() + made.asked.len())
+    }
+
+    /// Asks for `output`'s background until it is drawn: the pixels it
+    /// was drawn for (a built-in is drawn smaller, and stretched).
+    fn drawn(output: &str, screen: Screen) -> (u32, u32) {
+        let since = Instant::now();
+        loop {
+            if background(output, screen).is_some() {
+                let made = MADE.lock().unwrap_or_else(PoisonError::into_inner);
+                let shown = made.as_ref().and_then(|m| m.shown.get(output));
+                return shown.map(|(key, _)| key.screen.pixels).expect("held");
+            }
+            assert!(since.elapsed() < Duration::from_secs(30), "never drawn");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Criterion 1 of #1020: a screen W×H logical pixels large at scale s
+    /// gets a picture of W·s × H·s pixels, whatever the text size.
+    #[test]
+    fn the_lock_picture_is_the_screens_pixel_size() {
+        // A 1920×1200 panel at 1.25: 1536×960 logical.
+        let plain = Screen::of(Size::new(1536.0, 960.0), 1.0, Some(150));
+        assert_eq!(plain.pixels, (1920, 1200));
+        // At a text size of 125 %, the surface says itself 1.25 times
+        // smaller and is drawn that much larger: the same screen.
+        let text = Screen::of(Size::new(1228.8, 768.0), 1.25, Some(150));
+        assert_eq!(text.pixels, (1920, 1200));
+        // A scale the compositor does not say is 1.
+        assert_eq!(
+            Screen::of(Size::new(1536.0, 960.0), 1.0, None).pixels,
+            (1536, 960)
+        );
+
+        let screen = Screen::of(Size::new(640.0, 400.0), 1.0, Some(180));
+        assert_eq!(screen.pixels, (960, 600));
+        assert_eq!(drawn("eDP-1", screen), (960, 600));
+    }
+
+    /// Criterion 2 of #1020: once unlocked, no lock picture is held, nor
+    /// one being drawn kept as it comes.
+    #[test]
+    fn unlocking_forgets_the_pictures() {
+        let screen = Screen::of(Size::new(320.0, 200.0), 1.0, None);
+        drawn("eDP-1", screen);
+        drawn("HDMI-A-1", screen);
+        assert_eq!(held(), 2);
+        // One more asked, still being drawn as the session unlocks.
+        let other = Screen::of(Size::new(320.0, 200.0), 1.0, Some(240));
+        assert!(
+            background("eDP-1", other).is_some(),
+            "the previous meanwhile"
+        );
+        forget();
+        assert_eq!(held(), 0);
+        // The next lock draws them again; the picture asked before is
+        // dropped as it comes.
+        assert_eq!(drawn("eDP-1", screen), (320, 200));
+        assert_eq!(held(), 1);
+    }
 }

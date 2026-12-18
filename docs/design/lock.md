@@ -78,7 +78,10 @@ While locked:
   or copy anything is refused (`State::lock_lets`). The control socket
   takes agents' reports only, which show nothing but the count.
 - **Frames** go to the lock's surfaces only: the windows and the bar wait,
-  and the compositor draws nothing at rest.
+  and the compositor draws nothing at rest. Every window is told it is
+  `suspended` (xdg_toplevel) as the lock takes the screens, so that one
+  drawing on a timer of its own when its frame callbacks stop (a browser)
+  may stop; the unlock wakes them before its first frame (#1022).
 
 ## The password
 
@@ -186,6 +189,11 @@ times larger, its background still the screen's whole.
   on a thread of the shell's (`lock/wallpaper.rs`), `rgba(5,7,12,0.45)`
   over it. "Blurred" is a box blur made once on a small copy, never a
   live blur of the screen: the lock never shows windows.
+  Each screen's picture is drawn at that screen's pixel size (its
+  logical size times its scale, the size the lock's surface is shown
+  at), and kept only while locked: the unlock lets it go, and each lock
+  draws it again; until it is drawn, the screen shows the plain dark
+  (#1020).
   It is a canvas of its own under the rest: iced draws a canvas' images
   over its shapes.
   With a wallpaper's effect on (the snow, the koi…, `"dimmed"`, the shell
@@ -277,6 +285,7 @@ it draws:
 | `caps_lock_shows_as_it_locks_and_from_the_first_key` | On as it locks, off and on at once as keys come |
 | `too_many_attempts_wait_30_seconds_then_the_field_again` | PAM's refusal after three wrong: 30 s counting down on the compositor's clock, nothing typed, then the field |
 | `a_second_screen_shows_the_clock_alone` | The form on the bar's screen, the clock alone on the other |
+| `a_picture_wallpaper_shows_under_the_veil` | A picture wallpaper (`[wallpaper] picture`) on the lock, under its veil (#1035); read before the screens go off, whose empty scene is the plain dark's colour |
 | `a_shell_crash_keeps_the_session_locked` | The shell killed: locked, black, no key to a window; back, it draws the lock, which opens |
 | `unlocking_gives_the_desktop_back` | The shell told, its surfaces gone, the window drawn and holding the keyboard, the bar's clock drawing again |
 | `at_rest_while_locked_nothing_wakes_but_the_minute` | No frame, no commit of the lock or the bar at rest; the minute draws the lock once |

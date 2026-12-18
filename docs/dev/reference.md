@@ -33,6 +33,14 @@ target/debug/hocuspanda --backend headless --renderer gles --render-node /dev/dr
 RUST_LOG=hocus_compositor=debug                       # more of what it does
 ```
 
+The windows nobody sees: covered whole, their frame callbacks are
+answered once a second, quiet ones ten times a second
+(`src/slow_frames.rs`, #949); and they are told they are `suspended`
+(xdg_toplevel, `src/suspend.rs`, #1022) while locked, on a desktop not
+shown, minimised, or covered whole for 2 s, unless shown elsewhere (the
+overview, Alt+Tab, the actions palette) or shared or recorded. One
+configure a change, none when nothing changes.
+
 ## The compositor's log
 
 Its log is written on stderr by a thread of its own, lines dropped rather

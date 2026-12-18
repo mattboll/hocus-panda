@@ -11,7 +11,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     model::{
-        Calendar, CalendarId, Column, ColumnId, Event, EventId, Place, Task, TaskBoard, TaskId,
+        Calendar, CalendarId, Caps, Column, ColumnId, Edit, Event, EventId, NewCard, Note, Place,
+        Task, TaskBoard, TaskId,
     },
     snapshot::Login,
 };
@@ -160,12 +161,65 @@ pub trait KanbanSource: Send {
     /// The cards of `column`, in its order.
     fn cards(&mut self, column: &ColumnId) -> Result<Vec<Task>>;
 
-    /// A new card titled `title` at the top of `column`.
-    fn create(&mut self, column: &ColumnId, title: &str) -> Result<Task>;
+    /// A new card at the top of `column` (its bottom, when `card` says).
+    fn create(&mut self, column: &ColumnId, card: &NewCard) -> Result<Task>;
 
     /// Moves `card` to `place`: the top of a column (a task ticked into
     /// the done column), or back where it was (unticked).
     fn move_card(&mut self, card: &TaskId, place: &Place) -> Result<()>;
+
+    /// What it can do (#1015): asked after each read of the board (a
+    /// Planka board's role may change).
+    fn can(&self) -> Caps {
+        Caps::BASIC
+    }
+
+    /// `card`'s title, due date or description changed: the card as it
+    /// is now.
+    fn edit(&mut self, card: &TaskId, edit: &Edit) -> Result<Task> {
+        let _ = (card, edit);
+        Err(SourceError::Refused(
+            "this list's cards are not edited".to_owned(),
+        ))
+    }
+
+    /// `card`'s project: the label `project` put on it (made on the board
+    /// when missing), `was` taken off; `None` takes `was` off only.
+    fn set_project(
+        &mut self,
+        card: &TaskId,
+        project: Option<&str>,
+        was: Option<&str>,
+    ) -> Result<()> {
+        let _ = (card, project, was);
+        Err(SourceError::Refused("this list has no projects".to_owned()))
+    }
+
+    /// `card` deleted: to the board's trash where it has one (Planka 2),
+    /// else for good.
+    fn delete(&mut self, card: &TaskId) -> Result<()> {
+        let _ = card;
+        Err(SourceError::Refused(
+            "this list's cards are not deleted".to_owned(),
+        ))
+    }
+
+    /// `text` written on `card` (#1016), `at` when the source does not
+    /// say its own time: the note as kept (Planka's comment).
+    fn note(&mut self, card: &TaskId, text: &str, at: Timestamp) -> Result<Note> {
+        let _ = (card, text, at);
+        Err(SourceError::Refused(
+            "this list's cards take no notes".to_owned(),
+        ))
+    }
+
+    /// `tasks`' notes, as last written (#1016): read now where the source
+    /// keeps them apart from its cards (Planka's comments), at most
+    /// [`crate::model::NOTES_READ`] each. Not read is no error: the notes
+    /// known are kept.
+    fn read_notes(&mut self, tasks: &mut [Task]) {
+        let _ = tasks;
+    }
 
     /// How its server lets the user sign in, once it said; asked after
     /// each read of the board, so it may read it then, once. `None`: not
@@ -184,6 +238,9 @@ pub struct Columns {
     pub done: Column,
     /// `+` adds at its top.
     pub add: Column,
+    /// "En cours" (#1016): a task an agent takes goes to its top; none
+    /// unless the configuration names one.
+    pub doing: Option<Column>,
 }
 
 /// The names the configuration gives; empty: the default.
@@ -192,13 +249,16 @@ pub struct ColumnNames {
     pub tasks: String,
     pub done: String,
     pub add: String,
+    /// "En cours": empty, none.
+    pub doing: String,
 }
 
 impl ColumnNames {
     /// The columns of `board` these names say (case-insensitively): the
     /// tasks' column is the one named TODO, else the first; the done one
     /// the one named DONE, else the last; adding goes to the tasks'
-    /// column. A name given that no column has is an error.
+    /// column; "En cours" only when named. A name given that no column has
+    /// is an error.
     pub fn find(&self, board: &TaskBoard) -> Result<Columns> {
         let named = |name: &str, default: &str, fallback: Option<&Column>| -> Result<Column> {
             if name.trim().is_empty() {
@@ -218,7 +278,17 @@ impl ColumnNames {
         } else {
             named(&self.add, "", None)?
         };
-        Ok(Columns { tasks, done, add })
+        let doing = if self.doing.trim().is_empty() {
+            None
+        } else {
+            Some(named(&self.doing, "", None)?)
+        };
+        Ok(Columns {
+            tasks,
+            done,
+            add,
+            doing,
+        })
     }
 }
 
@@ -281,6 +351,8 @@ mod tests {
             ),
             ("Todo", "Done", "Todo")
         );
+        // "En cours" only when named.
+        assert_eq!(found.doing, None);
         let found = defaults
             .find(&board(&["Inbox", "Doing", "Shipped"]))
             .expect("found");
@@ -292,6 +364,7 @@ mod tests {
             tasks: "doing".to_owned(),
             done: "SHIPPED".to_owned(),
             add: "inbox".to_owned(),
+            doing: String::new(),
         };
         let found = named
             .find(&board(&["Inbox", "Doing", "Shipped"]))

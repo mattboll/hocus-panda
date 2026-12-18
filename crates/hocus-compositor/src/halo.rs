@@ -479,6 +479,15 @@ impl Halo {
         self.show(now, motion, wave)
     }
 
+    /// The waiting agents in what began, not yet taken (after a
+    /// reminder, those reminded of).
+    pub fn reminded(&self) -> impl Iterator<Item = u64> + '_ {
+        self.news
+            .iter()
+            .filter(|(_, c)| *c == Concern::Waiting)
+            .map(|&(id, _)| id)
+    }
+
     /// What began since last taken, in order: the agents that started
     /// waiting or finished, and the reminders.
     pub fn take_news(&mut self) -> Vec<(u64, Concern)> {
@@ -760,9 +769,17 @@ impl State {
 
     fn halo_remind(&mut self) {
         let (now, motion) = (self.now(), self.halo_motion());
+        let waves = self.halo.waves;
         if self.halo.remind(now, motion) {
             tracing::debug!("the halo's reminder");
             self.redraw = true;
+        }
+        // Its wave lifts the agents' pandas again (#946).
+        if self.halo.waves != waves
+            && self.shell_linked()
+            && let Some(id) = self.halo.reminded().last()
+        {
+            self.tell_shell(hocus_link::ToShell::AgentReminded(id));
         }
         self.arm_reminder();
         // Its panda peeks out once more (4.5).

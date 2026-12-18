@@ -843,6 +843,11 @@ impl App {
             row![check(Right::Windows), check(Right::Desktops)].spacing(6),
             row![check(Right::Settings), check(Right::Input)].spacing(6),
             row![check(Right::Draw), check(Right::Notifications)].spacing(6),
+            row![
+                check(Right::Tasks),
+                Space::new().width(Length::FillPortion(1))
+            ]
+            .spacing(6),
         ]
         .spacing(6);
         let apps = column![

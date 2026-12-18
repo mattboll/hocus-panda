@@ -4,8 +4,9 @@
 //! saying who and why; it stays 8 s, playing its mood, then goes back in. It comes out
 //! once more with a waiting agent's reminder (the halo's timer, 5 min by
 //! default, [`crate::halo`]), never for a stuck agent. A click on it goes
-//! to the agent (4.3), and it goes back at once. The latest replaces the
-//! one out.
+//! to the agent (4.3), and it goes back at once. Peeks take turns (#946):
+//! one coming while another is out waits until that one is back, then
+//! comes out, unless its agent was dealt with meanwhile; none is skipped.
 //!
 //! The halo says what began ([`crate::halo::Halo::take_news`]); the
 //! compositor tells the shell (`peek`), which draws the panda and its
@@ -33,9 +34,9 @@
 //! While the secretary's briefing is open (the shell's `briefing open`,
 //! 4.7b), no panda peeks out, and one out goes back at once: it would show
 //! through the briefing. What would have peeked out meanwhile is not kept
-//! for later; the halo still shows it.
+//! for later, nor are the turns waiting; the halo still shows them.
 
-use std::time::Duration;
+use std::{collections::VecDeque, time::Duration};
 
 use hocus_link::{PeekKind, ToShell};
 use smithay::{
@@ -113,6 +114,8 @@ struct Out {
 #[derive(Debug, Default)]
 pub struct Peeks {
     out: Option<Out>,
+    /// The agents' peeks waiting for their turn, oldest first.
+    turns: VecDeque<(u64, PeekKind)>,
     /// The shell's peek surfaces drawn so far, and still there.
     layers: Vec<LayerSurface>,
     /// The next moment's timer, and when it fires.
@@ -229,22 +232,57 @@ impl State {
         self.popover_motion()
     }
 
-    /// What the halo says began: the latest of it peeks out, of what
-    /// `[agents] peek` lets out (6.16).
+    /// What the halo says began, of what `[agents] peek` lets out (6.16):
+    /// each peeks out in turn.
     pub(crate) fn peek_news(&mut self) {
         let news = self.halo.take_news();
         let rule = self.config.agents.peek;
-        let latest = news
+        let peeks = news
             .into_iter()
-            .rev()
             .filter_map(|(id, concern)| match concern {
                 Concern::Waiting => Some((id, PeekKind::Waiting)),
                 Concern::ToSee => Some((id, PeekKind::Done)),
                 _ => None,
             })
-            .find(|&(_, kind)| rule.peeks(kind));
-        if let Some((id, kind)) = latest {
+            .filter(|&(_, kind)| rule.peeks(kind));
+        for (id, kind) in peeks {
+            self.peek_turn(id, kind);
+        }
+    }
+
+    /// Agent `id`'s panda peeks out for `kind`, or waits its turn while
+    /// another agent's is out or on its way back (#946); a winking
+    /// panda's it replaces.
+    fn peek_turn(&mut self, id: u64, kind: PeekKind) {
+        // Its own panda out (its reminder): it stays 8 s more, as it is.
+        let busy = self.peek.out.is_some_and(|o| {
+            o.back.is_some() || matches!(o.what, What::Agent(was, _) if was != id)
+        });
+        if !busy {
             self.peek_out(id, kind);
+            return;
+        }
+        if self.peek.briefing || !self.shell_linked() {
+            return;
+        }
+        // Once each: a newer reason for the same agent takes its turn's.
+        self.peek.turns.retain(|&(was, _)| was != id);
+        tracing::debug!(
+            id,
+            kind = kind.name(),
+            waiting = self.peek.turns.len() + 1,
+            "a peek waits its turn"
+        );
+        self.peek.turns.push_back((id, kind));
+    }
+
+    /// The next waiting peek whose agent still needs it comes out.
+    fn peek_next_turn(&mut self) {
+        while let Some((id, kind)) = self.peek.turns.pop_front() {
+            if self.halo.counts(id, concern(kind)) && self.config.agents.peek.peeks(kind) {
+                self.peek_out(id, kind);
+                return;
+            }
         }
     }
 
@@ -420,6 +458,9 @@ impl State {
     /// until it closes.
     pub(crate) fn peek_briefing(&mut self, open: bool) {
         self.peek.briefing = open;
+        if open {
+            self.peek.turns.clear();
+        }
         if open && self.peek.out.is_some_and(|o| o.back.is_none()) {
             tracing::debug!("the briefing opens: the panda goes back");
             self.peek_back();
@@ -436,6 +477,10 @@ impl State {
     /// After the agents changed: a panda whose agent no longer waits, or
     /// was seen, or that the user acted on, goes back.
     pub(crate) fn peek_follows(&mut self) {
+        let halo = &self.halo;
+        self.peek
+            .turns
+            .retain(|&(id, kind)| halo.counts(id, concern(kind)));
         if let Some(out) = self.peek.out
             && let What::Agent(id, kind) = out.what
             && out.back.is_none()
@@ -472,12 +517,14 @@ impl State {
             self.tell_shell(ToShell::NoPeek);
             self.redraw = true;
         }
+        self.peek_next_turn();
         self.arm_peek();
     }
 
     /// The shell went: its surfaces with it.
     pub(crate) fn peek_shell_gone(&mut self) {
         self.peek.out = None;
+        self.peek.turns.clear();
         self.peek.briefing = false;
         self.peek.waiting_new = None;
         self.peek.layers.clear();

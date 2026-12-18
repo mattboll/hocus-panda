@@ -22,7 +22,7 @@ use std::{
 };
 
 use hocus_day::{
-    Change, Clock, Config, Day, Env, Update, Workers, google,
+    Change, ChangeId, Clock, Config, Day, Env, Update, Workers, google,
     model::{EventId, TaskId},
     secrets::Secrets,
 };
@@ -263,11 +263,10 @@ pub fn on_change(wake: impl FnMut() -> bool + Send + 'static) {
     }
 }
 
-/// A change of the bar's tasks, sent at once to their account.
-pub fn change(change: Change) {
-    let Some(service) = SERVICE.get() else {
-        return;
-    };
+/// A change of the bar's tasks, sent at once to their account: its
+/// number, if an account takes it.
+pub fn change(change: Change) -> Option<ChangeId> {
+    let service = SERVICE.get()?;
     let id = service
         .workers
         .lock()
@@ -277,6 +276,7 @@ pub fn change(change: Change) {
         Some(id) => tracing::debug!(id = id.0, ?change, "a change of the day's tasks"),
         None => tracing::info!(?change, "the day's tasks take no change"),
     }
+    id
 }
 
 /// The months of `months` (any of their days) outside the window, asked
@@ -306,13 +306,19 @@ pub fn refresh() {
 /// What the compositor's `day` line asks.
 pub fn ask(ask: DayAsk) {
     match ask {
-        DayAsk::Add(title) => change(Change::Add { title }),
-        DayAsk::Tick(task) => change(Change::Tick {
-            task: TaskId::new(task),
-        }),
-        DayAsk::Untick(task) => change(Change::Untick {
-            task: TaskId::new(task),
-        }),
+        DayAsk::Add(title) => {
+            change(Change::add(title));
+        }
+        DayAsk::Tick(task) => {
+            change(Change::Tick {
+                task: TaskId::new(task),
+            });
+        }
+        DayAsk::Untick(task) => {
+            change(Change::Untick {
+                task: TaskId::new(task),
+            });
+        }
         DayAsk::Refresh => refresh(),
         // Blocking (Online Accounts' thread is waited for): off the loop.
         DayAsk::Reconfigure => {

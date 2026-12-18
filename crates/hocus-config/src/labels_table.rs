@@ -13,6 +13,16 @@ pub const ALL: &[Label] = &[
         said: Said::Choices(&[("all", hocus_words::settings::agents::FOR_EVERYTHING), ("waiting", hocus_words::settings::agents::WHEN_AN_AGENT_WAITS_FOR_YOU), ("off", hocus_words::settings::agents::NEVER)]),
     },
     Label {
+        key: "agents.launch",
+        name: hocus_words::settings::agents::LAUNCH_AN_AGENT_WITH,
+        said: Said::Choices(&[("claude-code", hocus_words::settings::acting::CLAUDE_CODE), ("codex", hocus_words::settings::agents::LAUNCH_CODEX), ("command", hocus_words::settings::agents::LAUNCH_A_COMMAND)]),
+    },
+    Label {
+        key: "agents.launch-command",
+        name: hocus_words::settings::agents::LAUNCH_COMMAND,
+        said: Said::Other,
+    },
+    Label {
         key: "agents.pandas",
         name: hocus_words::settings::agents::PANDAS_IN_THE_AGENTS_ROWS,
         said: Said::Switch,
@@ -445,7 +455,7 @@ pub const ALL: &[Label] = &[
     Label {
         key: "pointer.acceleration",
         name: hocus_words::settings::mouse::ACCELERATION,
-        said: Said::Choices(&[("adaptive", hocus_words::settings::mouse::ADAPTIVE), ("flat", hocus_words::settings::app_applications_view::NONE)]),
+        said: Said::Choices(&[("adaptive", hocus_words::settings::mouse::ADAPTIVE), ("flat", hocus_words::settings::agenda::NO_COLUMN)]),
     },
     Label {
         key: "pointer.left-handed",
@@ -770,6 +780,11 @@ pub const ALL: &[Label] = &[
     Label {
         key: "shortcuts.take-to-desktop-right",
         name: hocus_words::settings::keyboard::TAKE_TO_THE_DESKTOP_ON_THE_2,
+        said: Said::Other,
+    },
+    Label {
+        key: "shortcuts.tasks",
+        name: hocus_words::settings::keyboard::ADD_A_TASK,
         said: Said::Other,
     },
     Label {

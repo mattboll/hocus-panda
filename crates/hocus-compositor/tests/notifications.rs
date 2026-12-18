@@ -50,6 +50,12 @@ use zbus::{MatchRule, MessageStream, OwnedVariant, Variant};
 /// The full bar's right edge's distance from the screen's, and the gap.
 const CARDS_RIGHT: i32 = 1920 - 8 - 196 - 8;
 
+/// The time of a bubble a test hovers, in ms. Its countdown runs from
+/// when the shell hears it, the pointer comes once it is drawn, and on a
+/// loaded machine that takes long enough for a short one to go first
+/// (#1040): the pointer then never rests on it.
+const HOVERED_MS: i32 = 6000;
+
 /// What the client heard: `closed ID REASON`, `action ID KEY`.
 type Heard = Arc<Mutex<Vec<String>>>;
 
@@ -337,6 +343,17 @@ impl Bed {
         Ok(self.bubbles())
     }
 
+    /// Rests the pointer on the one bubble, once drawn, until the shell
+    /// paused the countdowns.
+    fn hover(&mut self) -> anyhow::Result<()> {
+        let card = self.shows(1)?[0];
+        common::point(
+            &mut self.hp,
+            (f64::from(card.x + 60), f64::from(card.y + 30)),
+        )?;
+        self.logged("paused=true")
+    }
+
     /// What the client heard so far.
     fn heard(&self) -> Vec<String> {
         self.heard
@@ -509,16 +526,43 @@ impl Bed {
         found
     }
 
+    /// The history's popover once drawn at the height the shell last gave
+    /// it since it opened. Its bottom sits on the bar's: a line taken out
+    /// brings its top down, and a place read before the shell committed
+    /// that (a loaded machine) was the old one, a click there outside it,
+    /// which closed it (#1037).
+    fn settled_history(&mut self) -> anyhow::Result<Rect> {
+        let log = self.log();
+        let opened = log.rfind("a popover opens item=Notifications").unwrap_or(0);
+        let height: Option<i32> = log[opened..]
+            .lines()
+            .rev()
+            .filter_map(|l| l.split("the popover's size changes height=").nth(1))
+            .next()
+            .and_then(|h| h.trim().parse().ok());
+        let drawn = self.hp.dispatch_until(WAIT, |hp| {
+            let drawn = common::drawn_popovers(hp);
+            drawn.len() == 1 && height.is_none_or(|h| drawn[0].height == h)
+        })?;
+        anyhow::ensure!(
+            drawn,
+            "the history is not drawn {height:?} high: {:?}",
+            common::drawn_popovers(&self.hp)
+        );
+        Ok(common::drawn_popovers(&self.hp)[0])
+    }
+
     /// Where `name` (`Clear`, `Switch`, `Item(3)`, `Close(3)`…) is on the
-    /// screen, as the kit's dump last placed it.
-    pub(super) fn history_item(&self, name: &str) -> anyhow::Result<(f64, f64)> {
+    /// screen, as the kit's dump last placed it, on the history drawn at
+    /// its last size.
+    pub(super) fn history_item(&mut self, name: &str) -> anyhow::Result<(f64, f64)> {
         let at = self
             .history_places()
             .into_iter()
             .find(|(who, _)| who == name)
             .map(|(_, at)| at)
             .ok_or_else(|| anyhow::anyhow!("no {name} in the kit's dump"))?;
-        let popover = self.history();
+        let popover = self.settled_history()?;
         Ok((f64::from(popover.x) + at.0, f64::from(popover.y) + at.1))
     }
 
@@ -608,16 +652,12 @@ fn hovering_a_bubble_pauses_its_countdown() -> anyhow::Result<()> {
     };
     let mut bed = start(&shell, |_, _| {})?;
     let id = bed.notify(Notice {
-        timeout: 1200,
+        timeout: HOVERED_MS,
         ..Notice::default()
     })?;
-    let card = bed.shows(1)?[0];
-    common::point(
-        &mut bed.hp,
-        (f64::from(card.x + 60), f64::from(card.y + 30)),
-    )?;
-    bed.logged("paused=true")?;
-    bed.idle(Duration::from_millis(2500))?;
+    bed.hover()?;
+    // Past its whole time.
+    bed.idle(Duration::from_millis(u64::try_from(HOVERED_MS)? + 1000))?;
     assert_eq!(bed.bubbles().len(), 1, "it went while hovered");
     assert!(bed.heard().is_empty(), "{:?}", bed.heard());
     // Away from it, it goes after what was left.
@@ -1180,16 +1220,11 @@ fn the_badge_counts_what_was_not_seen_and_opening_the_history_resets_it() -> any
     bed.logged("the bell unread=1")?;
     // One the pointer rested on: seen, not counted.
     let id = bed.notify(Notice {
-        timeout: 1500,
+        timeout: HOVERED_MS,
         summary: "Hugo dans #dev",
         ..Notice::default()
     })?;
-    let card = bed.shows(1)?[0];
-    common::point(
-        &mut bed.hp,
-        (f64::from(card.x + 60), f64::from(card.y + 30)),
-    )?;
-    bed.logged("paused=true")?;
+    bed.hover()?;
     bed.hp.pointer_move(400.0, 600.0);
     bed.expires(id)?;
     // A low one: counted.

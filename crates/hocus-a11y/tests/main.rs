@@ -14,6 +14,10 @@
 
 mod atspi;
 
+// The tests' private D-Bus daemon, hocus-day's: it ends with the test.
+#[path = "../../hocus-day/tests/fakes/bus.rs"]
+mod bus;
+
 /// A test file that is not a module here is not built, and its tests would
 /// be missed in silence (the crate's `autotests = false`).
 #[test]

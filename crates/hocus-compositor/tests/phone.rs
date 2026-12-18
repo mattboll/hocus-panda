@@ -26,10 +26,7 @@ use crate::kdeconnect;
 use crate::nm;
 
 use std::{
-    io::{Read, Write},
-    os::unix::net::UnixStream,
     path::{Path, PathBuf},
-    sync::mpsc,
     time::{Duration, Instant},
 };
 
@@ -418,35 +415,6 @@ impl Bed {
     fn opened(&self) -> String {
         std::fs::read_to_string(self.fakes.dir.path().join("opened")).unwrap_or_default()
     }
-
-    /// `hocus msg a11y`'s answer, from a thread while the loop runs.
-    fn a11y(&mut self) -> anyhow::Result<String> {
-        let path = self
-            .hp
-            .control_socket()
-            .context("no control socket")?
-            .to_path_buf();
-        let (said, heard) = mpsc::channel();
-        std::thread::spawn(move || {
-            let asked = (|| -> std::io::Result<String> {
-                let mut stream = UnixStream::connect(&path)?;
-                stream.set_read_timeout(Some(WAIT))?;
-                stream.write_all(b"msg a11y\n")?;
-                let mut answer = String::new();
-                stream.read_to_string(&mut answer)?;
-                Ok(answer)
-            })();
-            let _ = said.send(asked);
-        });
-        let mut answer = None;
-        self.hp.dispatch_until(WAIT, |_| {
-            if answer.is_none() {
-                answer = heard.try_recv().ok();
-            }
-            answer.is_some()
-        })?;
-        Ok(answer.context("no answer")??)
-    }
 }
 
 fn orange((r, g, b): (u8, u8, u8)) -> bool {
@@ -706,16 +674,8 @@ fn a_screen_reader_reads_its_name_kind_and_battery() -> anyhow::Result<()> {
     };
     let mut bed = Bed::start(&shell, with(vec![PIXEL]))?;
     bed.surface_is(FOUR)?;
-    let mut said = String::new();
-    let start = Instant::now();
-    while start.elapsed() < WAIT {
-        said = bed.a11y()?;
-        if said.contains("Pixel 8, téléphone, batterie 82 %") {
-            return Ok(());
-        }
-        wait(&mut bed.hp, Duration::from_millis(200))?;
-    }
-    anyhow::bail!("screen readers read:\n{said}")
+    common::a11y_holding(&mut bed.hp, &["Pixel 8, téléphone, batterie 82 %"])?;
+    Ok(())
 }
 
 #[test]

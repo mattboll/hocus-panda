@@ -78,7 +78,8 @@ pub enum Item {
     TodayLine(u8),
     /// Today's "+ N autres aujourd'hui": Day.5's calendar on today.
     TodayMore,
-    /// The mini form's to-do item (Day.4): the tasks' popover.
+    /// The mini form's to-do item (Day.4), or the full form's to-do
+    /// header (#1043): the tasks' popover.
     Tasks,
     /// The group's "+ N autres" (Day.4): the same popover, every task.
     TasksMore,
@@ -88,6 +89,9 @@ pub enum Item {
     /// The box of the group's line, from its top: a click, or `Space` or
     /// `Enter` while it holds the keyboard, ticks it (or unticks it).
     Task(u8),
+    /// The panda of the agent working on a line's task (#1016): a click
+    /// goes to the agent's window, as its row in the agents' group does.
+    TaskAgent(u64),
     /// Day.1's first-run card's "Choisir…": the sources' popover, step by
     /// step.
     DayChoose,
@@ -156,6 +160,7 @@ impl Item {
                 | Self::TodayMore
                 | Self::TaskAdd
                 | Self::Task(_)
+                | Self::TaskAgent(_)
                 | Self::DayLater
                 | Self::Window(_)
                 | Self::WindowClose(_)
@@ -195,7 +200,7 @@ impl Item {
             | Self::TranscribeStop
             | Self::TodayLine(_)
             | Self::TodayMore => false,
-            Self::TasksMore | Self::TaskAdd | Self::Task(_) => false,
+            Self::TasksMore | Self::TaskAdd | Self::Task(_) | Self::TaskAgent(_) => false,
             Self::Window(_) | Self::WindowClose(_) | Self::WindowsMore => false,
             Self::Drive(_) | Self::Eject(_) => false,
             Self::DayChoose | Self::DayLater => false,
@@ -287,6 +292,7 @@ impl Item {
             | Self::TodayMore
             | Self::TaskAdd
             | Self::Task(_)
+            | Self::TaskAgent(_)
             | Self::DayLater
             | Self::Window(_)
             | Self::WindowClose(_)
@@ -326,7 +332,7 @@ impl Item {
             Self::InUse => in_use::opening(),
             Self::Camera => camera::opening(camera::Tab::Image),
             Self::Microphone => camera::opening(camera::Tab::Voice),
-            Self::Menu | Self::TaskAdd | Self::Task(_) => {}
+            Self::Menu | Self::TaskAdd | Self::Task(_) | Self::TaskAgent(_) => {}
             Self::MeetingMark => meeting::opening(),
             Self::Transcribe => transcribe::opening(),
             Self::Meeting | Self::Join | Self::TranscribeStop => {}
@@ -375,6 +381,7 @@ impl Item {
             | Self::TodayMore
             | Self::TaskAdd
             | Self::Task(_)
+            | Self::TaskAgent(_)
             | Self::DayLater
             | Self::Clipboard
             | Self::Window(_)
@@ -438,6 +445,7 @@ impl Item {
                 | Self::TasksMore
                 | Self::TaskAdd
                 | Self::Task(_)
+                | Self::TaskAgent(_)
                 | Self::DayChoose
                 | Self::DayLater,
                 _,

@@ -208,14 +208,19 @@ way while recording and when a day is read:
 |---|---|
 | sustained CPU | the compositor and the shell above 10 % of one core on average over 5 min; a run whose 5 min overlap the last one's continues it |
 | frames at rest | more than 1 frame a second for 1 min, with no input, no application's window drawing, beside the desktop's own motions |
-| wakeups | more than 5 loop wakeups a second on average over 10 min with no input |
-| memory only growing | the compositor's or the shell's, rising for more than 3 h at more than 2 MB an hour, each of its last three hours higher than the one before, never more than 5 % back |
+| wakeups | more than 5 loop wakeups a second in at least 80 % of the samples over 10 min, with no input and no application drawing |
+| spin | more than 50 loop turns for each input event, application commit or scene built, and more than 500 turns a second, in each sample for 1 min, with input or without (a normal working session is 4 to 7 turns a thing) |
+| memory only growing | the compositor's or the shell's, rising by 2 MB or more in each of its last 6 hours, never more than 5 % back (a step then a plateau, a wallpaper drawn once and kept, is not a leak); its rate is the mean of those 6 hours, and it ends with the first hour that rises less |
 | slow moment | a frame or a loop turn over 50 ms (not in the first 30 s, while the session starts); those a minute apart or less are one, with their worst |
 
 A gap (the machine asleep, the session off) ends what was running. A
 signal raised sends a notification of low urgency (to the history, no
 bubble), once a day per kind (even across sessions: the `notified`
-lines), "Le bureau a dessiné 9 images par seconde sans rien qui bouge
+lines, each with the value notified), unless much worse: a kind is
+notified again the same day when its value is at least 5 times the
+worst already notified that day (sustained CPU at 10 % in the morning,
+then 60 % in the afternoon; at 20 %, nothing), whether a new run or one
+that grew. "Le bureau a dessiné 9 images par seconde sans rien qui bouge
 (depuis 15:10)."; opened from the history, it opens the Settings'
 Performances page. The notification is sent and waited on by a thread of
 its own; only its opening comes back to the loop.
@@ -253,6 +258,19 @@ screenshots.
   any case.
 - Reading a day (the page, the command): on the Settings' own thread as
   the page shows, nothing at rest.
+
+### Sharing's budget (#1017)
+
+While a screen or a window is shared (`tests/sharing.rs`), the loop
+turns, over 2 s: at rest, at most the most frames a second a consumer
+may agree on (60), the rings' 20 steps and 2 more, a second
+(`a_screen_shared_at_rest_wakes_the_loop_at_its_pace`; about 45 turns a
+second measured); with a window drawing every 16 ms, at most 4 turns a
+frame drawn beyond that (`a_drawing_window_shared_wakes_the_loop_once_a_frame`),
+the same with a consumer that takes no buffer
+(`a_consumer_that_takes_nothing_leaves_the_loop_still`). A calloop
+channel's `Sender` wakes the loop when it is dropped: one is never cloned
+per frame or per turn.
 
 ### The heap over a day of use (#827)
 
@@ -422,6 +440,10 @@ What it cost, and what changed:
   heights' texels written in place, not allocated each step.
 - A cap's glints, which twinkle at each step, are drawn straight, not
   into a texture first.
+- **Scenes on a screen that shows nothing new.** With two screens, one
+  built 64 to 159 scenes a second and drew none: a pointer motion now
+  asks only the screens the cursor was on and is on, and a window
+  covered whole commits without asking for a scene (#1023).
 
 On a GPU, `draw` and the textures' parts of `build` (the snow's flakes,
 the koi under their water, the drops' map) cost the loop far less than

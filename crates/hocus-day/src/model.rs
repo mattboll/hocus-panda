@@ -360,6 +360,165 @@ pub struct Task {
     /// order is by this number, smallest first (Planka's own positions;
     /// the user's manual sort).
     pub position: f64,
+    /// Its description, as its source keeps it (Planka's Markdown), shown
+    /// as plain text (#1015).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    /// Its labels' names (Planka's; the local list's project): the one
+    /// named as a project is its project ([`Task::project_in`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub labels: Vec<String>,
+    /// Its notes, the latest first (#1016): Planka's comments (its last
+    /// [`NOTES_READ`]), the local list's own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<Note>,
+}
+
+/// The notes read of a card: an agent asks for the last 5 (spec #1003 §5).
+pub const NOTES_READ: usize = 5;
+
+/// A line written on a task (#1016): an agent's starts with its name
+/// ("Claude · PR #1022 ouverte"), as Planka keeps it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Note {
+    pub text: String,
+    pub at: Timestamp,
+}
+
+/// Between a note's author and its words.
+pub const NOTE_BY: &str = " · ";
+
+impl Note {
+    /// Its author, when it starts with one (a name, then [`NOTE_BY`]),
+    /// and its words.
+    pub fn by(&self) -> (Option<&str>, &str) {
+        match self.text.split_once(NOTE_BY) {
+            Some((name, words))
+                if !name.is_empty() && name.chars().count() <= 40 && !name.contains('\n') =>
+            {
+                (Some(name), words)
+            }
+            _ => (None, &self.text),
+        }
+    }
+}
+
+impl Task {
+    /// A task of `title` at `position`, nothing more.
+    pub fn new(id: impl Into<String>, title: impl Into<String>, position: f64) -> Self {
+        Self {
+            id: TaskId::new(id),
+            title: title.into(),
+            due: None,
+            position,
+            description: String::new(),
+            labels: Vec::new(),
+            notes: Vec::new(),
+        }
+    }
+
+    /// Its project among `projects`: its first label named as one of them
+    /// (case and accents ignored, #1015 spec §3.8), as `projects` writes it.
+    pub fn project_in<'a>(&self, projects: &'a [String]) -> Option<&'a str> {
+        self.labels.iter().find_map(|label| {
+            let key = name_key(label);
+            projects
+                .iter()
+                .find(|p| name_key(p) == key)
+                .map(String::as_str)
+        })
+    }
+
+    /// Whether it carries `project`'s label.
+    pub fn has_label(&self, project: &str) -> bool {
+        let key = name_key(project);
+        self.labels.iter().any(|l| name_key(l) == key)
+    }
+}
+
+/// A name as names are compared: case and accents ignored (as projects'
+/// are, hocus-link's `name_key`).
+pub fn name_key(name: &str) -> String {
+    use unicode_normalization::UnicodeNormalization as _;
+    name.trim()
+        .nfd()
+        .filter(|c| !unicode_normalization::char::is_combining_mark(*c))
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// What a tasks' source can do (#1015, spec §3.1): what it cannot is not
+/// offered, to the user nor to agents. A board the user only views can
+/// nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub struct Caps {
+    pub add: bool,
+    pub tick: bool,
+    pub order: bool,
+    pub rename: bool,
+    pub due: bool,
+    pub description: bool,
+    pub project: bool,
+    pub delete: bool,
+    pub note: bool,
+}
+
+impl Caps {
+    /// Everything: the local list, a Planka editor's.
+    pub const ALL: Self = Self {
+        add: true,
+        tick: true,
+        order: true,
+        rename: true,
+        due: true,
+        description: true,
+        project: true,
+        delete: true,
+        note: true,
+    };
+    /// Adding, ticking and ordering: what every source did before #1015.
+    pub const BASIC: Self = Self {
+        add: true,
+        tick: true,
+        order: true,
+        rename: false,
+        due: false,
+        description: false,
+        project: false,
+        delete: false,
+        note: false,
+    };
+    /// Reading only.
+    pub const NONE: Self = Self {
+        add: false,
+        tick: false,
+        order: false,
+        rename: false,
+        due: false,
+        description: false,
+        project: false,
+        delete: false,
+        note: false,
+    };
+}
+
+/// A card to make: its title and what comes with it.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct NewCard {
+    pub title: String,
+    pub due: Option<Timestamp>,
+    pub description: String,
+    /// At the column's bottom rather than its top (an agent's, spec §5).
+    pub bottom: bool,
+}
+
+/// What an edit changes of a card; `None`: left as it is.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Edit {
+    pub title: Option<String>,
+    /// `Some(None)` removes the due date.
+    pub due: Option<Option<Timestamp>>,
+    pub description: Option<String>,
 }
 
 /// Tasks in their column's order: by position, then by id.
@@ -371,12 +530,59 @@ pub fn sort_tasks(tasks: &mut [Task]) {
     });
 }
 
-/// Where a card goes: a column, and a position in it, or its top.
+/// Where a card goes: a column, and where in it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Place {
     pub column: ColumnId,
-    /// `None`: above every card of the column.
-    pub position: Option<f64>,
+    pub at: Spot,
+}
+
+/// Where in a column: always said relative to a card, never as a number
+/// the view computed (#1003, spec §2.6), so that a column changed
+/// meanwhile (another client, a phone, an agent) still gets the move the
+/// user meant. Each source turns it into its own numbers when it sends.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Spot {
+    /// Above every card of the column.
+    Top,
+    /// Right after that card; at the top if it is no longer there.
+    After(TaskId),
+}
+
+/// The position right after `after` among `cards` (in their order,
+/// `card` left out): halfway to the next, or `gap` past it when it is the
+/// last. `None` when `after` is not among them.
+pub fn after_position(cards: &[Task], card: &TaskId, after: &TaskId, gap: f64) -> Option<f64> {
+    let mut rest = cards.iter().filter(|t| t.id != *card);
+    let before = rest.find(|t| t.id == *after)?.position;
+    Some(match rest.next() {
+        Some(next) => before + (next.position - before) / 2.0,
+        None => before + gap,
+    })
+}
+
+/// `task` moved right after `after` in `tasks` (to the top for `None`):
+/// whether it moved. Nothing moves when either is not there, or when it is
+/// there already.
+pub fn move_task(tasks: &mut Vec<Task>, task: &TaskId, after: Option<&TaskId>) -> bool {
+    let Some(from) = tasks.iter().position(|t| t.id == *task) else {
+        return false;
+    };
+    let to = match after {
+        None => 0,
+        Some(after) if after == task => return false,
+        Some(after) => match tasks.iter().position(|t| t.id == *after) {
+            Some(i) if i < from => i + 1,
+            Some(i) => i,
+            None => return false,
+        },
+    };
+    if to == from {
+        return false;
+    }
+    let moved = tasks.remove(from);
+    tasks.insert(to, moved);
+    true
 }
 
 /// Today's bounds in `now`'s zone: its first instant and the next day's.
@@ -392,6 +598,23 @@ pub fn today(now: &Zoned) -> (Timestamp, Timestamp) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_task_moves_right_after_another_or_to_the_top() {
+        let task = |id: &str| Task::new(id, id, 0.0);
+        let ids = |tasks: &[Task]| tasks.iter().map(|t| t.id.0.clone()).collect::<Vec<_>>();
+        let mut tasks: Vec<Task> = ["a", "b", "c", "d"].into_iter().map(task).collect();
+        let id = TaskId::new;
+        assert!(move_task(&mut tasks, &id("d"), Some(&id("a"))));
+        assert_eq!(ids(&tasks), ["a", "d", "b", "c"]);
+        assert!(move_task(&mut tasks, &id("a"), Some(&id("c"))));
+        assert_eq!(ids(&tasks), ["d", "b", "c", "a"]);
+        assert!(move_task(&mut tasks, &id("c"), None));
+        assert_eq!(ids(&tasks), ["c", "d", "b", "a"]);
+        assert!(!move_task(&mut tasks, &id("d"), Some(&id("c"))));
+        assert!(!move_task(&mut tasks, &id("x"), None));
+        assert!(!move_task(&mut tasks, &id("b"), Some(&id("x"))));
+    }
 
     #[test]
     fn a_meeting_address_from_the_place_else_a_video_service_in_the_description() {
@@ -501,12 +724,7 @@ mod tests {
 
     #[test]
     fn tasks_are_in_their_columns_order() {
-        let task = |id: &str, position: f64| Task {
-            id: TaskId::new(id),
-            title: id.to_owned(),
-            due: None,
-            position,
-        };
+        let task = |id: &str, position: f64| Task::new(id, id, position);
         let mut tasks = vec![
             task("c", 131_070.0),
             task("a", 65_535.0),

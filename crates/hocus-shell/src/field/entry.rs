@@ -35,7 +35,7 @@ use iced::{
 
 use super::{
     Act, Field, Gesture, Kind, Lines, Outcome, ime, keys,
-    view::{Laid, Look, Style},
+    view::{Laid, Look, Mark, Style},
 };
 
 /// Two presses this close in time, and 4 px in place, are one gesture: a
@@ -159,6 +159,11 @@ impl Entry {
     pub fn clear(&mut self) {
         self.field.wipe();
         self.clicks = None;
+    }
+
+    /// Its whole text selected, as `Ctrl+A` does.
+    pub fn select_all(&mut self) {
+        let _ = self.key(&Key::Character("a".into()), Modifiers::CTRL, None);
     }
 
     /// What `key` does to it, once the surface took its own keys.
@@ -293,6 +298,19 @@ impl Entry {
     /// selection, and its caret while it has the keyboard (`focused`),
     /// where an input method then opens.
     pub fn draw(&self, f: &mut Frame, place: Place, placeholder: &str, look: &Look, focused: bool) {
+        self.draw_marked(f, place, placeholder, look, focused, None);
+    }
+
+    /// Drawn as [`Entry::draw`], `mark`'s words on a chip's tint.
+    pub fn draw_marked(
+        &self,
+        f: &mut Frame,
+        place: Place,
+        placeholder: &str,
+        look: &Look,
+        focused: bool,
+        mark: Option<&Mark>,
+    ) {
         self.seen.set(Some(place));
         let Some(laid) = self.laid(placeholder) else {
             return;
@@ -305,7 +323,7 @@ impl Entry {
             };
             ime::drawn(laid.ime_cursor(), purpose);
         }
-        laid.draw(f, look, focused);
+        laid.draw(f, look, focused, mark);
     }
 }
 

@@ -6,7 +6,7 @@ use std::{collections::BTreeMap, fmt::Write as _};
 use jiff::{Timestamp, Zoned, civil::Date, tz::TimeZone};
 
 use crate::{
-    model::{AccountId, Calendar, Event, Task, TaskBoard, TaskId, today},
+    model::{AccountId, Calendar, Caps, Edit, Event, NewCard, Task, TaskBoard, TaskId, today},
     source::SourceError,
 };
 
@@ -97,14 +97,78 @@ pub enum MonthState {
 /// A change the bar asks of a tasks' account.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Change {
-    /// A new task at the top of the add column.
-    Add { title: String },
+    /// A new card in the add column, at its top (its bottom when
+    /// `card.bottom`), with `project`'s label when one is given (#1015).
+    Add {
+        card: NewCard,
+        project: Option<String>,
+    },
     /// A task ticked: to the top of the done column.
     Tick { task: TaskId },
     /// A task ticked this session unticked: back where it was (else to
     /// the top of the tasks' column).
     Untick { task: TaskId },
+    /// A task moved in the tasks' column (#1003): right after `after`, or
+    /// to the top. Two queued for one task are the last; a tick drops it;
+    /// refused, it is dropped, not tried again (said in
+    /// [`Snapshot::dropped`]).
+    Move { task: TaskId, after: Option<TaskId> },
+    /// A task's title, due date or description changed (#1015).
+    Edit { task: TaskId, edit: Edit },
+    /// A task's project: `project`'s label on (`None`: none), `was`'s off.
+    Project {
+        task: TaskId,
+        project: Option<String>,
+        was: Option<String>,
+    },
+    /// A task deleted: sent once the user's 5 s to take it back are over
+    /// (the shell holds it until then).
+    Delete { task: TaskId },
+    /// A task an agent took (#1016): to the top of the "En cours" column,
+    /// when the account has one.
+    Start { task: TaskId },
+    /// A task its agent let go: back where it was in the tasks' column
+    /// (else to its top), when it is in "En cours".
+    Stop { task: TaskId },
+    /// A line written on a task (#1016): `text` whole, its author's name
+    /// first. Never undone.
+    Note { task: TaskId, text: String },
 }
+
+impl Change {
+    /// A new task at the top, as `+` adds it.
+    pub fn add(title: impl Into<String>) -> Self {
+        Self::Add {
+            card: NewCard {
+                title: title.into(),
+                ..NewCard::default()
+            },
+            project: None,
+        }
+    }
+
+    /// The task it changes, if it names one.
+    pub fn task(&self) -> Option<&TaskId> {
+        match self {
+            Self::Add { .. } => None,
+            Self::Tick { task }
+            | Self::Untick { task }
+            | Self::Move { task, .. }
+            | Self::Edit { task, .. }
+            | Self::Project { task, .. }
+            | Self::Delete { task }
+            | Self::Start { task }
+            | Self::Stop { task }
+            | Self::Note { task, .. } => Some(task),
+        }
+    }
+}
+
+/// How many of the done column's cards a snapshot keeps.
+pub const DONE_KEPT: usize = 5;
+
+/// How many changes refused and dropped a snapshot keeps.
+pub const DROPPED_KEPT: usize = 8;
 
 /// A change's number, as [`crate::Workers::change`] gives it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -137,15 +201,46 @@ pub struct Snapshot {
     pub months: BTreeMap<Date, MonthState>,
     /// A tasks' account's board.
     pub board: Option<TaskBoard>,
-    /// The tasks' column's cards, in its order.
+    /// The open tasks: the "En cours" column's cards first (#1016), then
+    /// the tasks' column's, each in its order.
     pub tasks: Vec<Task>,
+    /// The "En cours" column's tasks, those at the head of
+    /// [`Self::tasks`]; `None`: the account has no such column, and a
+    /// task an agent takes stays where it is.
+    pub doing: Option<Vec<TaskId>>,
+    /// The done column's first cards (the latest ticked), [`DONE_KEPT`]
+    /// at most (#1015, "Fait · N").
+    pub done: Vec<Task>,
+    /// What the tasks' source can do.
+    pub caps: Caps,
     /// Changes queued, in their order.
     pub pending: Vec<Pending>,
+    /// The last change its worker took: one up to it that is not
+    /// [`Self::pending`] is done (carried out, dropped or undone), one
+    /// after it not seen yet, though asked (#1027).
+    pub taken: Option<ChangeId>,
+    /// The last changes the source refused that are not tried again (a
+    /// move, #1003), each with why: the latest [`DROPPED_KEPT`], for the
+    /// bar to put the line back and say it.
+    pub dropped: Vec<Pending>,
     /// How its server signs in, once it said (read once a worker runs).
     pub login: Option<Login>,
 }
 
 impl Snapshot {
+    /// How many of [`Self::tasks`] are in "En cours": those first.
+    pub fn doing_count(&self) -> usize {
+        self.tasks
+            .iter()
+            .take_while(|t| self.is_doing(&t.id))
+            .count()
+    }
+
+    /// Whether `task` is in the "En cours" column.
+    pub fn is_doing(&self, task: &TaskId) -> bool {
+        self.doing.as_ref().is_some_and(|d| d.contains(task))
+    }
+
     /// Nothing yet.
     pub fn loading(account: Account) -> Self {
         Self {
@@ -156,7 +251,12 @@ impl Snapshot {
             months: BTreeMap::new(),
             board: None,
             tasks: Vec::new(),
+            doing: None,
+            done: Vec::new(),
+            caps: Caps::NONE,
             pending: Vec::new(),
+            taken: None,
+            dropped: Vec::new(),
             login: None,
         }
     }

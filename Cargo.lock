@@ -2149,6 +2149,7 @@ version = "1.0.0"
 dependencies = [
  "accesskit",
  "accesskit_unix",
+ "libc",
  "tempfile",
  "tracing",
 ]
@@ -2295,6 +2296,7 @@ dependencies = [
  "anyhow",
  "hocus-config",
  "jiff",
+ "libc",
  "rustix 1.1.6",
  "rustls",
  "serde",
@@ -2305,6 +2307,7 @@ dependencies = [
  "toml",
  "toml_edit",
  "tracing",
+ "unicode-normalization",
  "ureq 3.5.1",
  "zbus 6.0.0",
 ]

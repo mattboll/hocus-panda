@@ -493,6 +493,26 @@ fn follow(tape: &[f32], heard: &[f32], lag: usize, from: usize) -> (Vec<usize>, 
     (kept_at, heard_out, moved)
 }
 
+/// The fundamental `x` holds, hertz: the median of [`pitch`] over its
+/// windows, one after the other. A cycle the graph could not finish in
+/// time on a loaded machine makes the call hear a quantum of silence, or
+/// lose one (the lag moves, as Sans bruit's reading follows): one in the
+/// 68 ms [`pitch`] reads leaves it no period (#1029: 40 Hz, its floor),
+/// one window out of many changes no median.
+fn pitch_held(x: &[f32]) -> f32 {
+    let mut pitches: Vec<f32> = x
+        .as_chunks::<PITCH_READ>()
+        .0
+        .iter()
+        .map(|w| pitch(w))
+        .collect();
+    pitches.sort_by(f32::total_cmp);
+    pitches[pitches.len() / 2]
+}
+
+/// What [`pitch`] reads: its window, and the longest period after it.
+const PITCH_READ: usize = 2048 + RATE / 40 + 1;
+
 /// The fundamental of `x` by YIN, hertz.
 fn pitch(x: &[f32]) -> f32 {
     let (min, max) = (RATE / 500, RATE / 40);
@@ -686,7 +706,7 @@ fn the_call_hears_the_microphone_through_the_voice_and_it_is_read_only_meanwhile
     let sung = vowel(140.0, 3 * RATE);
     for (voice, want) in [(Voice::Panda, 210.0), (Voice::Deep, 70.0)] {
         let heard = bed.hear(&call, voice, sung.clone(), 1.5)?;
-        let got = pitch(&heard[heard.len() - RATE / 2 - 2048..]);
+        let got = pitch_held(&heard[heard.len() - RATE..]);
         eprintln!("{voice:?}: {got:.1} Hz heard, {want} wanted");
         assert!((got / want - 1.0).abs() < 0.03, "{voice:?}: {got} Hz");
     }

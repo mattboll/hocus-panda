@@ -87,7 +87,9 @@ pub fn popover_title(bar: &str, item: Item, words: Words) -> String {
         | Item::Transcribe
         | Item::TranscribeStop => pick("Réunion", "Meeting"),
         Item::TodayLine(_) | Item::TodayMore | Item::Calendar => words.calendar().to_owned(),
-        Item::Tasks | Item::TasksMore | Item::TaskAdd | Item::Task(_) => pick("À faire", "To do"),
+        Item::Tasks | Item::TasksMore | Item::TaskAdd | Item::Task(_) | Item::TaskAgent(_) => {
+            pick("À faire", "To do")
+        }
         Item::DayChoose | Item::DayLater => pick("Ta journée", "Your day"),
         Item::Window(_) | Item::WindowClose(_) | Item::WindowsMore | Item::Windows => {
             pick("Fenêtres", "Windows")

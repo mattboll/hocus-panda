@@ -398,6 +398,12 @@ fn actions() -> Vec<Action> {
             (&["émoticône", "smiley"], &["emoji", "smiley"]),
         ),
         a(
+            "tasks",
+            BAR,
+            words::ADD_A_TASK,
+            (&["tâches", "à faire", "noter"], &["tasks", "to do", "todo"]),
+        ),
+        a(
             "join",
             BAR,
             words::JOIN_THE_MEETING,
@@ -746,14 +752,14 @@ mod tests {
     #[test]
     fn every_action_of_the_compositor_is_here() {
         let all: Vec<&Setting> = shortcuts().collect();
-        assert_eq!(all.len(), 76);
+        assert_eq!(all.len(), 77);
         for group in SHORTCUT_GROUPS {
             assert!(all.iter().any(|s| s.group == group));
         }
         let count = |g| all.iter().filter(|s| s.group == g).count();
         assert_eq!(count(WINDOWS), 16);
         assert_eq!(count(DESKTOPS), 35);
-        assert_eq!(count(BAR), 8);
+        assert_eq!(count(BAR), 9);
         assert_eq!(count(CAPTURES), 4);
         assert_eq!(count(SESSION), 2);
         assert_eq!(count(MEDIA), 6);

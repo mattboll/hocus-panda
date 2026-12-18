@@ -7,8 +7,9 @@
 //! |---|---|
 //! | sustained CPU | the compositor and the shell above 10 % of one core over 5 min |
 //! | frames at rest | more than 1 frame/s for 1 min, no input, no application drawing, beside the desktop's motions |
-//! | wakeups | more than 5 loop wakeups/s on average over 10 min with no input |
-//! | memory only growing | a rise over more than 3 h, more than 2 MB/h, never more than 5 % back |
+//! | wakeups | more than 5 loop wakeups/s in at least 80 % of the samples over 10 min, no input, no application drawing |
+//! | spin | more than 50 loop turns per input event, application commit or scene, and more than 500 turns/s, in each sample for 1 min, input or not |
+//! | memory only growing | a rise of at least 2 MB in each of the last 6 hours, never more than 5 % back |
 //! | slow moment | a frame or a loop turn over 50 ms |
 //!
 //! Runs of sustained CPU that overlap are one signal, and so are slow
@@ -28,13 +29,28 @@ pub const CPU_OVER_MS: u32 = 5 * 60 * 1000;
 pub const REST_FPS: f64 = 1.0;
 /// …for this long.
 pub const REST_OVER_MS: u32 = 60 * 1000;
-/// Wakeups: more than this many a second with no input…
+/// Wakeups: more than this many a second at rest (no input, no
+/// application commit: each commit wakes the loop, and must)…
 pub const WAKEUPS_PER_S: f64 = 5.0;
-/// …on average over this long.
+/// …in at least this share of the samples (one burst, a screen plugged
+/// again after a sleep, does not carry the window)…
+pub const WAKEUPS_SHARE: f64 = 0.8;
+/// …over this long.
 pub const WAKEUPS_OVER_MS: u32 = 10 * 60 * 1000;
-/// Memory only growing: rising for this long…
-pub const GROWTH_OVER_S: i64 = 3 * 3600;
-/// …faster than this, kilobytes an hour (2 MB/h)…
+/// A spin: more loop turns than this for each thing the loop had to do
+/// (an input event, an application's commit, a scene built; a normal
+/// working session is 4 to 7, a spin thousands)…
+pub const SPIN_TURNS_PER_THING: f64 = 50.0;
+/// …and more than this many turns a second (at rest, a few turns are
+/// many per nothing)…
+pub const SPIN_PER_S: f64 = 500.0;
+/// …in each sample for this long.
+pub const SPIN_OVER_MS: u32 = 60 * 1000;
+/// Memory only growing: rising in each hour of this long (a step then a
+/// plateau, a wallpaper drawn once and kept, rises in one hour only)…
+pub const GROWTH_OVER_S: i64 = 6 * 3600;
+/// …by at least this much each hour, kilobytes (2 MB: a leak this fast
+/// rises by as much in every hour)…
 pub const GROWTH_KB_PER_H: f64 = 2048.0;
 /// …never back by more than this share of its highest.
 pub const GROWTH_BACK: f64 = 0.05;
@@ -51,15 +67,17 @@ pub enum SignalKind {
     SustainedCpu,
     FramesAtRest,
     Wakeups,
+    Spin,
     MemoryGrowing,
     SlowMoment,
 }
 
 impl SignalKind {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::SustainedCpu,
         Self::FramesAtRest,
         Self::Wakeups,
+        Self::Spin,
         Self::MemoryGrowing,
         Self::SlowMoment,
     ];
@@ -72,7 +90,7 @@ impl SignalKind {
         match self {
             Self::SustainedCpu => Some(0),
             Self::SlowMoment => Some(SLOW_JOINED_S),
-            Self::FramesAtRest | Self::Wakeups | Self::MemoryGrowing => None,
+            Self::FramesAtRest | Self::Wakeups | Self::Spin | Self::MemoryGrowing => None,
         }
     }
 }
@@ -83,8 +101,8 @@ pub struct Signal {
     pub kind: SignalKind,
     pub from: i64,
     pub to: i64,
-    /// Its measure at its worst: percent of a core, frames or wakeups a
-    /// second, megabytes an hour, milliseconds.
+    /// Its measure at its worst: percent of a core, frames, wakeups or
+    /// loop turns a second, megabytes an hour, milliseconds.
     pub value: f64,
     /// Whose memory grows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -132,15 +150,28 @@ impl Window {
     fn rate(&self, over: u32) -> Option<f64> {
         (self.ms >= u64::from(over) && self.ms > 0).then(|| self.sum as f64 / self.ms as f64)
     }
+
+    /// The share of its samples above `per_s` a second.
+    fn share_above(&self, per_s: f64) -> f64 {
+        if self.held.is_empty() {
+            return 0.0;
+        }
+        let above = self
+            .held
+            .iter()
+            .filter(|&&(_, d, n)| n as f64 * 1000.0 > per_s * f64::from(d))
+            .count();
+        above as f64 / self.held.len() as f64
+    }
 }
 
-/// A process's memory since it last went back: where it began, its
-/// highest, and where it was each hour since (a step up, a screen
-/// plugged, rises in one hour only: not a leak).
+/// The hourly marks a rise is judged on: one more than its hours.
+const GROWTH_MARKS: usize = (GROWTH_OVER_S / 3600) as usize + 1;
+
+/// A process's memory since it last went back: its highest, and where it
+/// was each hour since, the last [`GROWTH_MARKS`] of them.
 #[derive(Debug, Default, Clone)]
 struct Growth {
-    from: i64,
-    from_kb: u32,
     highest: u32,
     hours: VecDeque<(i64, u32)>,
 }
@@ -148,8 +179,6 @@ struct Growth {
 impl Growth {
     fn new(t: i64, kb: u32) -> Self {
         Self {
-            from: t,
-            from_kb: kb,
             highest: kb,
             hours: [(t, kb)].into(),
         }
@@ -160,26 +189,36 @@ impl Growth {
         self.highest = self.highest.max(kb);
         if self.hours.back().is_none_or(|h| t - h.0 >= 3600) {
             self.hours.push_back((t, kb));
-            if self.hours.len() > 4 {
+            if self.hours.len() > GROWTH_MARKS {
                 self.hours.pop_front();
             }
         }
     }
 
-    /// Risen each of its last three hours, by a quarter of the slope at
-    /// least.
-    fn rising(&self) -> bool {
-        let rose = |a: u32, b: u32| f64::from(b) - f64::from(a) >= GROWTH_KB_PER_H / 4.0;
-        self.hours.len() >= 4
+    /// Risen by [`GROWTH_KB_PER_H`] at least in each of its last hours:
+    /// the first of their marks and its kilobytes, and their mean rise,
+    /// kilobytes an hour.
+    fn rising(&self) -> Option<(i64, u32, f64)> {
+        let rose = |a: u32, b: u32| f64::from(b) - f64::from(a) >= GROWTH_KB_PER_H;
+        let (first, last) = (self.hours.front()?, self.hours.back()?);
+        let all = self.hours.len() == GROWTH_MARKS
             && self
                 .hours
                 .iter()
                 .zip(self.hours.iter().skip(1))
-                .all(|(a, b)| rose(a.1, b.1))
+                .all(|(a, b)| rose(a.1, b.1));
+        let hours = (last.0 - first.0) as f64 / 3600.0;
+        all.then(|| {
+            (
+                first.0,
+                first.1,
+                (f64::from(last.1) - f64::from(first.1)) / hours,
+            )
+        })
     }
 }
 
-/// The five signals, judged sample after sample.
+/// The six signals, judged sample after sample.
 #[derive(Debug, Default)]
 pub struct Watch {
     last: Option<i64>,
@@ -189,6 +228,7 @@ pub struct Watch {
     cpu: Window,
     rest: Window,
     wakeups: Window,
+    spin: Window,
     growth: [Option<Growth>; 2],
     open: Vec<Signal>,
     done: Vec<Signal>,
@@ -268,10 +308,12 @@ impl Watch {
             self.cpu.clear();
             self.rest.clear();
             self.wakeups.clear();
+            self.spin.clear();
             for kind in [
                 SignalKind::SustainedCpu,
                 SignalKind::FramesAtRest,
                 SignalKind::Wakeups,
+                SignalKind::Spin,
                 SignalKind::SlowMoment,
             ] {
                 self.end(kind, None);
@@ -308,12 +350,13 @@ impl Watch {
             self.rest.clear();
             self.end(SignalKind::FramesAtRest, None);
         }
-        // Wakeups with no input.
-        if s.i == 0 {
+        // Wakeups at rest, in most of the samples: an application's
+        // drawing wakes the loop, and a single burst is not a spin.
+        if s.at_rest() {
             self.wakeups
                 .push(from, s.d, u64::from(s.w), WAKEUPS_OVER_MS);
             match self.wakeups.rate(WAKEUPS_OVER_MS).map(|r| r * 1000.0) {
-                Some(per_s) if per_s > WAKEUPS_PER_S => {
+                Some(per_s) if self.wakeups.share_above(WAKEUPS_PER_S) >= WAKEUPS_SHARE => {
                     let start = self.wakeups.from().unwrap_or(from);
                     let new = self.hold(SignalKind::Wakeups, start, s.t, per_s, None);
                     raise(new, SignalKind::Wakeups);
@@ -323,6 +366,23 @@ impl Watch {
         } else {
             self.wakeups.clear();
             self.end(SignalKind::Wakeups, None);
+        }
+        // A spin, input or not: the loop turning many times for each thing
+        // it had to do, every sample of the run.
+        let things = u64::from(s.i) + u64::from(s.k) + u64::from(s.s) + 1;
+        let turns = f64::from(s.w);
+        if turns > SPIN_TURNS_PER_THING * things as f64
+            && turns * 1000.0 > SPIN_PER_S * f64::from(s.d)
+        {
+            self.spin.push(from, s.d, u64::from(s.w), u32::MAX);
+            if let Some(per_ms) = self.spin.rate(SPIN_OVER_MS) {
+                let start = self.spin.from().unwrap_or(from);
+                let new = self.hold(SignalKind::Spin, start, s.t, per_ms * 1000.0, None);
+                raise(new, SignalKind::Spin);
+            }
+        } else {
+            self.spin.clear();
+            self.end(SignalKind::Spin, None);
         }
         // Memory only growing, the compositor's and the shell's.
         for who in [Who::Compositor, Who::Shell] {
@@ -343,28 +403,26 @@ impl Watch {
                     Growth::new(s.t, kb)
                 }
             };
-            // Once raised, it holds until the memory goes back or slows.
-            let rising =
-                growth.rising() || self.open_of(SignalKind::MemoryGrowing, Some(who)).is_some();
-            let (from, from_kb) = (growth.from, growth.from_kb);
+            // It holds while each hour rises: one that does not ends it.
+            let rising = growth.rising();
             if let Some(kept) = self.growth.get_mut(i) {
                 *kept = Some(growth);
             }
-            let hours = (s.t - from) as f64 / 3600.0;
-            let slope = (f64::from(kb) - f64::from(from_kb)) / hours.max(f64::EPSILON);
-            if s.t - from >= GROWTH_OVER_S && slope > GROWTH_KB_PER_H && rising {
+            if let Some((from, from_kb, per_h)) = rising {
                 let new = self.hold(
                     SignalKind::MemoryGrowing,
                     from,
                     s.t,
-                    slope / 1024.0,
+                    per_h / 1024.0,
                     Some(who),
                 );
+                // Its start stays the first mark of the hours that raised it.
                 if let Some(open) = self
                     .open_of(SignalKind::MemoryGrowing, Some(who))
                     .and_then(|at| self.open.get_mut(at))
                 {
-                    open.kb = Some([from_kb, kb]);
+                    let start = open.kb.map_or(from_kb, |[start, _]| start);
+                    open.kb = Some([start, kb]);
                 }
                 raise(new, SignalKind::MemoryGrowing);
             } else {
@@ -476,66 +534,190 @@ mod tests {
         assert!(judge(&day(90, |_| Sample { a: 90, ..rest(90) })).is_empty());
     }
 
+    fn woke(w: u32) -> Sample {
+        Sample { w, ..cpu(1, 1) }
+    }
+
     #[test]
-    fn wakeups_over_ten_minutes_with_no_input() {
-        let woke = |w: u32| Sample { w, ..cpu(1, 1) };
-        let signals = judge(&day(60, |_| woke(60)));
-        assert_eq!(kinds(&signals), [SignalKind::Wakeups]);
-        assert!((signals[0].value - 6.0).abs() < 0.01);
-        // 5 a second, or 9 min 50 s of 6: nothing.
-        assert!(judge(&day(60, |_| woke(50))).is_empty());
-        assert!(judge(&day(59, |_| woke(60))).is_empty());
-        // An input in the middle starts the ten minutes again.
+    fn an_application_drawing_raises_no_wakeups() {
+        // Ten minutes untouched while a window commits 60 times a second
+        // (each commit wakes the loop), or 20 times: its activity, not
+        // the desktop's.
         assert!(
-            judge(&day(90, |i| if i == 45 {
-                Sample { i: 1, ..woke(60) }
-            } else {
-                woke(60)
+            judge(&day(60, |_| Sample {
+                k: 600,
+                ..woke(620)
             }))
             .is_empty()
         );
+        assert!(judge(&day(60, |_| Sample { k: 200, ..woke(80) })).is_empty());
+        // One commit in the middle starts the ten minutes again.
+        let one = |i| {
+            if i == 45 {
+                Sample { k: 1, ..woke(80) }
+            } else {
+                woke(80)
+            }
+        };
+        assert!(judge(&day(90, one)).is_empty());
     }
 
-    /// Every 10 min for `hours`, the shell's memory from 62 MB rising by
-    /// `per_hour` KB an hour; a fall of `back` (a share) at the middle.
-    fn growing(hours: i64, per_hour: f64, back: f64) -> Vec<Sample> {
-        let n = (hours * 6 + 1) as usize;
-        (0..n)
-            .map(|i| {
-                let h = i as f64 / 6.0;
-                let mut kb = 62_000.0 + per_hour * h;
-                if i == n / 2 {
-                    kb *= 1.0 - back;
-                }
-                Sample {
-                    t: T0 + 600 * i as i64,
-                    d: INTERVAL_MS,
-                    c: vec![1, 1],
-                    m: vec![120_000, kb as u32],
-                    ..Sample::default()
-                }
+    #[test]
+    fn one_burst_raises_no_wakeups() {
+        // 3,000 turns in 10 s (screens plugged again after a sleep), then
+        // 9 min 50 s at 0.2 a second: a mean of 5.2, but one sample.
+        let samples = day(60, |i| if i == 0 { woke(3_000) } else { woke(2) });
+        assert!(judge(&samples).is_empty());
+    }
+
+    #[test]
+    fn a_loop_woken_at_rest_raises_wakeups() {
+        let signals = judge(&day(60, |_| woke(80)));
+        assert_eq!(kinds(&signals), [SignalKind::Wakeups]);
+        assert_eq!(signals[0].from, T0);
+        assert!((signals[0].value - 8.0).abs() < 0.01, "{signals:?}");
+        // 5 a second, or 9 min 50 s of 8: nothing.
+        assert!(judge(&day(60, |_| woke(50))).is_empty());
+        assert!(judge(&day(59, |_| woke(80))).is_empty());
+        // An input in the middle starts the ten minutes again.
+        let touched = |i| {
+            if i == 45 {
+                Sample { i: 1, ..woke(80) }
+            } else {
+                woke(80)
+            }
+        };
+        assert!(judge(&day(90, touched)).is_empty());
+    }
+
+    /// A sample of `turns` loop turns a second, `fps` frames and scenes a
+    /// second, `commits` application commits a second, and some input.
+    fn turning(turns: u32, fps: u32, commits: u32, input: u32) -> Sample {
+        Sample {
+            w: turns * 10,
+            f: fps * 10,
+            s: fps * 10,
+            k: commits * 10,
+            i: input,
+            ..cpu(10, 10)
+        }
+    }
+
+    #[test]
+    fn a_spinning_loop_raises_spin() {
+        // 100,000 turns a second for a minute, 20 frames a second and
+        // input: the share's spin (#1017).
+        let signals = judge(&day(6, |_| turning(100_000, 20, 0, 40)));
+        assert_eq!(kinds(&signals), [SignalKind::Spin]);
+        assert_eq!(signals[0].from, T0);
+        assert!((signals[0].value - 100_000.0).abs() < 0.01, "{signals:?}");
+        // 50 s of it: not yet.
+        assert!(judge(&day(5, |_| turning(100_000, 20, 0, 40))).is_empty());
+        // One sample with the loop busy for its reason starts the minute
+        // again.
+        let busy = |i| {
+            if i == 3 {
+                turning(700, 40, 100, 40)
+            } else {
+                turning(100_000, 20, 0, 40)
+            }
+        };
+        assert!(judge(&day(8, busy)).is_empty());
+    }
+
+    #[test]
+    fn work_raises_no_spin() {
+        // 700 turns, 100 commits and 40 scenes a second, with input: about
+        // 5 turns a thing.
+        assert!(judge(&day(60, |_| turning(700, 40, 100, 40))).is_empty());
+    }
+
+    #[test]
+    fn rest_raises_no_spin() {
+        // 3 turns a second at rest: many for nothing, under the 500 a
+        // second.
+        assert!(judge(&day(60, |_| turning(3, 0, 0, 0))).is_empty());
+        // 400 a second for nothing: still under (the loop woken at rest,
+        // another signal's).
+        let signals = judge(&day(60, |_| turning(400, 0, 0, 0)));
+        assert_eq!(kinds(&signals), [SignalKind::Wakeups]);
+    }
+
+    #[test]
+    fn wakeups_need_most_samples_above() {
+        // 85 % of the samples at 8 a second, the others at none: raised.
+        let signals = judge(&day(60, |i| woke(if i % 20 < 17 { 80 } else { 0 })));
+        assert_eq!(kinds(&signals), [SignalKind::Wakeups]);
+        // Half of them: nothing, though the mean (8 a second) is above.
+        assert!(judge(&day(60, |i| woke(if i % 2 == 0 { 160 } else { 0 }))).is_empty());
+        assert!(judge(&day(60, |i| woke(if i % 2 == 0 { 80 } else { 0 }))).is_empty());
+    }
+
+    /// Every 10 min for `hours`, the shell's memory, `kb` of the hours
+    /// gone by.
+    fn memory(hours: i64, kb: impl Fn(f64) -> f64) -> Vec<Sample> {
+        (0..=hours * 6)
+            .map(|i| Sample {
+                t: T0 + 600 * i,
+                d: INTERVAL_MS,
+                c: vec![1, 1],
+                m: vec![120_000, kb(i as f64 / 6.0) as u32],
+                ..Sample::default()
             })
             .collect()
     }
 
+    /// When the memory signal was first raised, fed sample after sample.
+    fn raised_at(samples: &[Sample]) -> Option<i64> {
+        let mut watch = Watch::new();
+        samples
+            .iter()
+            .find(|s| watch.feed(s).contains(&SignalKind::MemoryGrowing))
+            .map(|s| s.t)
+    }
+
     #[test]
-    fn memory_only_growing_over_three_hours() {
-        let signals = judge(&growing(9, 5_120.0, 0.0));
+    fn a_step_then_a_plateau_is_no_leak() {
+        // 200 MB in the first hour (a wallpaper drawn once), then 1 MB an
+        // hour for 8 hours.
+        let step = |h: f64| 62_000.0 + 204_800.0 * h.min(1.0) + 1_024.0 * (h - 1.0).max(0.0);
+        assert!(judge(&memory(9, step)).is_empty());
+    }
+
+    #[test]
+    fn six_rising_hours_raise_it() {
+        let samples = memory(8, |h| 62_000.0 + 3_072.0 * h);
+        assert_eq!(raised_at(&samples), Some(T0 + 6 * 3600));
+        let signals = judge(&samples);
         assert_eq!(kinds(&signals), [SignalKind::MemoryGrowing]);
         let s = &signals[0];
         assert_eq!(s.who, Some(Who::Shell));
         assert_eq!(s.from, T0);
-        assert!((s.value - 5.0).abs() < 0.01, "{s:?}");
-        assert_eq!(s.kb, Some([62_000, 62_000 + 9 * 5_120]));
-        // Under 2 MB/h, under 3 h, or back by 10 % halfway: none.
-        assert!(judge(&growing(9, 2_000.0, 0.0)).is_empty());
-        assert!(judge(&growing(2, 5_120.0, 0.0)).is_empty());
-        assert!(judge(&growing(5, 5_120.0, 0.10)).is_empty());
-        // Back by less than 5 %: still growing.
-        assert_eq!(
-            kinds(&judge(&growing(9, 5_120.0, 0.04))),
-            [SignalKind::MemoryGrowing]
-        );
+        assert!((s.value - 3.0).abs() < 0.01, "{s:?}");
+        assert_eq!(s.kb, Some([62_000, 62_000 + 8 * 3_072]));
+        // 1.9 MB an hour, or back by less than 5 % once in an hour: not
+        // a leak, and still one.
+        assert!(judge(&memory(8, |h| 62_000.0 + 1_946.0 * h)).is_empty());
+        let dip = |h: f64| (62_000.0 + 3_072.0 * h) * if h == 2.5 { 0.96 } else { 1.0 };
+        assert_eq!(raised_at(&memory(8, dip)), Some(T0 + 6 * 3600));
+    }
+
+    #[test]
+    fn a_fall_starts_it_again() {
+        // 3 MB an hour, back by 10 % in hour 4: six more rising hours.
+        let fall = |h: f64| (62_000.0 + 3_072.0 * h) * if h >= 4.0 { 0.9 } else { 1.0 };
+        let samples = memory(12, fall);
+        assert_eq!(raised_at(&samples), Some(T0 + 10 * 3600));
+        assert_eq!(judge(&samples)[0].from, T0 + 4 * 3600);
+    }
+
+    #[test]
+    fn a_flat_hour_ends_it() {
+        // 3 MB an hour, but 1 MB from hour 7 to 8.
+        let flat = |h: f64| 62_000.0 + 3_072.0 * h - 2_048.0 * (h - 7.0).clamp(0.0, 1.0);
+        let signals = judge(&memory(10, flat));
+        assert_eq!(kinds(&signals), [SignalKind::MemoryGrowing]);
+        assert_eq!((signals[0].from, signals[0].to), (T0, T0 + 8 * 3600 - 600));
     }
 
     /// Calm samples, but those `slow` says: its loop turn and frame, µs.

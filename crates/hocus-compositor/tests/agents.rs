@@ -1546,8 +1546,9 @@ fn motion_of(commits: &[Duration]) -> (usize, Duration) {
     (close.len(), span)
 }
 
-/// On a GPU: a change slides the rows and hops the changed agent's panda,
-/// which plays its mood about 2.5 s (#649), then nothing moves; with
+/// On a GPU: a change slides the rows and changes the agent's panda on its
+/// rig, stuck flinching and sagging for about 3.2 s (#946), then nothing
+/// moves; with
 /// reduced motion, it changes at once and its panda is still. Fails
 /// without a render node named in `HOCUS_TEST_GPU`.
 #[test]
@@ -1583,22 +1584,22 @@ fn a_change_slides_and_hops_then_rests() -> anyhow::Result<()> {
         // (stuck, not waiting: the secretary holds still, 4.6).
         let from = bed.mark();
         bed.hocus(&["agent", "c", "failed"], None)?;
-        let commits = bed.commits_for(Duration::from_secs(5))?;
+        let commits = bed.commits_for(Duration::from_secs(6))?;
         bed.logged_after(from, &["shows=AGENTS 3 · c bloqué · a 0\u{a0}min"])?;
         let (frames, span) = motion_of(&commits);
         if moves {
-            bed.logged_after(from, &["the agents' rows move", "a panda plays its mood"])?;
+            bed.logged_after(from, &["the agents' rows move", "a panda changes"])?;
             assert!(frames >= 30, "{frames} frames of motion: {commits:?}");
             assert!(
-                (Duration::from_millis(2400)..Duration::from_millis(3100)).contains(&span),
+                (Duration::from_millis(2700)..Duration::from_millis(3800)).contains(&span),
                 "{span:?}: {commits:?}"
             );
         } else {
             assert_eq!(frames, 0, "{commits:?}");
         }
-        // Then it rests: no frame after 3 s, none over the next 2 s.
+        // Then it rests: no frame after 4 s, none over the next 2 s.
         let last = commits.last().copied().unwrap_or_default();
-        assert!(last < Duration::from_millis(3300), "{commits:?}");
+        assert!(last < Duration::from_millis(4000), "{commits:?}");
     }
     Ok(())
 }
@@ -3426,9 +3427,11 @@ fn a_click_on_the_peek_goes_to_the_agent_and_sends_it_back() -> anyhow::Result<(
     Ok(())
 }
 
-/// The latest replaces the one out: one surface, its words and its row.
+/// Peeks take turns (#946): one coming while another is out waits until
+/// that one is back in, then comes out beside its own row; none is
+/// skipped.
 #[test]
-fn a_newer_peek_replaces_the_one_out() -> anyhow::Result<()> {
+fn peeks_take_turns() -> anyhow::Result<()> {
     let Some((shell, hocus)) = ready() else {
         return Ok(());
     };
@@ -3437,27 +3440,32 @@ fn a_newer_peek_replaces_the_one_out() -> anyhow::Result<()> {
     bed.agent_is("api", "working")?;
     bed.settle()?;
     bed.agent_is("build", "waiting")?;
-    let first = bed.peek_surface()?;
-    let from = bed.mark();
+    bed.peek_surface()?;
+    bed.hp.hold_clock();
+    let (build, api) = (bed.id_of("build")?, bed.id_of("api")?);
     bed.agent_is("api", "done")?;
-    bed.logged_after(from, &["said=api a fini"])?;
-    let id = bed.id_of("api")?;
-    let moved = bed.hp.dispatch_until(WAIT, |hp| {
-        hp.peek_surfaces()
-            .first()
-            .is_some_and(|(_, r)| r.y != first.y)
+    wait(&mut bed.hp, Duration::from_secs(1))?;
+    // The first stays out its 8 s.
+    assert_eq!(bed.hp.peek_out(), Some((build, PeekKind::Waiting, false)));
+    assert_eq!(bed.hp.peeks_told(), 1);
+    let since = bed.hp.peek_since().unwrap_or_default();
+    bed.peek_steps(since, Duration::from_millis(7500))?;
+    assert_eq!(bed.hp.peek_out(), Some((build, PeekKind::Waiting, false)));
+    // Back in, the next comes out, beside its row.
+    bed.peek_steps(since, Duration::from_millis(8600))?;
+    bed.hp.release_clock();
+    let next = bed.hp.dispatch_until(WAIT, |hp| {
+        hp.peek_out().is_some_and(|(id, ..)| id == api) && hp.peek().is_some()
     })?;
-    anyhow::ensure!(moved, "{:?}", bed.hp.peek_surfaces());
-    assert_eq!(bed.hp.peek_surfaces().len(), 1);
-    assert_eq!(bed.hp.peek_out(), Some((id, PeekKind::Done, false)));
-    // Beside its row, under the waiting one's.
+    anyhow::ensure!(next, "{:?}", bed.hp.peek_out());
+    assert_eq!(bed.hp.peek_out(), Some((api, PeekKind::Done, false)));
+    assert_eq!(bed.hp.peeks_told(), 2);
     let (_, panda) = bed.peek_parts(bed.hp.peek_surfaces()[0].1);
     let row = bed.row("api")?;
     assert!(
         (middle_of(panda).1 - row.1).abs() <= 1.0,
         "{panda:?} for {row:?}"
     );
-    assert_eq!(bed.hp.peeks_told(), 2);
     Ok(())
 }
 
@@ -4476,9 +4484,11 @@ fn screenshots_of_the_pandas() -> anyhow::Result<()> {
     bed.peek_surface()?;
     bed.peek_out_still()?;
     pandas_shot(&mut bed, &folder, "bar-peek", 900)?;
+    // The done agent's and the waiting one's peeks take turns (#946):
+    // 8 s each.
     let back = bed
         .hp
-        .dispatch_until(Duration::from_secs(15), |hp| hp.peek_surfaces().is_empty())?;
+        .dispatch_until(Duration::from_secs(40), |hp| hp.peek_surfaces().is_empty())?;
     anyhow::ensure!(back, "the peek stays out");
     pandas_shot(&mut bed, &folder, "bar", 420)?;
     drop(bed);
@@ -4488,7 +4498,7 @@ fn screenshots_of_the_pandas() -> anyhow::Result<()> {
     agents(&mut bed)?;
     let back = bed
         .hp
-        .dispatch_until(Duration::from_secs(15), |hp| hp.peek_surfaces().is_empty())?;
+        .dispatch_until(Duration::from_secs(40), |hp| hp.peek_surfaces().is_empty())?;
     anyhow::ensure!(back, "the peek stays out");
     pandas_shot(&mut bed, &folder, "mini", 260)?;
     Ok(())

@@ -25,14 +25,17 @@
 pub mod cone;
 pub mod control;
 pub mod field;
+pub mod held;
 pub mod items;
 pub mod keys;
+pub mod month;
 pub mod moved;
 pub mod notched;
 pub mod parts;
 pub mod ring;
 pub mod sized;
 pub mod slider;
+pub mod spring;
 pub mod style;
 pub mod surface;
 pub mod unsaid;

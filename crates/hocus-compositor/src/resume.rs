@@ -86,6 +86,64 @@ impl SavedHerdr {
         let line = self.attach_line()?;
         Some(through_shell(shell, found, &line))
     }
+
+    /// Whether herdr, `found` there, still lists this session, its server
+    /// stopped (#1042): attaching to it starts it again with its agents.
+    /// Runs herdr: off the loop only, and given [`HERDR_PATIENCE`].
+    pub fn listed(&self, found: &Found, places: &hocus_agents::tools::Places) -> bool {
+        let program = match found {
+            Found::OnPath => PathBuf::from("herdr"),
+            Found::In(dir) => dir.join("herdr"),
+        };
+        let path = std::env::join_paths(&places.path).unwrap_or_default();
+        let child = std::process::Command::new(&program)
+            .args(["session", "list", "--json"])
+            .env("PATH", path)
+            .env("HOME", &places.home)
+            .env("XDG_CONFIG_HOME", &places.config_home)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+        let listed = match child.map(output_within) {
+            Ok(Some(out)) => hocus_agents::herdr::sessions_listed(&out),
+            Ok(None) => {
+                tracing::warn!("herdr did not list its sessions in time");
+                None
+            }
+            Err(why) => {
+                tracing::warn!(%why, "herdr's sessions could not be listed");
+                None
+            }
+        };
+        listed.is_some_and(|names| names.contains(&self.session))
+    }
+}
+
+/// How long `herdr session list` is given to answer.
+pub const HERDR_PATIENCE: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// What `child` printed, if it ended within [`HERDR_PATIENCE`]; else it is
+/// killed (it is ours) and none.
+fn output_within(mut child: std::process::Child) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let until = std::time::Instant::now() + HERDR_PATIENCE;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if std::time::Instant::now() < until => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+    let mut out = Vec::new();
+    child.stdout.take()?.read_to_end(&mut out).ok()?;
+    Some(out)
 }
 
 /// `line` run through `shell`, its program `found`, then a shell.

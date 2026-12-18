@@ -446,6 +446,150 @@ pub struct TidyNotifications {
     pub intent: Option<String>,
 }
 
+/// The most tasks a list says.
+pub const MAX_TASKS: u32 = 200;
+/// What it says when the agent does not ask a number.
+pub const TASKS: u32 = 50;
+/// The longest title and description an agent gives a task.
+pub const MAX_TITLE: usize = 200;
+pub const MAX_DESCRIPTION: usize = 4_000;
+/// Tasks an agent may add in an hour (spec #1003 §5).
+pub const ADDS_AN_HOUR: usize = 20;
+/// A note's length at most, in characters (#1016).
+pub const MAX_NOTE: usize = 1_000;
+
+/// The user's tasks (#1015, docs/design/mcp.md "Tasks").
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ListTasks {
+    /// A project's name; `""`: those of none; left out: all.
+    #[serde(default)]
+    pub project: Option<String>,
+    /// `todo`, `doing` or `done`; the tasks to do when left out.
+    #[serde(default)]
+    pub column: Option<hocus_link::TaskColumn>,
+    /// A date (`2026-12-20`) or RFC 3339: those due before it.
+    #[serde(default)]
+    pub due_before: Option<String>,
+    #[serde(default)]
+    pub limit: Option<u32>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GetTask {
+    pub id: String,
+}
+
+/// Where an addition or a move goes in the user's list.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TaskAt {
+    Top,
+    #[default]
+    Bottom,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AddTask {
+    pub title: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    /// A date (`2026-12-20`) or RFC 3339.
+    #[serde(default)]
+    pub due: Option<String>,
+    /// A project's name; `""`: none; left out: the project of the desktop
+    /// of the window the agent runs in.
+    #[serde(default)]
+    pub project: Option<String>,
+    #[serde(default)]
+    pub at: Option<TaskAt>,
+    #[serde(default)]
+    pub intent: Option<String>,
+    /// The pids `hocus mcp` runs under, itself first: put in by it, not
+    /// the agent, to find the window it runs in.
+    #[serde(default)]
+    pub from: Vec<u32>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OfTask {
+    pub id: String,
+    #[serde(default)]
+    pub intent: Option<String>,
+}
+
+/// A task an agent takes (#1016): linked to its session.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClaimTask {
+    pub id: String,
+    #[serde(default)]
+    pub intent: Option<String>,
+    /// The pids `hocus mcp` runs under, itself first: put in by it, not
+    /// the agent, to find the agent's session it runs under.
+    #[serde(default)]
+    pub from: Vec<u32>,
+}
+
+/// A line an agent writes on a task (#1016): where it stands.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NoteTask {
+    pub id: String,
+    pub text: String,
+    #[serde(default)]
+    pub intent: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MoveTask {
+    pub id: String,
+    /// Right after this task.
+    #[serde(default)]
+    pub after: Option<String>,
+    #[serde(default)]
+    pub at: Option<TaskAt>,
+    #[serde(default)]
+    pub intent: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EditTask {
+    pub id: String,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    /// A date or RFC 3339; `null` takes it off.
+    #[serde(default, with = "serde_with_null")]
+    pub due: Option<Option<String>>,
+    /// A project's name; `""`: none.
+    #[serde(default)]
+    pub project: Option<String>,
+    #[serde(default)]
+    pub intent: Option<String>,
+}
+
+/// `due: null` (taken off) told apart from no `due` (left as it is).
+mod serde_with_null {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<S: Serializer>(v: &Option<Option<String>>, s: S) -> Result<S::Ok, S::Error> {
+        v.serialize(s)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        d: D,
+    ) -> Result<Option<Option<String>>, D::Error> {
+        Option::<String>::deserialize(d).map(Some)
+    }
+}
+
 /// One of an acting agent's rights, a check box of the Settings' page
 /// each (`[[agents.mcp]]`' `windows`, `desktops`, `settings`, `input`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -463,6 +607,9 @@ pub enum Right {
     Draw,
     /// Read the bell and its journal; pin and tidy when acting (#923).
     Notifications,
+    /// List the user's tasks; add, move, edit and tick them when acting
+    /// (#1015).
+    Tasks,
 }
 
 /// What a tool asks, read from its name and arguments.
@@ -495,6 +642,16 @@ pub enum Call {
     PinNotification(PinNotification),
     UnpinNotification(UnpinNotification),
     TidyNotifications(TidyNotifications),
+    ListTasks(ListTasks),
+    GetTask(GetTask),
+    AddTask(AddTask),
+    TickTask(OfTask),
+    UntickTask(OfTask),
+    MoveTask(MoveTask),
+    EditTask(EditTask),
+    ClaimTask(ClaimTask),
+    ReleaseTask(ClaimTask),
+    NoteTask(NoteTask),
 }
 
 impl Call {
@@ -529,7 +686,45 @@ impl Call {
                 | Self::PinNotification(_)
                 | Self::UnpinNotification(_)
                 | Self::TidyNotifications(_)
+                | Self::AddTask(_)
+                | Self::TickTask(_)
+                | Self::UntickTask(_)
+                | Self::MoveTask(_)
+                | Self::EditTask(_)
+                | Self::ClaimTask(_)
+                | Self::ReleaseTask(_)
+                | Self::NoteTask(_)
         )
+    }
+
+    /// Whether it is about the user's tasks (#1015): refused without the
+    /// `tasks` right, reading ones too.
+    pub fn tasks(&self) -> bool {
+        matches!(
+            self,
+            Self::ListTasks(_)
+                | Self::GetTask(_)
+                | Self::AddTask(_)
+                | Self::TickTask(_)
+                | Self::UntickTask(_)
+                | Self::MoveTask(_)
+                | Self::EditTask(_)
+                | Self::ClaimTask(_)
+                | Self::ReleaseTask(_)
+                | Self::NoteTask(_)
+        )
+    }
+
+    /// The task it changes, if it names one.
+    pub fn task(&self) -> Option<&str> {
+        match self {
+            Self::TickTask(c) | Self::UntickTask(c) => Some(&c.id),
+            Self::ClaimTask(c) | Self::ReleaseTask(c) => Some(&c.id),
+            Self::MoveTask(c) => Some(&c.id),
+            Self::EditTask(c) => Some(&c.id),
+            Self::NoteTask(c) => Some(&c.id),
+            _ => None,
+        }
     }
 
     /// Whether it is about the bell (#923): refused without the
@@ -578,6 +773,14 @@ impl Call {
             Self::PinNotification(_) | Self::UnpinNotification(_) | Self::TidyNotifications(_) => {
                 vec![Right::Notifications]
             }
+            Self::AddTask(_)
+            | Self::TickTask(_)
+            | Self::UntickTask(_)
+            | Self::MoveTask(_)
+            | Self::EditTask(_)
+            | Self::ClaimTask(_)
+            | Self::ReleaseTask(_)
+            | Self::NoteTask(_) => vec![Right::Tasks],
             _ => Vec::new(),
         }
     }
@@ -618,6 +821,12 @@ impl Call {
             Self::PinNotification(c) => c.intent.as_deref(),
             Self::UnpinNotification(c) => c.intent.as_deref(),
             Self::TidyNotifications(c) => c.intent.as_deref(),
+            Self::AddTask(c) => c.intent.as_deref(),
+            Self::TickTask(c) | Self::UntickTask(c) => c.intent.as_deref(),
+            Self::MoveTask(c) => c.intent.as_deref(),
+            Self::EditTask(c) => c.intent.as_deref(),
+            Self::ClaimTask(c) | Self::ReleaseTask(c) => c.intent.as_deref(),
+            Self::NoteTask(c) => c.intent.as_deref(),
             _ => None,
         }
     }
@@ -651,6 +860,16 @@ impl Call {
             Self::PinNotification(_) => "pin_notification",
             Self::UnpinNotification(_) => "unpin_notification",
             Self::TidyNotifications(_) => "tidy_notifications",
+            Self::ListTasks(_) => "list_tasks",
+            Self::GetTask(_) => "get_task",
+            Self::AddTask(_) => "add_task",
+            Self::TickTask(_) => "tick_task",
+            Self::UntickTask(_) => "untick_task",
+            Self::MoveTask(_) => "move_task",
+            Self::EditTask(_) => "edit_task",
+            Self::ClaimTask(_) => "claim_task",
+            Self::ReleaseTask(_) => "release_task",
+            Self::NoteTask(_) => "note_task",
         }
     }
 }
@@ -791,6 +1010,24 @@ mod tests {
             &json!({ "app": "Chat", "intent": "x" }),
         );
         assert!(tidied.is_ok_and(|t| t.acts() && t.intent() == Some("x")));
+        // The tasks (#1015): reading needs the right only; no deleting.
+        let listed = Call::of("list_tasks", &json!({ "project": "", "column": "done" }));
+        assert!(listed.is_ok_and(|l| l.tasks() && !l.acts() && l.needs().is_empty()));
+        assert_eq!(
+            call("add_task", json!({ "title": "a", "at": "top" })),
+            Ok(vec![Right::Tasks])
+        );
+        assert!(Call::of("delete_task", &json!({ "id": "1" })).is_err());
+        let off = Call::of("edit_task", &json!({ "id": "1", "due": null }));
+        assert!(off.is_ok_and(|e| matches!(
+            e,
+            Call::EditTask(EditTask {
+                due: Some(None),
+                ..
+            })
+        )));
+        let kept = Call::of("edit_task", &json!({ "id": "1", "title": "b" }));
+        assert!(kept.is_ok_and(|e| matches!(e, Call::EditTask(EditTask { due: None, .. }))));
     }
 
     #[test]

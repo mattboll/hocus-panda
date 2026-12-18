@@ -10,7 +10,9 @@
 //!   at most ([`UNSEEN_EVERY`]); it was answered at every refresh
 //!   of every screen, a browser under another window committed at 165 Hz
 //!   for nothing. (A window on a desktop not shown, or minimised, is not
-//!   in the space: no refresh answers it, as before.)
+//!   in the space: no refresh answers it, as before.) Its commits ask
+//!   for no scene either, new content or not, as long as its surfaces
+//!   stay where they were (#1023): a scene would come out as it was.
 //! - **Quiet**: shown, but committing nothing new (#840) for
 //!   [`QUIET_AFTER`] with no input, as a browser whose page runs a loop
 //!   that draws nothing. Answered ten times a second at most
@@ -25,6 +27,11 @@
 //! only unseen ones do; it is not set when none does. While
 //! windows are drawn elsewhere (the overview, Alt+Tab's thumbnails, a
 //! window moving), every window goes at the screens' pace as before.
+//!
+//! An unseen window covered for 2 s, a window on a desktop not shown, and
+//! every window while locked are also told they are `suspended`
+//! (`crate::suspend`, #1022), which lets an application stop drawing
+//! rather than wait on a timer of its own.
 
 use smithay::{
     backend::renderer::element::{Id, RenderElementPresentationState, RenderElementStates},

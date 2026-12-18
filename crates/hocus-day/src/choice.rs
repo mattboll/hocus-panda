@@ -139,6 +139,19 @@ pub fn columns_named(board: &TaskBoard, names: &ColumnNames) -> [usize; CHOICES]
     ]
 }
 
+/// The "En cours" column `names` choose in `board` (#1016): none when
+/// they name none, or one it does not have.
+pub fn doing_named(board: &TaskBoard, names: &ColumnNames) -> Option<usize> {
+    let name = names.doing.trim();
+    if name.is_empty() {
+        return None;
+    }
+    board
+        .columns
+        .iter()
+        .position(|c| c.name.trim().eq_ignore_ascii_case(name))
+}
+
 /// `which` of `columns` set to `column`: adding follows the tasks' column
 /// until it is chosen apart.
 pub fn set_column(columns: &mut [usize; CHOICES], which: usize, column: usize) {
@@ -213,6 +226,7 @@ mod tests {
             tasks: "doing".to_owned(),
             done: "Done".to_owned(),
             add: String::new(),
+            doing: String::new(),
         };
         let mut columns = columns_named(&sprint, &names);
         assert_eq!(columns, [2, 3, 2]);

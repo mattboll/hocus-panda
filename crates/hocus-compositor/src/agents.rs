@@ -136,6 +136,14 @@ pub enum Heard {
     /// The `xdg-open` relay's line (#966): a token for the program it
     /// starts, from the user's process `pid`, answered the same way.
     RelayToken(Option<u32>, std::sync::mpsc::Sender<String>),
+    /// The relay's link (#1014): where an address opened with a browser
+    /// (its desktop entry's id) goes, answered the same way.
+    LinkHere {
+        pid: Option<u32>,
+        app: String,
+        address: String,
+        reply: std::sync::mpsc::Sender<String>,
+    },
     /// A Settings' line (`msg screens`, 6.9).
     Screens(crate::displays::FromSettings),
     /// A connection that follows the mice and touchpads (`hocus msg
@@ -390,6 +398,19 @@ fn clients_of(name: &str, all: Vec<herdr::Client>) -> Vec<Vec<u32>> {
         .collect()
 }
 
+/// A task "Lancer un agent" started an agent on: linked once an agent
+/// whose ancestors hold `pid` (the terminal's process, set by its thread)
+/// shows up, for [`LAUNCH_WAIT`].
+#[derive(Debug)]
+struct Launching {
+    task: String,
+    pid: Arc<std::sync::atomic::AtomicU32>,
+    since: std::time::Instant,
+}
+
+/// How long a launched agent has to show up and take its task.
+const LAUNCH_WAIT: Duration = Duration::from_secs(600);
+
 /// The agents' sources and model.
 #[derive(Debug, Default)]
 pub struct Agents {
@@ -408,6 +429,12 @@ pub struct Agents {
     dirty: bool,
     told_tools: Option<Vec<AgentTool>>,
     pub told: Option<Vec<AgentShown>>,
+    /// The agents' tasks as last told (#1016).
+    told_tasks: Option<Vec<(u64, String)>>,
+    /// The tasks held as last told (#1016).
+    told_held: Option<Vec<String>>,
+    /// "Lancer un agent"'s tasks, until their agent shows up (#1016).
+    launches: Vec<Launching>,
     /// The Settings' Agents page's line as last told (6.16), and how many
     /// agents run.
     told_settings: Option<String>,
@@ -586,7 +613,17 @@ fn listen(
                 break;
             }
             if line == hocus_agents::ACTIVATION_TOKEN {
-                relay_token(&stream, sender);
+                relay_asks(&stream, sender, Heard::RelayToken);
+                break;
+            }
+            if let Some((app, address)) = hocus_agents::LinkHere::asked(&line) {
+                let (app, address) = (app.to_owned(), address.to_owned());
+                relay_asks(&stream, sender, move |pid, reply| Heard::LinkHere {
+                    pid,
+                    app,
+                    address,
+                    reply,
+                });
                 break;
             }
             if Question::of(&line) == Some(Question::InputDevices { follow: true }) {
@@ -683,10 +720,15 @@ fn listen(
     }
 }
 
-/// The `xdg-open` relay's line (#966): answered to the session's user's
-/// own processes only (the socket is in their runtime directory; this
-/// says so of each connection), by the loop, which makes the token.
-fn relay_token(stream: &UnixStream, sender: &channel::Sender<Heard>) {
+/// The `xdg-open` relay's lines (#966, #1014): answered to the session's
+/// user's own processes only (the socket is in their runtime directory;
+/// this says so of each connection), by the loop, which makes the token
+/// or sends the link.
+fn relay_asks(
+    stream: &UnixStream,
+    sender: &channel::Sender<Heard>,
+    heard: impl FnOnce(Option<u32>, std::sync::mpsc::Sender<String>) -> Heard,
+) {
     let _ = stream.set_write_timeout(Some(READ));
     let peer = match rustix::net::sockopt::socket_peercred(stream) {
         Ok(peer) => peer,
@@ -706,7 +748,7 @@ fn relay_token(stream: &UnixStream, sender: &channel::Sender<Heard>) {
     }
     let pid = u32::try_from(peer.pid.as_raw_nonzero().get()).ok();
     let (reply, answer) = std::sync::mpsc::channel();
-    if sender.send(Heard::RelayToken(pid, reply)).is_err() {
+    if sender.send(heard(pid, reply)).is_err() {
         return;
     }
     if let Ok(text) = answer.recv_timeout(ANSWER) {
@@ -729,6 +771,15 @@ impl Compositor {
             }
             Heard::RelayToken(pid, reply) => {
                 let _ = reply.send(self.relay_token(pid));
+                return;
+            }
+            Heard::LinkHere {
+                pid,
+                app,
+                address,
+                reply,
+            } => {
+                let _ = reply.send(self.link_here(pid, &app, &address).answer());
                 return;
             }
             Heard::Report(report, ancestry, program, title) => {
@@ -1035,6 +1086,197 @@ impl Compositor {
                 })
             })
             .collect()
+    }
+
+    /// An agent's session, as a task's link names it (#1016): its tool's
+    /// session id first, else what its first source calls it.
+    fn session_of(agent: &Agent) -> Option<crate::task_agents::Session> {
+        let (source, key) = agent
+            .keys
+            .iter()
+            .find(|(s, _)| matches!(s, Source::ClaudeCode | Source::Codex))
+            .or_else(|| agent.keys.first())?;
+        Some(crate::task_agents::Session {
+            source: source.name().to_owned(),
+            key: key.clone(),
+        })
+    }
+
+    /// The agent `hocus mcp` runs under, from its pids (itself, then its
+    /// parents; the nearest agent first): its session, and how the user
+    /// knows it ("Claude Code · hocus-site").
+    pub(crate) fn agent_session_of(
+        &self,
+        from: &[u32],
+    ) -> Option<(crate::task_agents::Session, String)> {
+        let agent = from
+            .iter()
+            .find_map(|pid| self.agents.list.iter().find(|a| a.pids.contains(pid)))?;
+        Self::session_named(agent)
+    }
+
+    /// An agent's session and how the user knows it.
+    fn session_named(agent: &Agent) -> Option<(crate::task_agents::Session, String)> {
+        let session = Self::session_of(agent)?;
+        let tool = crate::resume::tool_title(&session.source).to_owned();
+        let name = agent
+            .title
+            .as_ref()
+            .map(|t| t.0.clone())
+            .filter(|t| !t.is_empty())
+            .unwrap_or_else(|| agent.name.clone());
+        let name = if name.is_empty() {
+            tool
+        } else {
+            format!("{tool} · {name}")
+        };
+        Some((session, name))
+    }
+
+    /// "Donner à ▸" (#1016, spec #1003 §4.1): task `task` given to agent
+    /// `id` by the user. Its window comes with the keyboard and `prompt` is
+    /// typed there, without `Enter`: the user adds a word and sends. The
+    /// task is linked to the agent's session, the user's choice taking it
+    /// from another agent's. Only an agent whose window is known.
+    pub fn give_task(&mut self, id: u64, task: &str, prompt: &str) {
+        let Some(listed) = self.agents_listed().into_iter().find(|a| a.shown.id == id) else {
+            tracing::debug!(id, "a task given to an agent that is gone");
+            return;
+        };
+        let window = WindowId(listed.shown.window);
+        if listed.shown.window == 0 || !self.windows.contains_key(&window) {
+            tracing::info!(id, "a task given to an agent without a window: not typed");
+            return;
+        }
+        let named = [id, listed.from]
+            .iter()
+            .find_map(|i| self.agents.list.iter().find(|a| a.id == *i))
+            .and_then(Self::session_named);
+        if let Some((session, name)) = named {
+            let links = &mut self.projects.task_agents;
+            if links.task_of(&session) != Some(task) {
+                links.release(task);
+                if links.claim(task, &session, &name).is_ok() {
+                    self.task_agents_changed();
+                }
+            }
+        }
+        self.go_to_agent(id, None);
+        let typed = self.type_for_user(window, prompt);
+        // What is typed is the user's: its length alone.
+        tracing::info!(id, window = window.0, typed, "a task given to an agent");
+    }
+
+    /// "Lancer un agent" (#1016, spec #1003 §4.1): task `task` of project
+    /// `project` started in a new agent. The project opens if it is
+    /// closed, or shows; a terminal opens on its desktop, in its folder,
+    /// running the agent `[agents] launch` says on `prompt`. The task is
+    /// linked to the agent once it shows up ([`Self::launches_land`]),
+    /// taken from another agent if one held it: the user's choice.
+    pub fn launch_task(&mut self, task: &str, project: &str, prompt: &str) {
+        let Some(at) = self.project_at(project) else {
+            tracing::info!("a task launched for a project that is gone");
+            return;
+        };
+        let Some(found) = self.projects.list.get(at) else {
+            return;
+        };
+        let folder = found.folder.clone();
+        if found.open.is_some() {
+            self.project_go(project);
+        } else {
+            let output = self
+                .output_under_pointer()
+                .map(|o| o.name())
+                .unwrap_or_default();
+            if let Err(why) = self.project_open(project, &output) {
+                tracing::info!(why, "a task launched for a project that does not open");
+                return;
+            }
+        }
+        let tools = self.agent_tools();
+        let plugged = |name: &str| {
+            tools
+                .iter()
+                .any(|t| t.tool == name && t.state == ToolState::Plugged)
+        };
+        let agents = &self.config.agents;
+        let with = agents.launch_with((plugged("claude-code"), plugged("codex")));
+        let line = agents.launch_line(with, prompt);
+        let pid = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        self.agents.launches.push(Launching {
+            task: task.to_owned(),
+            pid: pid.clone(),
+            since: std::time::Instant::now(),
+        });
+        tracing::info!(?with, "an agent launched on a task");
+        crate::programs::spawn_agent_terminal(
+            self.config.programs.terminal.clone(),
+            folder,
+            line,
+            crate::programs::Env::of(self),
+            pid,
+        );
+    }
+
+    /// The launched agents that showed up take their tasks; those that
+    /// did not in [`LAUNCH_WAIT`] are forgotten.
+    fn launches_land(&mut self) {
+        if self.agents.launches.is_empty() {
+            return;
+        }
+        let mut changed = false;
+        for launching in std::mem::take(&mut self.agents.launches) {
+            let pid = launching.pid.load(std::sync::atomic::Ordering::Relaxed);
+            let agent = (pid != 0)
+                .then(|| {
+                    self.agents
+                        .list
+                        .iter()
+                        .find(|a| a.pids.contains(&pid) || a.ancestry.contains(&pid))
+                })
+                .flatten()
+                .and_then(Self::session_named);
+            match agent {
+                Some((session, name)) => {
+                    let links = &mut self.projects.task_agents;
+                    links.release(&launching.task);
+                    changed |= links.claim(&launching.task, &session, &name).is_ok();
+                    tracing::info!(pid, "a launched agent takes its task");
+                }
+                None if launching.since.elapsed() > LAUNCH_WAIT => {
+                    tracing::info!(pid, "a launched agent never showed up");
+                }
+                None => self.agents.launches.push(launching),
+            }
+        }
+        if changed {
+            self.task_agents_changed();
+        }
+    }
+
+    /// The task each agent known works on (#1016), by its id.
+    pub(crate) fn agents_on_tasks(&self) -> Vec<(u64, String)> {
+        let links = &self.projects.task_agents;
+        self.agents
+            .list
+            .iter()
+            .filter_map(|a| {
+                let session = Self::session_of(a)?;
+                links.task_of(&session).map(|t| (a.id, t.to_owned()))
+            })
+            .collect()
+    }
+
+    /// The links changed: written, and the shell told.
+    pub(crate) fn task_agents_changed(&mut self) {
+        if let Some(worker) = &self.projects.worker {
+            let text = self.projects.task_agents.text();
+            if worker.send(crate::projects::Job::TaskAgents(text)).is_err() {
+                tracing::warn!("the projects' thread is gone: the tasks' agents not written");
+            }
+        }
+        self.agents.dirty = true;
     }
 
     /// The conversations of the agents in herdr's panes, by their
@@ -1896,7 +2138,7 @@ impl Compositor {
         agent.ancestry.iter().find_map(|pid| windows.get(pid))
     }
 
-    fn windows_by_pid(&self) -> BTreeMap<u32, Vec<WindowId>> {
+    pub(crate) fn windows_by_pid(&self) -> BTreeMap<u32, Vec<WindowId>> {
         let mut out: BTreeMap<u32, Vec<WindowId>> = BTreeMap::new();
         for id in self.model.stack() {
             let Some(managed) = self.windows.get(id) else {
@@ -1924,6 +2166,7 @@ impl Compositor {
             return;
         }
         self.agents.dirty = false;
+        self.launches_land();
         let listed = self.agents_listed();
         let seen = self.halo_seen(&listed);
         let agents: Vec<AgentShown> = listed.into_iter().map(|l| l.shown).collect();
@@ -1953,6 +2196,18 @@ impl Compositor {
             self.tell_shell(ToShell::Agents(agents));
             // The lock's count of who waits (7.1).
             self.lock_agents_changed();
+        }
+        let tasks = self.agents_on_tasks();
+        if self.agents.told_tasks.as_ref() != Some(&tasks) {
+            tracing::debug!(agents = tasks.len(), "the agents' tasks");
+            self.agents.told_tasks = Some(tasks.clone());
+            self.tell_shell(ToShell::AgentsOnTasks(tasks));
+        }
+        let held = self.projects.task_agents.held();
+        if self.agents.told_held.as_ref() != Some(&held) {
+            tracing::debug!(tasks = held.len(), "the tasks held");
+            self.agents.told_held = Some(held.clone());
+            self.tell_shell(ToShell::TasksHeld(held));
         }
         // The panda peeking out (4.5), after the agents' line: its agent is
         // there.
@@ -2005,6 +2260,8 @@ impl Compositor {
     pub fn tell_agents(&mut self) {
         self.agents.told_tools = None;
         self.agents.told = None;
+        self.agents.told_tasks = None;
+        self.agents.told_held = None;
         self.agents.dirty = true;
     }
 

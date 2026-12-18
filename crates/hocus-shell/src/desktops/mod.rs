@@ -282,6 +282,9 @@ pub fn set(desktops: Desktops) {
     // Its rows, and whether the full form keeps room for a project's line
     // over them (docs/design/projects.md §3).
     let shape = (desktops.count, desktops.projects.is_empty());
+    // The project shown: the tasks' group shows its tasks only (#1015).
+    let shown = |d: &Desktops| d.project(usize::from(d.current)).map(|p| p.name.clone());
+    let project = shown(&desktops);
     icons::want(desktops.windows.iter().map(|w| w.app.as_str()));
     let mut before = None;
     listed(|| {
@@ -290,12 +293,15 @@ pub fn set(desktops: Desktops) {
             .unwrap_or_else(PoisonError::into_inner)
             .get_or_insert_with(HashMap::new)
             .insert(output.clone(), desktops)
-            .map(|d| (d.count, d.projects.is_empty()));
+            .map(|d| ((d.count, d.projects.is_empty()), shown(&d)));
     });
-    if before != Some(shape) {
+    if before.as_ref().map(|b| b.0) != Some(shape) {
         for bar in bars_showing(&output) {
             draw::rows_changed(&bar);
         }
+    }
+    if before.map(|b| b.1) != Some(project) {
+        crate::tasks::shown_changed();
     }
     popover::send(vec![popover::Effect::Wake(DESKTOPS_NAMESPACE)]);
     // The windows over the tiles, if what they list changed (#604).

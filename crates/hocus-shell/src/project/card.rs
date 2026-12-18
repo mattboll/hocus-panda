@@ -25,6 +25,13 @@
 //! closed, the command that will resume it (Martian Mono 11 px), and its
 //! state on the right (11.5 px, the accent's text at work).
 //!
+//! Then "TÂCHES · 6" (#1016, spec #1003 §4.2): the project's tasks not
+//! ticked, in the user's order ("En cours"'s first), a 26 px row each, its
+//! title on one line; a task an agent works on, on the right, its panda
+//! (20 px, still) and "Claude · au travail" in its mood's colour. Four,
+//! then "2 de plus" / "Moins", as the tabs. A click on the title opens the
+//! tasks' popover on it; on the panda, goes to the agent's window.
+//!
 //! A project on several screens (the screens linked, #947) lists its
 //! windows grouped by screen, the card's own first, each group under its
 //! screen's name in capitals ("ÉCRAN DU PORTABLE", 10.5 px, 700,
@@ -96,6 +103,10 @@ const TAB_ICON: f32 = 12.0;
 const MORE_TEXT: f32 = 12.5;
 /// The tabs a window shows before "3 de plus".
 const TABS_SHOWN: usize = 4;
+/// The tasks shown before "N de plus", as the tabs.
+const TASKS_SHOWN: usize = TABS_SHOWN;
+const TASK_ROW: f32 = TAB_ROW;
+const TASK_PANDA: f32 = 20.0;
 /// The tabs' little squares, as the mockup colours them, by their hosts.
 const TAB_COLOURS: [u32; 6] = [0xEEF1F6, 0xF2945B, 0x8FB3FF, 0xFF7A45, 0xD97757, 0xC3B4FF];
 /// The windows listed at most; the sketch shows them all.
@@ -145,7 +156,80 @@ pub enum Msg {
     Act,
     /// "3 de plus", or "Moins".
     More,
+    /// The tasks' "2 de plus", or "Moins".
+    TasksMore,
+    /// A task's title: the tasks' popover opens on it.
+    Task(crate::tasks::Key),
+    /// A task's agent's panda: its window.
+    TaskAgent(crate::tasks::Key),
     Stale,
+}
+
+/// A task of the card's project (#1016): its line's key and title.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Task {
+    pub key: crate::tasks::Key,
+    pub title: String,
+}
+
+/// Project `project`'s tasks among `lines`: those with its label, not
+/// ticked (nor deleted, nor going), in the lines' order, the user's, the
+/// "En cours" column's first.
+pub fn tasks_of(lines: &crate::tasks::Lines, project: &str) -> Vec<Task> {
+    lines
+        .lines
+        .iter()
+        .filter(|l| l.going.is_none() && l.look.open() && l.has_label(project))
+        .map(|l| Task {
+            key: l.key.clone(),
+            title: l.title.clone(),
+        })
+        .collect()
+}
+
+/// How many of `count` tasks show: four, all with `more`.
+fn tasks_shown(count: usize, more: bool) -> usize {
+    if more { count } else { count.min(TASKS_SHOWN) }
+}
+
+/// The tasks' button's words: "2 de plus", "Moins", none for four or
+/// fewer.
+fn tasks_button(count: usize, more: bool, words: Words) -> Option<String> {
+    use hocus_words::shell::project as txt;
+    (count > TASKS_SHOWN).then(|| {
+        if more {
+            txt::TABS_FEWER.get(words.lang).to_owned()
+        } else {
+            txt::tabs_more(words.lang, count - TASKS_SHOWN)
+        }
+    })
+}
+
+fn tasks_height(count: usize, more: bool) -> f32 {
+    if count == 0 {
+        return 0.0;
+    }
+    let n = tasks_shown(count, more) as f32;
+    let button = if count > TASKS_SHOWN {
+        ROW_GAP + TASK_ROW
+    } else {
+        0.0
+    };
+    GAP + DIVIDER
+        + GAP
+        + HEADING * LINE
+        + HEADING_BOTTOM
+        + n * TASK_ROW
+        + (n - 1.0) * ROW_GAP
+        + button
+}
+
+/// A task's id as its controls name it.
+fn task_id(key: &crate::tasks::Key) -> String {
+    match key {
+        crate::tasks::Key::Task(id) => id.0.clone(),
+        crate::tasks::Key::Adding(change) => format!("adding-{}", change.0),
+    }
 }
 
 /// A browser window's tabs as the card shows them: its heading, its tabs
@@ -365,13 +449,20 @@ fn windows_height(count: usize, labels: usize) -> f32 {
     (HEADING * LINE + HEADING_BOTTOM + rows + labels).max(SKETCH.height)
 }
 
-/// Its size, logical pixels, its tabs four a window.
-pub fn size(shown: &hocus_link::ProjectCard, words: Words) -> (u32, u32) {
-    size_of(shown, false, words)
+/// Its size, logical pixels, its tabs four a window, `tasks` tasks, four
+/// shown.
+pub fn size(shown: &hocus_link::ProjectCard, tasks: usize, words: Words) -> (u32, u32) {
+    size_of(shown, false, (tasks, false), words)
 }
 
-/// Its size, logical pixels, its tabs all shown when `more`.
-pub fn size_of(shown: &hocus_link::ProjectCard, more: bool, words: Words) -> (u32, u32) {
+/// Its size, logical pixels, its tabs all shown when `more`, and `tasks`'
+/// count, all shown when its flag says.
+pub fn size_of(
+    shown: &hocus_link::ProjectCard,
+    more: bool,
+    tasks: (usize, bool),
+    words: Words,
+) -> (u32, u32) {
     let private = PRIVATE * LINE + 2.0 * PRIVATE_PAD.0;
     let height = 2.0 * (BORDER + PAD)
         + BADGE
@@ -380,6 +471,7 @@ pub fn size_of(shown: &hocus_link::ProjectCard, more: bool, words: Words) -> (u3
         + terminals_height(terminals(shown).len())
         + tabs_height(&tab_sections(shown, more, words))
         + agents_height(agents(shown).len())
+        + tasks_height(tasks.0, tasks.1)
         + GAP
         + private
         + GAP
@@ -418,32 +510,74 @@ pub fn view<'a>(
 fn handle(projects: &Lent<Projects>, message: Msg) {
     let now = std::time::Instant::now();
     let done = projects.change(|p| {
+        let mut popover = None;
         let effects = match &message {
             Msg::Stale => Vec::new(),
             Msg::Act => act(p, now),
-            Msg::More => more(p),
+            Msg::More => more(p, |c| c.more = !c.more),
+            Msg::TasksMore => more(p, |c| c.tasks_more = !c.tasks_more),
+            Msg::Task(key) => {
+                let mut effects = Vec::new();
+                if let Some(card) = p.card.as_deref() {
+                    tracing::info!(task = task_id(key), "the card opens a task in the popover");
+                    popover = Some((card.shown.output.clone(), key.clone()));
+                    p.close(now, &mut effects);
+                }
+                effects
+            }
+            Msg::TaskAgent(key) => to_agent(p, key, now),
             Msg::Key(pressed) => key(p, pressed, now),
         };
-        (effects, p.due().is_some())
+        (effects, p.due().is_some(), popover)
     });
-    let Some((effects, due)) = done else {
+    let Some((effects, due, popover)) = done else {
         return;
     };
     if !effects.is_empty() {
         crate::popover::send(effects);
+    }
+    // Once the card let go of the projects: the popover's opening closes
+    // the others.
+    if let Some((output, key)) = popover {
+        crate::tasks::open_on(&output, &key);
     }
     if due {
         crate::surfaces::ask(crate::surfaces::Asked::Project(super::Come::Tick));
     }
 }
 
-/// "3 de plus" or "Moins": the card grows or shrinks to its tabs.
-fn more(p: &mut Projects) -> Vec<Effect> {
+/// A task's panda: the card closes and the compositor goes to its
+/// agent's window, as the task's line's panda does.
+fn to_agent(p: &mut Projects, key: &crate::tasks::Key, now: std::time::Instant) -> Vec<Effect> {
+    let Some(on) = crate::tasks::agents::on_it(key) else {
+        return Vec::new();
+    };
+    tracing::info!(
+        agent = on.id,
+        task = task_id(key),
+        "the card's task goes to its agent"
+    );
+    let mut effects = vec![Effect::Tell(hocus_link::ToCompositor::GoToAgent {
+        id: on.id,
+        row: None,
+    })];
+    p.close(now, &mut effects);
+    effects
+}
+
+/// "3 de plus" or "Moins", of the tabs or the tasks (`flip`): the card
+/// grows or shrinks to them.
+fn more(p: &mut Projects, flip: impl FnOnce(&mut Card)) -> Vec<Effect> {
     let Some(card) = p.card.as_deref_mut() else {
         return Vec::new();
     };
-    card.more = !card.more;
-    let size = size_of(&card.shown, card.more, super::words());
+    flip(card);
+    let size = size_of(
+        &card.shown,
+        card.more,
+        (card.tasks.len(), card.tasks_more),
+        super::words(),
+    );
     let place = super::place(card.shown.at, size, card.shown.screen);
     let mut effects = vec![Effect::Resize {
         id: card.surface,
@@ -563,8 +697,26 @@ fn shows(card: &Card, rows: &[Row], labels: &[(usize, String)], words: Words) ->
             )
         })
         .collect();
+    let tasks = if card.tasks.is_empty() {
+        "none".to_owned()
+    } else {
+        let rows: Vec<String> = card
+            .tasks
+            .iter()
+            .take(tasks_shown(card.tasks.len(), card.tasks_more))
+            .map(|t| match crate::tasks::agents::on_it(&t.key) {
+                Some(on) => format!("{} <{}>", t.title, on.said(words.lang)),
+                None => t.title.clone(),
+            })
+            .collect();
+        format!(
+            "{:?} {rows:?} more={:?}",
+            hocus_words::shell::project::tasks_heading(words.lang, card.tasks.len()),
+            tasks_button(card.tasks.len(), card.tasks_more, words),
+        )
+    };
     format!(
-        "name={:?} state={pill:?} folder={:?} when={when:?} windows={windows:?} screens={labels:?} terminals={:?} tabs={tabs:?} agents={agents:?}",
+        "name={:?} state={pill:?} folder={:?} when={when:?} windows={windows:?} screens={labels:?} terminals={:?} tabs={tabs:?} agents={agents:?} tasks={tasks}",
         card.shown.name,
         card.shown.folder,
         terminals(&card.shown),
@@ -835,6 +987,13 @@ fn content<'a>(card: &Card, rows: &[Row], labels: &[(usize, String)], words: Wor
             .push(Space::new().height(GAP))
             .push(list);
     }
+    if !card.tasks.is_empty() {
+        all = all
+            .push(Space::new().height(GAP))
+            .push(rule())
+            .push(Space::new().height(GAP))
+            .push(tasks_list(&card.tasks, card.tasks_more, words));
+    }
     let all = all
         .push(Space::new().height(GAP))
         .push(ui::line(private, words.private()))
@@ -908,6 +1067,142 @@ fn agent_row<'a>(agent: &hocus_link::CardAgent, words: Words) -> El<'a> {
         said_as,
     )
     .into()
+}
+
+/// The project's tasks: "TÂCHES · 6", four rows (all with `more`), then
+/// "2 de plus" or "Moins".
+fn tasks_list<'a>(tasks: &[Task], more: bool, words: Words) -> El<'a> {
+    let heading = hocus_words::shell::project::tasks_heading(words.lang, tasks.len());
+    let mut list = column![ui::line(
+        container(spaced_by(
+            &heading,
+            HEADING,
+            MANROPE_BOLD,
+            FAINT.get(),
+            0.08
+        ))
+        .padding(Padding {
+            left: ROW_PAD,
+            bottom: HEADING_BOTTOM,
+            ..Padding::ZERO
+        })
+        .height(HEADING * LINE + HEADING_BOTTOM),
+        heading.clone(),
+    )];
+    let mut rows = column![].spacing(ROW_GAP);
+    for task in tasks.iter().take(tasks_shown(tasks.len(), more)) {
+        rows = rows.push(task_row(task, words));
+    }
+    list = list.push(rows);
+    if let Some(word) = tasks_button(tasks.len(), more, words) {
+        let face = container(said(
+            word.clone(),
+            MORE_TEXT,
+            MANROPE_SEMIBOLD,
+            crate::theme::ACCENT_TEXT.get(),
+        ))
+        .center_y(Length::Fill)
+        .padding(Padding {
+            left: ROW_PAD,
+            right: ROW_PAD,
+            ..Padding::ZERO
+        });
+        let pressed = iced::widget::button(face)
+            .padding(0)
+            .height(TASK_ROW)
+            .style(|_, _| crate::ui::style::clear())
+            .on_press(Msg::TasksMore);
+        list = list.push(Space::new().height(ROW_GAP)).push(
+            ui::control(pressed, "project:TasksMore", Role::Button, word).activate(Msg::TasksMore),
+        );
+    }
+    list.into()
+}
+
+/// A task's row: its title on one line, a button to the tasks' popover;
+/// its agent's panda (a button to its window) and its mood, if one works
+/// on it.
+fn task_row<'a>(task: &Task, words: Words) -> El<'a> {
+    let on = crate::tasks::agents::on_it(&task.key);
+    let id = task_id(&task.key);
+    let agent = on.as_ref().map(|on| {
+        let said_as = on.said(words.lang);
+        let width = kit::measure(&said_as, PLACE, MANROPE_BOLD);
+        (said_as, width)
+    });
+    let agent_w = agent
+        .as_ref()
+        .map_or(0.0, |(_, w)| 12.0 + TASK_PANDA + 6.0 + w);
+    let room = INNER - 2.0 * ROW_PAD - agent_w;
+    let title = kit::elide(&task.title, room, |t| kit::measure(t, TITLE, MANROPE));
+    let face = container(said(title, TITLE, MANROPE, TEXT.get()))
+        .center_y(Length::Fill)
+        .padding(Padding {
+            left: ROW_PAD,
+            right: ROW_PAD,
+            ..Padding::ZERO
+        });
+    let opens = Msg::Task(task.key.clone());
+    let pressed = iced::widget::button(face)
+        .padding(0)
+        .height(TASK_ROW)
+        .style(|_, status| {
+            if crate::ui::style::lit(status) {
+                crate::ui::style::hovered(BUTTON_FILL.get(), 6.0)
+            } else {
+                crate::ui::style::clear()
+            }
+        })
+        .on_press(opens.clone());
+    let title = ui::control(
+        pressed,
+        format!("project:Task({id})"),
+        Role::Button,
+        hocus_words::shell::project::task_open(words.lang, &task.title),
+    )
+    .activate(opens);
+    let mut line = row![title, iced::widget::space::horizontal()].align_y(Vertical::Center);
+    if let (Some(on), Some((said_as, _))) = (on, agent) {
+        let task_words = crate::tasks::Words::new(words.lang);
+        let goes = Msg::TaskAgent(task.key.clone());
+        let panda = iced::widget::svg(crate::pandas::still(crate::pandas::mood(on.look)))
+            .width(TASK_PANDA)
+            .height(TASK_PANDA);
+        let pressed = iced::widget::button(panda)
+            .padding(0)
+            .style(|_, status| {
+                if crate::ui::style::lit(status) {
+                    crate::ui::style::hovered(BUTTON_FILL.get(), TASK_PANDA / 2.0)
+                } else {
+                    crate::ui::style::clear()
+                }
+            })
+            .on_press(goes.clone());
+        let described = task_words.agent_on_it(&on);
+        let panda = ui::control(
+            pressed,
+            format!("project:TaskAgent({id})"),
+            Role::Button,
+            task_words.go_to_agent(&on),
+        )
+        .node(|n| n.describe(described))
+        .activate(goes);
+        line = line.push(panda).push(gap(6.0)).push(said(
+            said_as,
+            PLACE,
+            MANROPE_BOLD,
+            crate::agents::draw::mood_ink(on.look),
+        ));
+    }
+    container(line)
+        .padding(Padding {
+            right: ROW_PAD,
+            ..Padding::ZERO
+        })
+        .width(INNER)
+        .height(TASK_ROW)
+        .align_y(Vertical::Center)
+        .into()
 }
 
 /// A browser window's tabs: its heading, a row each (its square, title
@@ -1327,15 +1622,18 @@ mod tests {
                 .collect(),
         };
         // Up to two windows the sketch is the tallest.
-        assert_eq!(size(&card(0, false), words), size(&card(2, false), words));
-        assert!(size(&card(5, false), words).1 > size(&card(3, false), words).1);
         assert_eq!(
-            size(&card(20, false), words),
-            size(&card(MOST, false), words)
+            size(&card(0, false), 0, words),
+            size(&card(2, false), 0, words)
         );
-        assert_eq!(size(&card(1, false), words).0, 600);
+        assert!(size(&card(5, false), 0, words).1 > size(&card(3, false), 0, words).1);
+        assert_eq!(
+            size(&card(20, false), 0, words),
+            size(&card(MOST, false), 0, words)
+        );
+        assert_eq!(size(&card(1, false), 0, words).0, 600);
         // Its terminals add their section.
-        assert!(size(&card(1, true), words).1 > size(&card(1, false), words).1);
+        assert!(size(&card(1, true), 0, words).1 > size(&card(1, false), 0, words).1);
     }
 
     /// #947: on two screens, the card's own screen's windows first under
@@ -1387,17 +1685,67 @@ mod tests {
         let words = crate::levels::model::Words::new(crate::clock::time::Lang::French);
         assert_eq!(words.screen_label(&laptop), "ÉCRAN DU PORTABLE");
         assert_eq!(words.screen_label(&wide), "ÉCRAN EXTERNE 34 POUCES");
-        let grouped = size(&card, Words::new(crate::clock::time::Lang::French)).1;
+        let grouped = size(&card, 0, Words::new(crate::clock::time::Lang::French)).1;
         // On one screen: no names, as before.
         for w in &mut card.windows {
             w.screen = None;
         }
         let (_, none) = rows(&card);
         assert!(none.is_empty());
-        let plain = size(&card, Words::new(crate::clock::time::Lang::French)).1;
+        let plain = size(&card, 0, Words::new(crate::clock::time::Lang::French)).1;
         assert_eq!(
             grouped - plain,
             (2.0 * crate::ui::parts::SCREEN_LABEL).ceil() as u32
+        );
+    }
+    /// #1016: the card lists its project's tasks not ticked, in the
+    /// lines' order, its label's case aside; none, no section; four, then
+    /// "2 de plus", all with "Moins".
+    #[test]
+    fn its_tasks_are_its_projects_open_ones_four_then_more() {
+        use crate::tasks::{Key, Line, Lines, Look};
+        let line = |id: &str, look: Look, label: &str| Line {
+            key: Key::Task(hocus_day::model::TaskId::new(id)),
+            title: id.to_owned(),
+            look,
+            going: None,
+            due: None,
+            labels: vec![label.to_owned()],
+        };
+        let lines = Lines {
+            shows: true,
+            lines: vec![
+                line("g", Look::Open, "hocus-site"),
+                line("a", Look::Open, "Hocus-Site"),
+                line("b", Look::Open, "other"),
+                line("c", Look::Ticked, "hocus-site"),
+                line("d", Look::Deleted, "hocus-site"),
+                line("e", Look::Unsaved { ticked: false }, "hocus-site"),
+                line("f", Look::Open, "hocus-site"),
+                line("h", Look::Open, "hocus-site"),
+            ],
+        };
+        let titles: Vec<String> = tasks_of(&lines, "hocus-site")
+            .into_iter()
+            .map(|t| t.title)
+            .collect();
+        assert_eq!(titles, ["g", "a", "e", "f", "h"]);
+        assert!(tasks_of(&lines, "nothing").is_empty());
+        let words = Words::new(crate::clock::time::Lang::French);
+        assert_eq!(tasks_shown(5, false), 4);
+        assert_eq!(tasks_shown(5, true), 5);
+        assert_eq!(tasks_button(5, false, words).as_deref(), Some("1 de plus"));
+        assert_eq!(tasks_button(5, true, words).as_deref(), Some("Moins"));
+        assert_eq!(tasks_button(4, false, words), None);
+        assert_eq!(
+            hocus_words::shell::project::tasks_heading(words.lang, 5),
+            "TÂCHES · 5"
+        );
+        assert_eq!(tasks_height(0, false), 0.0);
+        assert_eq!(tasks_height(4, false), tasks_height(4, true));
+        assert_eq!(
+            tasks_height(5, true) - tasks_height(5, false),
+            TASK_ROW + ROW_GAP
         );
     }
 }

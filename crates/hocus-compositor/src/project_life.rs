@@ -289,7 +289,7 @@ impl State {
     }
 
     /// The project named `name` (case and accents aside), its place.
-    fn project_at(&self, name: &str) -> Option<usize> {
+    pub(crate) fn project_at(&self, name: &str) -> Option<usize> {
         let key = link::name_key(name);
         self.projects
             .list

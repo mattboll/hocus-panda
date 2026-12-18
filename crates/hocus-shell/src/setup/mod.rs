@@ -534,6 +534,7 @@ pub fn done() {
                     tasks: name(0),
                     done: name(1),
                     add: name(2),
+                    doing: String::new(),
                 })
             }
             Show::Google { .. } => return None,

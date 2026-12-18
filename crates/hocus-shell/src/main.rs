@@ -939,6 +939,14 @@ impl Shell {
                 agents::set_agents(list);
                 Task::none()
             }
+            ToShell::AgentsOnTasks(list) => {
+                agents::set_on_tasks(list);
+                Task::none()
+            }
+            ToShell::TasksHeld(held) => {
+                tasks::agents::held(held);
+                Task::none()
+            }
             ToShell::Mcp(shown) => Task::batch(
                 popover::messages(mcp::set(*shown))
                     .into_iter()
@@ -968,6 +976,10 @@ impl Shell {
                 agents::set_pandas(pandas);
                 Task::none()
             }
+            ToShell::AgentReminded(id) => {
+                agents::reminded(id);
+                Task::none()
+            }
             ToShell::SoundBoost(on) => {
                 levels::set_boost(on);
                 Task::none()
@@ -988,6 +1000,14 @@ impl Shell {
                 notifications::undo(befores);
                 Task::none()
             }
+            ToShell::AgentTasks { token, agent, ask } => {
+                tasks::agents::ask(token, agent, ask);
+                Task::none()
+            }
+            ToShell::AgentTasksUndo(befores) => {
+                tasks::agents::undo(befores);
+                Task::none()
+            }
             ToShell::Copied { app, clip } => {
                 clipboard::copied(app, clip);
                 Task::none()
@@ -998,6 +1018,10 @@ impl Shell {
             }
             ToShell::Clipboard { output } => {
                 popover::toggle_clipboard(&output);
+                Task::none()
+            }
+            ToShell::Tasks { output } => {
+                popover::toggle_tasks(&output);
                 Task::none()
             }
             ToShell::ClipboardRules(rules) => {
@@ -2124,6 +2148,14 @@ fn link(socket: &String) -> impl iced::futures::Stream<Item = Message> + use<> {
                             agents::set_agents(list);
                             continue;
                         }
+                        ToShell::AgentsOnTasks(list) => {
+                            agents::set_on_tasks(list);
+                            continue;
+                        }
+                        ToShell::TasksHeld(held) => {
+                            tasks::agents::held(held);
+                            continue;
+                        }
                         // The panda peeking out: its own surfaces only.
                         ToShell::Peek(peek) => {
                             agents::peek::peek(peek);
@@ -2158,6 +2190,11 @@ fn link(socket: &String) -> impl iced::futures::Stream<Item = Message> + use<> {
                             agents::set_pandas(pandas);
                             continue;
                         }
+                        // The halo's reminder (#946): the group alone.
+                        ToShell::AgentReminded(id) => {
+                            agents::reminded(id);
+                            continue;
+                        }
                         // The volume above 100 % (#897): the levels and
                         // an open sound popover draw.
                         ToShell::SoundBoost(on) => {
@@ -2183,6 +2220,14 @@ fn link(socket: &String) -> impl iced::futures::Stream<Item = Message> + use<> {
                             notifications::undo(befores);
                             continue;
                         }
+                        ToShell::AgentTasks { token, agent, ask } => {
+                            tasks::agents::ask(token, agent, ask);
+                            continue;
+                        }
+                        ToShell::AgentTasksUndo(befores) => {
+                            tasks::agents::undo(befores);
+                            continue;
+                        }
                         // A copy for the clipboard's history, kept off
                         // this task; `Super+V`: the history's surface.
                         ToShell::Copied { app, clip } => {
@@ -2195,6 +2240,10 @@ fn link(socket: &String) -> impl iced::futures::Stream<Item = Message> + use<> {
                         }
                         ToShell::Clipboard { output } => {
                             popover::toggle_clipboard(&output);
+                            continue;
+                        }
+                        ToShell::Tasks { output } => {
+                            popover::toggle_tasks(&output);
                             continue;
                         }
                         // What the history keeps (6.17), and the

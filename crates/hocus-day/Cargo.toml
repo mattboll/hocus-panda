@@ -20,6 +20,8 @@ hocus-config.workspace = true
 thiserror.workspace = true
 # Times: instants, dates and the system's time zones; serde for the cache.
 jiff = { workspace = true, features = ["std", "tz-system", "tzdb-zoneinfo", "serde"] }
+# Projects named as labels, compared without case nor accents (#1015).
+unicode-normalization.workspace = true
 serde = { workspace = true, features = ["derive"] }
 # The cache and the local list on disk.
 serde_json.workspace = true
@@ -48,6 +50,9 @@ anyhow.workspace = true
 # Online Accounts faked on a private bus, for the Google tests.
 zbus = { workspace = true, features = ["tokio", "proxy", "service", "object-manager"] }
 tokio = { workspace = true, features = ["rt-multi-thread"] }
+# The tests' private bus ends with their process (tests/fakes/bus.rs,
+# #1039): prctl and close_range.
+libc.workspace = true
 
 [[test]]
 name = "main"

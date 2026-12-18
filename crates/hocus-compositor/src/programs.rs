@@ -533,6 +533,61 @@ pub fn spawn_terminal_in(configured: String, folder: PathBuf, env: Env) {
     });
 }
 
+/// "Lancer un agent" (#1016): the terminal (`configured`, else the first
+/// found) opens in `folder`, or the home when it is gone, running `line`
+/// through the user's shell, which stays once the agent ends:
+/// `$SHELL -c 'LINE; exec $SHELL'`. The id of the process it is started
+/// under is put in `pid`: the agent it starts has it among its ancestors.
+pub fn spawn_agent_terminal(
+    configured: String,
+    folder: PathBuf,
+    line: String,
+    env: Env,
+    pid: std::sync::Arc<std::sync::atomic::AtomicU32>,
+) {
+    on_a_thread("agent terminal".to_owned(), move || {
+        let path = std::env::var_os("PATH");
+        let Some(command) = terminal(&configured, path.as_deref()) else {
+            tracing::warn!("no terminal in PATH; set [programs] terminal in config.toml");
+            return;
+        };
+        let folder = if folder.is_dir() {
+            folder
+        } else {
+            std::env::var_os("HOME").map_or_else(|| PathBuf::from("/"), PathBuf::from)
+        };
+        let shell = std::env::var("SHELL")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "/bin/sh".to_owned());
+        let stays = crate::terminals::shell_words(std::slice::from_ref(&shell));
+        let argv = vec![shell, "-c".to_owned(), format!("{line}; exec {stays}")];
+        let program = program_name(&command).to_owned();
+        let app = crate::terminals::app_of_program(&program);
+        let mut extra = crate::terminals::in_folder(&program, &[], &folder);
+        // A terminal the table does not know: the usual `-e`.
+        extra.extend(
+            crate::terminals::with_command(app, &argv)
+                .unwrap_or_else(|| std::iter::once("-e".to_owned()).chain(argv).collect()),
+        );
+        let command = format!("{command} {}", crate::terminals::shell_words(&extra));
+        let mut cmd = env.command("/bin/sh");
+        cmd.arg("-c").arg(&command).current_dir(&folder);
+        env.output.application(&program).on(&mut cmd);
+        match cmd.spawn() {
+            Ok(mut child) => {
+                pid.store(child.id(), std::sync::atomic::Ordering::Relaxed);
+                tracing::info!(
+                    pid = child.id(),
+                    "an agent's terminal in a project's folder"
+                );
+                let _ = child.wait();
+            }
+            Err(err) => tracing::warn!(%err, "could not start the agent's terminal"),
+        }
+    });
+}
+
 /// The terminal's command: the configured one, or the first of
 /// [`TERMINALS`] that is an executable file in `path`.
 pub fn terminal(configured: &str, path: Option<&OsStr>) -> Option<String> {

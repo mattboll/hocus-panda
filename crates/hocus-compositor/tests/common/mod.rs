@@ -235,75 +235,12 @@ pub fn shell_script(
 pub const DAEMON_WAIT: Duration = Duration::from_secs(30);
 
 /// A D-Bus daemon of the test's own, its socket `bus` in `dir` (its
-/// configuration beside it), and its address, once it takes connections.
-/// The services of a `services` folder in `dir`, if there is one, are
-/// activatable there (a name that a call would start: #957's KDE Connect).
-///
-/// Its socket's file comes as the daemon binds it, a moment before it
-/// listens: a connection then is refused. It prints its address
-/// (`--print-address`) once it listens, which this waits for.
+/// configuration beside it), and its address, once it takes connections;
+/// it ends with the test's process however that ends (#1039). The
+/// services of a `services` folder in `dir`, if there is one, are
+/// activatable there (hocus-day's `fakes/bus.rs`).
 pub fn private_bus(dir: &Path) -> anyhow::Result<(std::process::Child, String)> {
-    use std::{
-        io::BufRead,
-        process::{Command, Stdio},
-    };
-    let socket = dir.join("bus");
-    let config = dir.join("bus.conf");
-    let services = dir.join("services");
-    let services = if services.is_dir() {
-        format!("<servicedir>{}</servicedir>", services.display())
-    } else {
-        String::new()
-    };
-    std::fs::write(
-        &config,
-        format!(
-            "<!DOCTYPE busconfig PUBLIC \"-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN\" \
-             \"http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd\">\n\
-             <busconfig><type>session</type><listen>unix:path={}</listen>{services}\
-             <policy context=\"default\"><allow send_destination=\"*\"/>\
-             <allow receive_sender=\"*\"/><allow own=\"*\"/></policy></busconfig>\n",
-            socket.display()
-        ),
-    )?;
-    let mut bus = Command::new("dbus-daemon")
-        .arg(format!("--config-file={}", config.display()))
-        .args(["--nofork", "--print-address=1"])
-        .env_clear()
-        .env("PATH", "/usr/bin:/bin")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .context("dbus-daemon")?;
-    let out = bus.stdout.take().context("dbus-daemon's output")?;
-    // Read off the test's thread: a daemon that hangs fails the test
-    // after a while rather than holding it.
-    let (said, heard) = mpsc::channel();
-    std::thread::spawn(move || {
-        let mut line = String::new();
-        let read = std::io::BufReader::new(out).read_line(&mut line);
-        let _ = said.send(read.map(|_| line));
-    });
-    let address = match heard.recv_timeout(DAEMON_WAIT) {
-        Ok(Ok(line)) if !line.trim().is_empty() => line.trim().to_owned(),
-        Ok(read) => {
-            let _ = bus.kill();
-            let _ = bus.wait();
-            anyhow::bail!("dbus-daemon ended without listening: {read:?}");
-        }
-        Err(_) => {
-            let _ = bus.kill();
-            let _ = bus.wait();
-            anyhow::bail!("dbus-daemon did not listen within {DAEMON_WAIT:?}");
-        }
-    };
-    anyhow::ensure!(
-        address.contains(&socket.display().to_string()),
-        "dbus-daemon listens at {address}, not {}",
-        socket.display()
-    );
-    Ok((bus, format!("unix:path={}", socket.display())))
+    Ok(crate::day_fakes::bus::start(dir)?)
 }
 
 /// Waits until the Unix socket at `path` takes connections, as a daemon's
@@ -484,11 +421,14 @@ pub enum Shows {
     /// keyboard, and a text input on each (enabled as it takes that seat's
     /// keyboard, for a password when `secret`), and says what each seat
     /// gives it, by the seat's name ([`Event::OnSeat`]), as an MCP agent's
-    /// seat reaches an application (docs/design/mcp.md).
+    /// seat reaches an application (docs/design/mcp.md). With
+    /// `first_seats`, only the seats there when it starts, as GTK 3 and
+    /// 4 do (#1047); else every seat, as it comes.
     Acted {
         app_id: &'static str,
         size: (u32, u32),
         secret: bool,
+        first_seats: bool,
     },
     /// An xdg toplevel of this size that says what its pointer gets:
     /// [`Event::Pointer`].
@@ -646,6 +586,10 @@ pub enum Command {
         again: bool,
         done: std::sync::Arc<std::sync::atomic::AtomicU64>,
     },
+    /// Draws its window again, its header another colour, at each frame
+    /// callback, as a page playing an animation; `done` counts the frame
+    /// callbacks it was answered.
+    Drawing(std::sync::Arc<std::sync::atomic::AtomicU64>),
 }
 
 /// What a client puts on the clipboard: its types, and the text it writes
@@ -756,6 +700,25 @@ pub struct ClientHandle {
     /// committed and its commit sent: what the compositor will read the
     /// next time it reads this client.
     pub answered: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// Whether each configure of its window said `suspended` (#1022), in
+    /// the order they came.
+    pub suspended: std::sync::Arc<std::sync::Mutex<Vec<bool>>>,
+}
+
+impl ClientHandle {
+    /// The configures of its window so far, each `true` when it said
+    /// `suspended`.
+    pub fn configured(&self) -> Vec<bool> {
+        self.suspended
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Whether its window's last configure said `suspended`.
+    pub fn is_suspended(&self) -> bool {
+        self.configured().last().copied().unwrap_or(false)
+    }
 }
 
 /// Starts a client on a thread of its own. It runs until the compositor
@@ -769,10 +732,12 @@ pub fn client(socket: &Path, shows: Option<Shows>) -> anyhow::Result<ClientHandl
     let (commands_tx, commands) = mpsc::channel();
     let answered = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
     let sent = answered.clone();
+    let suspended = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let told = suspended.clone();
     std::thread::Builder::new()
         .name("test client".into())
         .spawn(move || {
-            if let Err(err) = run_client(&conn, shows, &events, &commands, &sent) {
+            if let Err(err) = run_client(&conn, shows, &events, &commands, &sent, told) {
                 // The compositor going ends every client.
                 eprintln!("test client: {err:#}");
             }
@@ -781,6 +746,7 @@ pub fn client(socket: &Path, shows: Option<Shows>) -> anyhow::Result<ClientHandl
         events: events_rx,
         commands: commands_tx,
         answered,
+        suspended,
     })
 }
 
@@ -790,6 +756,7 @@ fn run_client(
     events: &mpsc::Sender<Event>,
     commands: &mpsc::Receiver<Command>,
     answered: &std::sync::atomic::AtomicU64,
+    suspended: std::sync::Arc<std::sync::Mutex<Vec<bool>>>,
 ) -> anyhow::Result<()> {
     let (globals, mut queue) = registry_queue_init(conn)?;
     let qh = queue.handle();
@@ -818,6 +785,7 @@ fn run_client(
         pointing: false,
         linking: None,
         acted: None,
+        first_seats: None,
         moving: None,
         dragging: None,
         drag: None,
@@ -857,7 +825,9 @@ fn run_client(
         kde_decoration: None,
         kept: None,
         idle: None,
+        drawing: None,
         configures: 0,
+        suspended,
     };
     match shows {
         Some(Shows::Window {
@@ -902,6 +872,7 @@ fn run_client(
             app_id,
             size,
             secret,
+            first_seats,
         }) => {
             let xdg = client.xdg.as_ref().context("no xdg_wm_base")?;
             let surface = client.compositor.create_surface(&qh);
@@ -911,6 +882,9 @@ fn run_client(
             client.size = size;
             client.window = Some(window);
             client.acted = Some(secret);
+            if first_seats {
+                client.first_seats = Some(client.seats.seats().collect());
+            }
             client.text_inputs = globals
                 .bind::<ZwpTextInputManagerV3, _, _>(&qh, 1..=1, ())
                 .ok();
@@ -1288,6 +1262,12 @@ fn run_client(
                     client.commit_nothing(&qh, &surface, again);
                 }
                 (Command::Idle { .. }, None) => {}
+                (Command::Drawing(done), Some(window)) => {
+                    let surface = window.wl_surface().clone();
+                    client.drawing = Some(done);
+                    client.draw_next(&qh, &surface);
+                }
+                (Command::Drawing(_), None) => {}
                 (
                     Command::OpenDialog {
                         app_id,
@@ -1360,6 +1340,9 @@ struct Client {
     /// An acted client's, and whether its text inputs take a password
     /// ([`Shows::Acted`]).
     acted: Option<bool>,
+    /// The only seats an acted client takes: those there when it started
+    /// ([`Shows::Acted`]'s `first_seats`).
+    first_seats: Option<Vec<wl_seat::WlSeat>>,
     /// Moves itself ([`Shows::Moving`]): the left press's serial, until
     /// the motion after it asks for the move.
     moving: Option<Option<u32>>,
@@ -1423,8 +1406,12 @@ struct Client {
     kept: Option<smithay_client_toolkit::shm::slot::Buffer>,
     /// Committing nothing new at each frame callback ([`Command::Idle`]).
     idle: Option<(bool, std::sync::Arc<std::sync::atomic::AtomicU64>)>,
+    /// Drawing something new at each frame callback ([`Command::Drawing`]).
+    drawing: Option<std::sync::Arc<std::sync::atomic::AtomicU64>>,
     /// Its window's configures so far, each answered with a commit.
     configures: u64,
+    /// Whether each configure of its window said `suspended`.
+    suspended: std::sync::Arc<std::sync::Mutex<Vec<bool>>>,
 }
 
 impl Client {
@@ -1618,6 +1605,16 @@ impl Client {
         surface.commit();
     }
 
+    /// Its window drawn again, its header the next colour, with a frame
+    /// callback ([`Command::Drawing`]).
+    fn draw_next(&mut self, qh: &QueueHandle<Self>, surface: &wl_surface::WlSurface) {
+        let next = self.header.unwrap_or(0xff00_0000).wrapping_add(0x0001_0203) | 0xff00_0000;
+        self.header = Some(next);
+        surface.frame(qh, surface.clone());
+        let (size, margin) = (self.size, self.margin);
+        self.draw_framed(surface, size, margin);
+    }
+
     /// A menu under the press, grabbing the keyboard.
     fn open_popup(&mut self, qh: &QueueHandle<Self>, serial: u32) {
         let (Some(window), Some(xdg), Some(seat)) = (&self.window, &self.xdg, &self.seat) else {
@@ -1703,6 +1700,14 @@ impl WindowHandler for Client {
         }
         self.draw_framed(&surface, self.size, self.margin);
         self.configures += 1;
+        self.suspended
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(
+                configure
+                    .state
+                    .contains(smithay_client_toolkit::reexports::csd_frame::WindowState::SUSPENDED),
+            );
     }
 }
 
@@ -1764,6 +1769,13 @@ impl SeatHandler for Client {
         capability: Capability,
     ) {
         if let Some(secret) = self.acted {
+            if self
+                .first_seats
+                .as_ref()
+                .is_some_and(|first| !first.contains(&seat))
+            {
+                return;
+            }
             let name = self
                 .seats
                 .info(&seat)
@@ -1949,6 +1961,11 @@ impl CompositorHandler for Client {
         surface: &wl_surface::WlSurface,
         _: u32,
     ) {
+        if let Some(done) = &self.drawing {
+            done.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.draw_next(qh, surface);
+            return;
+        }
         let Some((again, done)) = &self.idle else {
             return;
         };
@@ -3451,4 +3468,100 @@ pub fn notify(
             .await?;
         anyhow::Ok(reply.body().deserialize::<u32>()?)
     })
+}
+
+/// The id of the window of `app_id`, on any desktop.
+pub fn id_of(hp: &Headless, app_id: &str) -> anyhow::Result<hocus_compositor::model::WindowId> {
+    hp.all_windows()
+        .into_iter()
+        .find(|w| w.1.as_deref() == Some(app_id))
+        .map(|w| w.0)
+        .ok_or_else(|| anyhow::anyhow!("no window {app_id}"))
+}
+
+/// The first screen's first desktop made project `name`, `folder` (made
+/// here) its folder, as the Settings' line makes one (`project-make`).
+pub fn make_project(hp: &mut Headless, folder: &Path, name: &str) -> anyhow::Result<()> {
+    use std::io::{BufRead, Write};
+    std::fs::create_dir_all(folder)?;
+    let path = hp.control_socket().context("no control socket")?.to_owned();
+    let mut stream = UnixStream::connect(path)?;
+    stream.write_all(b"msg screens\n")?;
+    let reader = stream.try_clone()?;
+    let (said, heard) = mpsc::channel();
+    std::thread::spawn(move || {
+        for line in std::io::BufReader::new(reader)
+            .lines()
+            .map_while(Result::ok)
+        {
+            if said.send(line).is_err() {
+                return;
+            }
+        }
+    });
+    let mut lines = 0;
+    hp.dispatch_until(WAIT, |_| {
+        lines += heard.try_iter().count();
+        lines > 0
+    })?;
+    stream.write_all(
+        format!(
+            "project-make\tHEADLESS-1\t1\t{name}\t{}\n",
+            folder.display()
+        )
+        .as_bytes(),
+    )?;
+    let mut made = false;
+    hp.dispatch_until(WAIT, |_| {
+        made |= heard.try_iter().any(|l| l.contains("project-made"));
+        made
+    })?;
+    anyhow::ensure!(made, "project {name} not made");
+    Ok(())
+}
+
+/// `hocus msg a11y`'s answer once, from a thread while the loop runs:
+/// for what holds at once (no shell); else [`a11y_holding`].
+pub fn a11y_once(hp: &mut Headless) -> anyhow::Result<String> {
+    use std::io::{Read, Write};
+    let path = hp.control_socket().context("no control socket")?.to_owned();
+    let (said, heard) = mpsc::channel();
+    std::thread::spawn(move || {
+        let asked = (|| -> std::io::Result<String> {
+            let mut stream = UnixStream::connect(&path)?;
+            stream.set_read_timeout(Some(WAIT))?;
+            stream.write_all(b"msg a11y\n")?;
+            let mut answer = String::new();
+            stream.read_to_string(&mut answer)?;
+            Ok(answer)
+        })();
+        let _ = said.send(asked);
+    });
+    let mut answer = None;
+    hp.dispatch_until(WAIT, |_| {
+        if answer.is_none() {
+            answer = heard.try_recv().ok();
+        }
+        answer.is_some()
+    })?;
+    Ok(answer.context("no answer")??)
+}
+
+/// What screen readers read (`hocus msg a11y`), asked again until it
+/// holds every line of `want`; else the error says what it held. Never
+/// read once: the shell tells a surface's rows as it draws them, which
+/// on a loaded machine comes a while after the test saw it open (#1032).
+pub fn a11y_holding(hp: &mut Headless, want: &[&str]) -> anyhow::Result<String> {
+    let start = std::time::Instant::now();
+    loop {
+        let said = a11y_once(hp)?;
+        if want.iter().all(|w| said.contains(w)) {
+            return Ok(said);
+        }
+        if start.elapsed() > WAIT {
+            let missing: Vec<&&str> = want.iter().filter(|w| !said.contains(**w)).collect();
+            anyhow::bail!("screen readers never read {missing:?}; they read:\n{said}");
+        }
+        wait(hp, Duration::from_millis(100))?;
+    }
 }

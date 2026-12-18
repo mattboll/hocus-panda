@@ -1,10 +1,11 @@
 //! An invented working day, for tests and screenshots: the same every
 //! time. From 08:30 to 18:30: on battery until a screen is plugged at
-//! 09:05 and again from 17:20; the Settings' wallpaper page at 11:40;
-//! locked from 12:20 to 13:25; a moving wallpaper from 14:02 to 14:33 and
-//! from 17:35 to 17:45; 9 frames a second with nothing moving from 15:10
-//! to 15:25; 20 windows opened at 16:30; the shell's memory rising 5 MB
-//! an hour from 09:10.
+//! 09:05 and again from 17:20; the loop spinning idle at a full core
+//! from 10:30 to 10:32; the Settings' wallpaper page at 11:40; locked
+//! from 12:20 to 13:25; a moving wallpaper from 14:02 to 14:33 and from
+//! 17:35 to 17:45; 9 frames a second with nothing moving from 15:10 to
+//! 15:25; 20 windows opened at 16:30; the shell's memory rising 5 MB an
+//! hour from 09:10.
 
 use jiff::{civil::Date, tz::TimeZone};
 
@@ -87,6 +88,12 @@ pub fn working_day(date: Date, tz: &TimeZone) -> Day {
             comp += 1_400.0;
             shell += 600.0;
             fps += 20.0;
+        }
+        // 10:30–10:32: the loop spins, 100,000 turns a second, a core.
+        let spin = within(minute(10, 30), minute(10, 32));
+        if spin {
+            comp = 9_800.0;
+            fps = 20.0;
         }
         // 11:40: the Settings' wallpaper page.
         event(minute(11, 40) + 3, EventKind::SettingsPage, "Fond d’écran");
@@ -174,6 +181,11 @@ pub fn working_day(date: Date, tz: &TimeZone) -> Day {
             s: (fps * 10.0) as u32 + 4,
             w: if locked {
                 1
+            } else if spin {
+                // The die thrown as in the other branches: the rest of
+                // the day stays as it was.
+                dice.next();
+                1_000_000
             } else if within(minute(15, 10), minute(15, 25)) {
                 35 + (dice.next() * 10.0) as u32
             } else if inputs == 0 {
@@ -234,12 +246,20 @@ mod tests {
     use crate::{report::report, signals::SignalKind};
 
     #[test]
-    fn the_invented_day_has_its_two_signals_and_its_peaks() {
+    fn the_invented_day_has_its_signals_and_its_peaks() {
         let day = working_day(jiff::civil::date(2026, 11, 7), &TimeZone::UTC);
         assert_eq!(Day::parse(&text(&day)), day);
         let r = report(&day);
         let kinds: Vec<SignalKind> = r.signals.iter().map(|s| s.kind).collect();
-        assert_eq!(kinds, [SignalKind::MemoryGrowing, SignalKind::FramesAtRest]);
+        assert_eq!(
+            kinds,
+            [
+                SignalKind::MemoryGrowing,
+                SignalKind::SustainedCpu,
+                SignalKind::Spin,
+                SignalKind::FramesAtRest
+            ]
+        );
         assert!(r.peaks.len() >= 5, "{:#?}", r.peaks);
         assert!(r.power.is_some());
         assert_eq!(r.locked_s, 65 * 60 - 2);

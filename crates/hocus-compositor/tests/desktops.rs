@@ -741,3 +741,47 @@ fn alt_tab_thumbnails_share_one_height_across_screens() -> anyhow::Result<()> {
     }
     Ok(())
 }
+
+/// A desktop switched away suspends its windows (#1022), in the one
+/// configure that also tells the focused one it lost the focus; coming
+/// back wakes them.
+#[test]
+fn a_desktop_switched_away_suspends_its_windows() -> anyhow::Result<()> {
+    let mut hp = compositor()?;
+    // The second smaller, over the first: neither covers the other whole.
+    let (_, one) = open_with(&mut hp, "test.one", (600, 400), false)?;
+    let (_, two) = open_with(&mut hp, "test.two", (500, 300), false)?;
+    common::at_rest(&mut hp)?;
+    anyhow::ensure!(
+        !one.is_suspended() && !two.is_suspended(),
+        "suspended before: {:?} {:?}",
+        one.configured(),
+        two.configured()
+    );
+    let before = two.configured().len();
+
+    chord(&mut hp, &[KEY_LEFTMETA, KEY_2]);
+    let away = hp.dispatch_until(WAIT, |_| one.is_suspended() && two.is_suspended())?;
+    anyhow::ensure!(
+        away,
+        "not every window of desktop 1 suspended: {:?} {:?}",
+        one.configured(),
+        two.configured()
+    );
+    settle_on(&mut hp, 1)?;
+    assert_eq!(
+        two.configured()[before..],
+        [true],
+        "the focused window's configures as its desktop went"
+    );
+
+    chord(&mut hp, &[KEY_LEFTMETA, KEY_1]);
+    let back = hp.dispatch_until(WAIT, |_| !one.is_suspended() && !two.is_suspended())?;
+    anyhow::ensure!(
+        back,
+        "not every window of desktop 1 woken: {:?} {:?}",
+        one.configured(),
+        two.configured()
+    );
+    Ok(())
+}

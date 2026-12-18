@@ -110,6 +110,7 @@ pub fn set(shown: McpShown) -> Vec<Effect> {
     let (rows, tile_changed, bell_changed) = kept(|k| {
         let tile_before = tile_of(&k.shown);
         let bell_before = bell_of(&k.shown);
+        let tasks_before = tasks_of(&k.shown);
         // The tag: one surface per action shown.
         if k.tag.as_ref().map(|(_, s)| s) != shown.show.as_ref() {
             if let Some((id, _)) = k.tag.take() {
@@ -143,6 +144,7 @@ pub fn set(shown: McpShown) -> Vec<Effect> {
                 intent: String::new(),
                 output: p.output.clone(),
                 at: hocus_link::McpAt::Pointer { x: p.x, y: p.y },
+                task: None,
             })
             .collect();
         if k.pointers.iter().map(|(_, s)| s).ne(names.iter()) {
@@ -252,6 +254,10 @@ pub fn set(shown: McpShown) -> Vec<Effect> {
         }
         let changed = tile_before != tile_of(&shown);
         let bell_changed = bell_before != bell_of(&shown);
+        if tasks_before != tasks_of(&shown) {
+            effects.push(Effect::Wake(hocus_link::TASKS_NAMESPACE));
+            effects.push(Effect::Wake(hocus_link::POPOVER_NAMESPACE));
+        }
         k.shown = shown;
         (rows_of(&k.shown), changed, bell_changed)
     });
@@ -340,6 +346,17 @@ fn bell_of(shown: &McpShown) -> bool {
         shown.show.as_ref().map(|s| s.at),
         Some(hocus_link::McpAt::Bell { .. })
     )
+}
+
+/// Whether an agent is about to change the tasks (#1015): the bar's
+/// group (or the mini item) ringed, and the task's line, if it names one.
+pub fn tasks_ringed() -> Option<Option<String>> {
+    kept(|k| tasks_of(&k.shown))
+}
+
+fn tasks_of(shown: &McpShown) -> Option<Option<String>> {
+    let show = shown.show.as_ref()?;
+    matches!(show.at, hocus_link::McpAt::Tasks { .. }).then(|| show.task.clone())
 }
 
 /// Whether an agent is about to pin or tidy (#923): the bell on every bar
@@ -471,6 +488,31 @@ impl Words {
         if s.tidied > 0 {
             parts.push(txt::notes_tidied(lang, s.tidied));
         }
+        // The tasks' (#1015): counts here, a title only in the toast.
+        if s.tasks_added > 0 {
+            parts.push(txt::tasks_added(lang, s.tasks_added));
+        }
+        if s.tasks_ticked > 0 {
+            parts.push(txt::tasks_ticked(lang, s.tasks_ticked));
+        }
+        if s.tasks_unticked > 0 {
+            parts.push(txt::tasks_unticked(lang, s.tasks_unticked));
+        }
+        if s.tasks_moved > 0 {
+            parts.push(txt::tasks_moved(lang, s.tasks_moved));
+        }
+        if s.tasks_edited > 0 {
+            parts.push(txt::tasks_edited(lang, s.tasks_edited));
+        }
+        if s.tasks_claimed > 0 {
+            parts.push(txt::tasks_claimed(lang, s.tasks_claimed));
+        }
+        if s.tasks_released > 0 {
+            parts.push(txt::tasks_released(lang, s.tasks_released));
+        }
+        if s.tasks_noted > 0 {
+            parts.push(txt::tasks_noted(lang, s.tasks_noted));
+        }
         match s.settings.as_slice() {
             [] => {}
             sets @ ([_] | [_, _]) => parts.extend(sets.iter().map(|set| self.setting(set))),
@@ -514,9 +556,46 @@ impl Words {
     /// The toast's sentence: "Claude a rangé 3 fenêtres", "Claude a
     /// épinglé 1 notification de Courriel".
     pub fn toast(self, toast: &hocus_link::McpToast) -> String {
-        let mut what = self.summary(&toast.summary);
-        if let Some(app) = &toast.summary.notes_app {
+        let s = &toast.summary;
+        let mut what = self.summary(s);
+        if let Some(app) = &s.notes_app {
             what = txt::notes_of(self.lang, txt::NotesOf { app, what: &what });
+        }
+        // One task added, ticked, taken or noted, and nothing else: its
+        // title.
+        if let Some(title) = &s.task_title {
+            let alone = |s: &McpSummary| *s == McpSummary::default();
+            let rest = McpSummary {
+                tasks_added: 0,
+                tasks_ticked: 0,
+                tasks_claimed: 0,
+                tasks_noted: 0,
+                tasks_project: None,
+                task: None,
+                task_title: None,
+                ..s.clone()
+            };
+            let one = s.tasks_added + s.tasks_ticked + s.tasks_claimed + s.tasks_noted;
+            if alone(&rest) && one == 1 {
+                what = if s.tasks_added == 1 {
+                    txt::task_added(self.lang, title)
+                } else if s.tasks_claimed == 1 {
+                    txt::task_claimed(self.lang, title)
+                } else if s.tasks_noted == 1 {
+                    txt::task_noted(self.lang, title)
+                } else {
+                    txt::task_ticked(self.lang, title)
+                };
+            }
+        }
+        if let Some(project) = &s.tasks_project {
+            what = txt::tasks_to(
+                self.lang,
+                txt::TasksTo {
+                    what: &what,
+                    project,
+                },
+            );
         }
         txt::did(
             self.lang,
@@ -587,6 +666,8 @@ impl Words {
                 McpKind::Draw => txt::ACTING_DRAW,
                 McpKind::Drag => txt::ACTING_DRAG,
                 McpKind::Notifications => txt::ACTING_NOTIFICATIONS,
+                McpKind::Tasks => txt::ACTING_TASKS,
+                McpKind::TaskAdd => txt::ACTING_TASK_ADD,
             }
             .get(lang)
             .to_owned(),
@@ -634,11 +715,27 @@ impl Words {
                     };
                     return (first(what), String::new(), false);
                 }
+                // The tasks': counts and their project, never a title.
+                if let Some(project) = &summary.tasks_project {
+                    let what = txt::tasks_from(
+                        lang,
+                        txt::TasksFrom {
+                            what: &what,
+                            project,
+                        },
+                    );
+                    return (first(what), String::new(), false);
+                }
                 (first(what), place, false)
             }
             McpSaid::ReadNotes { count } => {
                 (first(txt::read_notes(lang, *count)), String::new(), false)
             }
+            McpSaid::ReadTasks { .. } => (
+                first(txt::READ_TASKS.get(lang).to_owned()),
+                String::new(),
+                false,
+            ),
             McpSaid::SearchedNotes => (
                 first(txt::SEARCHED_NOTES.get(lang).to_owned()),
                 String::new(),
@@ -676,6 +773,10 @@ impl Words {
             "pin_notification" | "unpin_notification" | "tidy_notifications" => {
                 txt::TOOL_SORT_NOTES
             }
+            "list_tasks" | "get_task" => txt::TOOL_READ_TASKS,
+            "add_task" | "tick_task" | "untick_task" | "move_task" | "edit_task" => {
+                txt::TOOL_CHANGE_TASKS
+            }
             _ => txt::TOOL_OTHER,
         }
         .get(self.lang)
@@ -691,6 +792,8 @@ impl Words {
             McpRefusal::NoInput => txt::WHY_NO_INPUT,
             McpRefusal::NoDraw => txt::WHY_NO_DRAW,
             McpRefusal::NoNotifications => txt::WHY_NO_NOTIFICATIONS,
+            McpRefusal::NoTasks => txt::WHY_NO_TASKS,
+            McpRefusal::TooManyTasks => txt::WHY_TOO_MANY_TASKS,
             McpRefusal::Locked => txt::WHY_LOCKED,
             McpRefusal::Asking => txt::WHY_ASKING,
             McpRefusal::Stopped => txt::WHY_STOPPED,

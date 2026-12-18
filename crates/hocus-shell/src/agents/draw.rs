@@ -19,9 +19,12 @@
 //! The secretary heads it (4.6): her head, her ear in the moment's colour,
 //! "AGENTS" and the total over her line; her row tinted amber or orange
 //! when someone waits or is stuck. A click on her opens her briefing,
-//! where "Sources" is. When an agent starts waiting, her ear radiates
-//! twice and she hops twice (1.2 s), once; then she holds still. None of it
-//! with reduced motion or on the CPU.
+//! where "Sources" is. She is on the rig as the agents' pandas (#946):
+//! her ear turns to the moment's colour over 300 ms as she blinks, she
+//! looks toward a row that changed, and when an agent starts waiting her
+//! three rings go out of her ear and she hops twice as the halo's wave
+//! passes her; then she holds still. None of it with reduced motion or
+//! on the CPU.
 //!
 //! "Un autre outil ?" opens the Sources popover, a row's
 //! "Brancher" the consent popover, "Ne rien brancher" declines the tools
@@ -69,6 +72,8 @@ use super::{
     MINI_PANDA_IN, MINI_RADIUS, MINI_TEXT, MORE_TEXT, Mood, NAME, PANDA, PANDA_GAP, ROW_DOT,
     ROW_PAD, ROW_RADIUS, Row, SAYS, Words,
 };
+use hocus_pandas::rig::Actor;
+
 use crate::pandas::{self, Burst};
 use crate::theme::Ink;
 use crate::{
@@ -95,17 +100,50 @@ const ROW_HOVER: Ink = Ink::Dark(Color::from_rgba8(255, 255, 255, 0.06));
 /// What a card's agent asks, `#C9D0DC`.
 const NOTE_INK: Ink = Ink::Dark(rgb(0xC9D0DC));
 /// The pandas' drawings' box (their view box).
-const PANDA_BOX: (f32, f32) = (126.0, 120.5);
+const PANDA_BOX: (f32, f32) = pandas::BOX;
 /// A resting agent's panda, asleep.
 const ASLEEP: f32 = 0.55;
 /// The dot in a panda's place, its diameter.
 const DOT: f32 = 10.0;
+/// A new agent's panda drops into its row from this high (px).
+const ARRIVAL: f32 = 70.0;
+/// The others' look: a row this far (px) or more is looked at fully.
+const LOOK_REACH: f32 = 90.0;
 /// The calm rows' dots (#831): to see, in the background, resting.
 const DOT_TO_SEE: Ink = Ink::Dark(rgb(0x7EE0A0));
 const DOT_BACKGROUND: Ink = Ink::Dark(rgb(0x4C9AFF));
 const DOT_RESTING: Ink = Ink::Dark(rgb(0x5E5E5E));
 /// Resting on a row this long shows its tooltip (as Today's lines).
 const TIP: Duration = Duration::from_millis(600);
+/// The halo's wave (§6): its band runs down the bar in 600 ms on this
+/// curve, from 20 % of the bar's height above it to 20 % under it (its
+/// middle's way); it lifts each row's panda as it passes (#946), the
+/// waiting agent's higher.
+const WAVE: Duration = Duration::from_millis(600);
+const WAVE_CURVE: (f32, f32, f32, f32) = (0.3, 0.6, 0.3, 1.0);
+const LIFT: f32 = 3.5;
+const LIFT_WAITING: f32 = 6.0;
+/// The mini form (#946): its badge pops on a spring (4 Hz, damped 0.35,
+/// pushed at 9 a second: 8 % of its size a unit) when its count changes,
+/// still by 750 ms; the waiting square opens in 320 ms on the bar's width
+/// curve, its panda dropping in from 40 px.
+const POP: Duration = Duration::from_millis(750);
+const POP_SCALE: f32 = 0.08;
+const SQUARE: Duration = Duration::from_millis(320);
+const WIDTH_CURVE: (f32, f32, f32, f32) = (0.2, 0.9, 0.25, 1.08);
+const SQUARE_DROP: f32 = 40.0;
+/// When nobody waits any more, the square closes in 220 ms, CSS's
+/// `ease-in`, what is under it moving up with it (#1024).
+const SQUARE_CLOSE: Duration = Duration::from_millis(220);
+const EASE_IN: (f32, f32, f32, f32) = (0.42, 0.0, 1.0, 1.0);
+/// The square's room in the item: itself and its gap under it.
+const SQUARE_ROOM: f32 = MINI_ITEM + 4.0;
+/// In the mini form, as an agent changes, comes or goes, she looks down
+/// toward her badge (#1024, the mockup's): from 50 ms, for 0.8 s.
+const HER_MINI_LOOK: (f32, f32, f32, f32) = (0.0, 0.5, 0.05, 0.8);
+/// A row kept for an agent that left folds in 260 ms on the bar's curve
+/// (#1024), fading as it gets thin.
+const FOLD: Duration = Duration::from_millis(260);
 /// The rows' motion: the slide, the fades and the tint, the hop.
 const SLIDE: Duration = Duration::from_millis(450);
 const SLIDE_CURVE: (f32, f32, f32, f32) = (0.2, 0.9, 0.25, 1.0);
@@ -131,28 +169,15 @@ const BADGE_RING: f32 = 2.0;
 const BADGE_RING_COLOUR: Ink = Ink::Dark(Color::from_rgba8(14, 17, 28, 0.95));
 const BADGE_INK: Ink = Ink::Fixed(rgb(0x1C1406));
 const AT_WORK: Ink = Ink::Dark(rgb(0x7C8698));
-/// Her ear's amber, its rings' colour.
-const EAR_WAITING: Ink = Ink::Fixed(rgb(0xF5B44A));
-/// When someone starts waiting, the mockup's keyframes (#503, #649):
-/// three rings out of her ear (`hpRing`, 830 ms `ease-out` each: from
-/// 90 % to nothing, from 0.9 to 1.25 times their size), about 2.5 s,
-/// and two hops at their start (`hpBob`, 600 ms `ease-in-out`, twice:
-/// 3 px up at its middle).
-const RING: Duration = Duration::from_millis(830);
-const RINGS_OUT: u32 = 3;
-const BOB: Duration = Duration::from_millis(600);
-const TWICE: u32 = 2;
-const BOB_UP: f32 = 3.0;
-const EASE_IN_OUT: (f32, f32, f32, f32) = (0.42, 0.0, 0.58, 1.0);
-/// Her drawing's view box, its ear's middle, and its rings: arcs of
-/// radius 15 and 20 round the ear, from 199.9° turning 200° (the
-/// drawing's `A15 15 0 1 1` paths), 2.2 units wide, the outer at 60 %.
+/// Her drawing's view box (#946: she is on the rig too).
 const VIEW: f32 = 120.0;
-const EAR: (f32, f32) = (85.0, 33.0);
-const RINGS: [(f32, f32); 2] = [(15.0, 1.0), (20.0, 0.6)];
-const RING_FROM: f32 = 199.88;
-const RING_TURN: f32 = 200.0;
-const RING_WIDTH: f32 = 2.2;
+/// As someone starts waiting, her first hop (the mockup's: 3.6 px at
+/// her 56 px head), the second a little lower 0.62 s later; her rings
+/// go out meanwhile.
+const HER_HOP: f32 = 4.0 * 0.9 * VIEW / HEAD;
+/// The changed row she looks toward: from her head's middle, 90 px
+/// for a full look; a little later than the others, a little longer.
+const HER_LOOK: (f32, f32) = (0.08, 0.9);
 
 // --- Where the surface goes ------------------------------------------------------
 
@@ -196,10 +221,67 @@ pub fn height(form: Form) -> f32 {
     let Some(laid) = laid.as_ref().filter(|l| l.height > 0.0) else {
         return 0.0;
     };
+    let held = HELD
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .map_or(0.0, |h| match form {
+            Form::Full => h.full,
+            Form::Mini => h.mini,
+        });
     match form {
         Form::Full => laid.height,
         Form::Mini => laid.mini.as_ref().map_or(0.0, |m| m.height),
     }
+    .max(held)
+}
+
+/// The heights a shrinking group keeps until its rows have slid up and
+/// its folding row or the mini item's square has closed (#1024): its
+/// surface cut at once would cut them.
+#[derive(Debug, Clone, Copy)]
+struct Held {
+    until: Instant,
+    full: f32,
+    mini: f32,
+}
+
+static HELD: Mutex<Option<Held>> = Mutex::new(None);
+
+/// The group shrank from `before` (the full form's height, the mini
+/// item's) to `layout` at `now`: while the pandas move, it keeps the
+/// room it had until what closes has closed.
+fn hold(before: (f32, Option<f32>), layout: &Layout, now: Instant) {
+    let mini = |m: Option<f32>| m.unwrap_or(0.0);
+    let after = (layout.height, mini(layout.mini.as_ref().map(|m| m.height)));
+    let shrank = after.0 < before.0 || after.1 < mini(before.1);
+    if !shrank || after.0 <= 0.0 || !pandas::lively() {
+        return;
+    }
+    let mut held = HELD.lock().unwrap_or_else(PoisonError::into_inner);
+    let (full, was) = held.map_or((before.0, mini(before.1)), |h| (h.full, h.mini));
+    *held = Some(Held {
+        until: now + SLIDE,
+        full: full.max(before.0),
+        mini: was.max(mini(before.1)),
+    });
+}
+
+/// Whether the group keeps a room it no longer needs; once its time is up
+/// by `now`, it lets it go: every bar's surface to its height.
+fn held(now: Instant) -> bool {
+    let over = {
+        let mut held = HELD.lock().unwrap_or_else(PoisonError::into_inner);
+        match *held {
+            None => return false,
+            Some(h) if now < h.until => return true,
+            Some(_) => held.take().is_some(),
+        }
+    };
+    if over {
+        refit_all();
+        crate::column::moved();
+    }
+    false
 }
 
 /// Bar `bar`'s surface's top under the bar's, as last asked for.
@@ -397,6 +479,18 @@ pub fn laid_out(layout: Layout) {
         .unwrap_or_else(PoisonError::into_inner)
         .replace(layout.clone())
         .map(|l| (l.height, l.mini.map(|m| m.height)));
+    if let Some(before) = before {
+        hold(before, &layout, Instant::now());
+    }
+    refit_all();
+    // Today and the to-do list over it keep the room it leaves them.
+    if before != Some((layout.height, layout.mini.as_ref().map(|m| m.height))) {
+        crate::column::moved();
+    }
+}
+
+/// Every bar's surface to the group's height.
+fn refit_all() {
     let effects: Vec<popover::Effect> = places(|places| {
         places
             .values_mut()
@@ -410,10 +504,6 @@ pub fn laid_out(layout: Layout) {
     });
     if !effects.is_empty() {
         popover::send(effects);
-    }
-    // Today and the to-do list over it keep the room it leaves them.
-    if before != Some((layout.height, layout.mini.as_ref().map(|m| m.height))) {
-        crate::column::moved();
     }
 }
 
@@ -482,41 +572,69 @@ pub struct State {
     leaving: Vec<(Row, Moving)>,
     now: Option<Instant>,
     /// The agents waiting as last drawn (none known before the first
-    /// draw), and since when the secretary radiates for one that started.
+    /// draw).
     waiting: Option<HashSet<u64>>,
-    radiating: Option<Instant>,
-    /// The pandas playing their mood (#649), by agent: its row's, or the
-    /// mini item's waiting one.
-    bursts: HashMap<u64, Burst>,
+    /// The secretary on her rig while she moves (#946), and her mood as
+    /// last drawn.
+    secretary: Option<Rigged>,
+    her_mood: Option<Mood>,
+    /// The pandas moving on their rig (#946), by agent: its row's, or the
+    /// mini item's waiting one; none at rest.
+    pandas: HashMap<u64, Rigged>,
     /// The mini item's waiting agent as last drawn, once it drew.
     mini_waiting: Option<u64>,
     primed_mini: bool,
+    /// The rows kept for agents that left, their pandas leaving (#946).
+    left: HashSet<u64>,
+    /// The halo's wave over the group while it runs, and the reminders
+    /// seen (none before the first draw).
+    wave: Option<Wave>,
+    reminders: Option<u64>,
+    /// The mini item's badge as last drawn, since when it pops, and since
+    /// when its waiting square opens (#946).
+    badge: Option<String>,
+    popped: Option<Instant>,
+    square: Option<Instant>,
+    /// The square as last drawn, and the one closing: its agent, where
+    /// it was, since when (#1024).
+    last_square: Option<(u64, Rectangle)>,
+    closing: Option<(u64, Rectangle, Instant)>,
+    /// Every agent's look as last drawn (none before the first draw): in
+    /// the mini form, she looks at a change.
+    looks: Option<HashMap<u64, Look>>,
 }
 
-/// The secretary's motion at `t` since someone started waiting: her hop
-/// (px, up negative) and her rings' share of their way (0 to 1), while
-/// they run.
-fn secretary_motion(t: Duration) -> (f32, Option<f32>) {
-    let hop = if t < BOB * TWICE {
-        let share = (t.as_secs_f32() / BOB.as_secs_f32()).fract();
-        // Up over its first half, down over its second, each eased.
-        let up = if share < 0.5 {
-            bezier(EASE_IN_OUT, share * 2.0)
-        } else {
-            1.0 - bezier(EASE_IN_OUT, (share - 0.5) * 2.0)
-        };
-        -BOB_UP * up
-    } else {
-        0.0
-    };
-    let rings = (t < RING * RINGS_OUT)
-        .then(|| bezier(EASE_OUT, (t.as_secs_f32() / RING.as_secs_f32()).fract()));
-    (hop, rings)
+/// The badge's pop `t` s after its count changed: how much bigger it is
+/// (a unit is [`POP_SCALE`] of its size), a spring pushed from rest.
+fn pop(t: f32) -> f32 {
+    let (omega, zeta, push) = (std::f32::consts::TAU * 4.0, 0.35_f32, 9.0);
+    let damped = omega * (1.0 - zeta * zeta).sqrt();
+    push / damped * (-zeta * omega * t).exp() * (damped * t).sin()
 }
 
-/// How long the secretary moves.
-fn secretary_moves(since: Instant, now: Instant) -> bool {
-    now.saturating_duration_since(since) < (BOB * TWICE).max(RING * RINGS_OUT)
+/// The halo's wave running over the group (§6, #946).
+#[derive(Debug, Clone)]
+struct Wave {
+    since: Instant,
+    /// The waiting agent it runs for: lifted higher, its burst replayed.
+    of: u64,
+    /// The bar's height, and the group's top in it.
+    bar: f32,
+    top: f32,
+    /// The rows it lifted.
+    lifted: HashSet<u64>,
+    /// The secretary rings and hops as it passes her: for an agent that
+    /// started waiting, not for a reminder.
+    rings: bool,
+}
+
+impl Wave {
+    /// Its band's middle at `now`, from the group's top.
+    fn middle(&self, now: Instant) -> f32 {
+        let t = now.saturating_duration_since(self.since).as_secs_f32() / WAVE.as_secs_f32();
+        let k = bezier(WAVE_CURVE, t.min(1.0));
+        -0.2 * self.bar + 1.4 * self.bar * k - self.top
+    }
 }
 
 /// A row's motion: from where it was, its tint and opacity then, since
@@ -529,12 +647,27 @@ struct Moving {
     from_alpha: f32,
     to_alpha: f32,
     hop: bool,
+    /// A row kept for an agent that left, folding (#1024).
+    folds: bool,
 }
 
 impl Moving {
     fn done(&self, now: Instant) -> bool {
         let t = now.saturating_duration_since(self.since);
         t >= SLIDE && t >= FADE && (!self.hop || t >= HOP)
+    }
+
+    /// How open a folding row is at `now` (its share of its height), and
+    /// how opaque that leaves it: the mockup's `smooth(open × 1.6)`. One,
+    /// and its own fade, for any other.
+    fn open(&self, now: Instant) -> Option<(f32, f32)> {
+        if !self.folds {
+            return None;
+        }
+        let t = now.saturating_duration_since(self.since).as_secs_f32() / FOLD.as_secs_f32();
+        let open = 1.0 - bezier(SLIDE_CURVE, t.min(1.0));
+        let x = (open * 1.6).clamp(0.0, 1.0);
+        Some((open, self.from_alpha * x * x * (3.0 - 2.0 * x)))
     }
 
     /// Where a row going to `y` is at `now`, its tint going to `tint`, its
@@ -600,6 +733,12 @@ fn row_dot(look: Look) -> Option<Color> {
         Look::Resting => Some(DOT_RESTING.get()),
         _ => None,
     }
+}
+
+/// The colour of a row's word for its state, as a task's line says its
+/// agent's (#1016).
+pub fn mood_ink(look: Look) -> Color {
+    colours(look).0
 }
 
 /// A row's tint and its word's colour. Under high contrast, no tint: the
@@ -669,32 +808,35 @@ pub fn secretary(mood: Mood) -> &'static svg::Handle {
     &drawings[mood as usize]
 }
 
-/// Her ear's two rings over her head drawn at `head`, `share` of their
-/// way out: growing round the ear and fading.
-fn ear_rings(f: &mut Frame, head: Rectangle, share: f32, alpha: f32) {
-    let unit = head.width / VIEW;
-    let scale = 0.9 + 0.35 * share;
-    let shown = 0.9 * (1.0 - share) * alpha;
-    let centre = Point::new(head.x + EAR.0 * unit, head.y + EAR.1 * unit);
-    for (radius, opacity) in RINGS {
-        let ring = Path::new(|p| {
-            p.arc(canvas::path::Arc {
-                center: centre,
-                radius: radius * scale * unit,
-                start_angle: iced::Radians(RING_FROM.to_radians()),
-                end_angle: iced::Radians((RING_FROM + RING_TURN).to_radians()),
-            });
-        });
-        f.stroke(
-            &ring,
-            canvas::Stroke {
-                style: canvas::Style::Solid(faded(EAR_WAITING.get(), shown * opacity)),
-                width: RING_WIDTH * scale * unit,
-                line_cap: canvas::LineCap::Round,
-                ..canvas::Stroke::default()
-            },
-        );
+/// Her mood as the rig knows it.
+fn her(mood: Mood) -> hocus_pandas::Secretary {
+    match mood {
+        Mood::Calm => hocus_pandas::Secretary::Calm,
+        Mood::Waiting => hocus_pandas::Secretary::Waiting,
+        Mood::Stuck => hocus_pandas::Secretary::Stuck,
     }
+}
+
+/// The secretary's head in `head`, in `mood`: a frame of her rig while
+/// she moves (her ear turning, her look, her rings and hops), else her
+/// still drawing.
+fn draw_her(f: &mut Frame, head: Rectangle, mood: Mood, rigged: Option<&Rigged>, alpha: f32) {
+    // She wears no theme's dress: always her own drawing.
+    let frame = rigged
+        .filter(|_| pandas::lively())
+        .and_then(|r| r.actor.frame(crate::pandas::Dress::Plain));
+    let Some(frame) = frame else {
+        f.draw_svg(head, svg::Svg::new(secretary(mood).clone()).opacity(alpha));
+        return;
+    };
+    let unit = head.width / VIEW;
+    let margin = hocus_pandas::rig::MARGIN * unit;
+    let drawn = Rectangle::new(
+        Point::new(head.x - margin, head.y - margin + frame.lift * unit),
+        Size::new(head.width + 2.0 * margin, head.height + 2.0 * margin),
+    );
+    let drawing = svg::Handle::from_memory(frame.svg.into_bytes());
+    f.draw_svg(drawn, svg::Svg::new(drawing).opacity(frame.alpha * alpha));
 }
 
 /// Where a row hidden under the "+ N" line is: the place of the row
@@ -750,6 +892,7 @@ impl State {
                         from_alpha: alpha,
                         to_alpha: 1.0,
                         hop: !same_look,
+                        folds: false,
                     }
                 }
                 // From under the "+ N" line, fading in.
@@ -760,6 +903,7 @@ impl State {
                     from_alpha: 0.0,
                     to_alpha: 1.0,
                     hop: false,
+                    folds: false,
                 },
                 // A new agent: in its place, hopping.
                 None => Moving {
@@ -769,6 +913,7 @@ impl State {
                     from_alpha: 1.0,
                     to_alpha: 1.0,
                     hop: true,
+                    folds: false,
                 },
             };
             changed.push(row.id);
@@ -777,13 +922,23 @@ impl State {
         // Those going under the "+ N" line (still running) fade out there.
         self.leaving
             .retain(|(row, _)| !layout.rows.iter().any(|r| r.id == row.id));
+        let mut folded = HashSet::new();
         for was in &before {
-            if layout.rows.iter().any(|r| r.id == was.id) || !self.agents.contains(&was.id) {
+            if layout.rows.iter().any(|r| r.id == was.id) {
+                continue;
+            }
+            // A row kept for an agent that left folds where it is.
+            let folds = self.left.remove(&was.id);
+            if !folds && !self.agents.contains(&was.id) {
                 continue;
             }
             let (y, tint, alpha) = drawn(was, self.moving.get(&was.id));
             let mut gone = was.clone();
-            gone.rect.y = hidden_y(layout);
+            if folds {
+                folded.insert(was.id);
+            } else {
+                gone.rect.y = hidden_y(layout);
+            }
             self.leaving.push((
                 gone,
                 Moving {
@@ -793,11 +948,15 @@ impl State {
                     from_alpha: alpha,
                     to_alpha: 0.0,
                     hop: false,
+                    folds,
                 },
             ));
         }
         self.leaving
-            .retain(|(row, _)| self.agents.contains(&row.id));
+            .retain(|(row, _)| self.agents.contains(&row.id) || folded.contains(&row.id));
+        // One that came back is no longer leaving.
+        self.left
+            .retain(|id| !self.agents.contains(id) && layout.rows.iter().any(|r| r.id == *id));
         self.moving = moving;
         if !changed.is_empty() || !self.leaving.is_empty() {
             tracing::debug!(rows = ?changed, leaving = self.leaving.len(), "the agents' rows move");
@@ -806,22 +965,140 @@ impl State {
 
     /// The agents waiting are `waiting` at `now`: when one started (not
     /// as the group first draws), the secretary radiates, if `motion`.
-    fn saw_waiting(&mut self, waiting: HashSet<u64>, now: Instant, motion: bool) {
-        let started = self
-            .waiting
-            .as_ref()
-            .is_some_and(|before| waiting.iter().any(|id| !before.contains(id)));
-        if started && motion {
-            tracing::debug!(waiting = waiting.len(), "the secretary radiates");
-            self.radiating = Some(now);
+    /// The halo's wave runs over it then (§6): it lifts the pandas, and
+    /// she radiates as it passes her (#946).
+    fn saw_waiting(
+        &mut self,
+        waiting: HashSet<u64>,
+        now: Instant,
+        motion: bool,
+        (bar, top): (f32, f32),
+    ) {
+        let started = self.waiting.as_ref().and_then(|before| {
+            waiting
+                .iter()
+                .filter(|id| !before.contains(id))
+                .min()
+                .copied()
+        });
+        if let Some(of) = started
+            && motion
+        {
+            tracing::debug!(
+                waiting = waiting.len(),
+                "the halo's wave runs over the pandas"
+            );
+            self.wave(of, now, (bar, top), true);
         }
         self.waiting = Some(waiting);
     }
 
-    /// Agent `id`'s panda plays its mood from `now` (#649), unless it
-    /// plays already: the pointer coming over it replays it once.
+    /// In the mini form, agent `id` is the first to wait at `now`: the
+    /// square opens and its panda drops into it from 40 px (#946).
+    fn drop_in(&mut self, id: u64, now: Instant) {
+        tracing::debug!(id, "the mini item's waiting square opens");
+        self.square = Some(now);
+        let mut actor = Actor::still(pandas::mood(Look::Waiting));
+        actor.arrive(SQUARE_DROP * PANDA_BOX.0 / MINI_PANDA);
+        self.pandas.insert(id, Rigged { actor, at: now });
+    }
+
+    /// In the mini form, she looks down toward her badge from `now`
+    /// (#1024): an agent changed, came or went.
+    fn her_mini_look(&mut self, now: Instant) {
+        tracing::debug!("the secretary looks down in the mini form");
+        let (x, y, delay, hold) = HER_MINI_LOOK;
+        self.her(now).actor.look(x, y, delay, hold);
+    }
+
+    /// The halo's wave runs from `now` for waiting agent `of` over a bar
+    /// `bar` px tall, the group `top` px under its top; `rings`: the
+    /// secretary radiates as it passes her.
+    fn wave(&mut self, of: u64, now: Instant, (bar, top): (f32, f32), rings: bool) {
+        self.wave = Some(Wave {
+            since: now,
+            of,
+            bar,
+            top,
+            lifted: HashSet::new(),
+            rings,
+        });
+    }
+
+    /// The wave at `now`: the pandas whose row's middle it passed are
+    /// lifted, the secretary radiates as it passes her.
+    fn waved(&mut self, now: Instant, lively: bool) {
+        let Some(wave) = self.wave.as_mut() else {
+            return;
+        };
+        let middle = wave.middle(now);
+        let mut radiates = wave.rings && middle >= HEADER / 2.0;
+        if radiates {
+            wave.rings = false;
+        }
+        for row in &self.rows {
+            // In the background it stays calm (#831).
+            if wave.lifted.contains(&row.id)
+                || middle < row.rect.center_y()
+                || row.look == Look::Background
+                || !lively
+            {
+                continue;
+            }
+            wave.lifted.insert(row.id);
+            let size = if row.card() { CARD_PANDA } else { PANDA };
+            let px = if row.id == wave.of {
+                LIFT_WAITING
+            } else {
+                LIFT
+            };
+            let rigged = self.pandas.entry(row.id).or_insert_with(|| Rigged {
+                actor: Actor::still(pandas::mood(row.look)),
+                at: now,
+            });
+            rigged.actor.lift(px * PANDA_BOX.0 / size);
+            if row.id == wave.of {
+                rigged.actor.replay();
+            }
+        }
+        if now.saturating_duration_since(wave.since) >= WAVE {
+            radiates |= wave.rings;
+            self.wave = None;
+        }
+        if radiates {
+            self.radiate(now);
+        }
+    }
+
+    /// The secretary radiates from `now`: her rings, her two hops.
+    fn radiate(&mut self, now: Instant) {
+        tracing::debug!("the secretary radiates");
+        self.her(now).actor.radiate(HER_HOP);
+    }
+
+    /// The secretary on her rig, at rest in her mood if she was.
+    fn her(&mut self, now: Instant) -> &mut Rigged {
+        let mood = her(self.her_mood.unwrap_or(Mood::Calm));
+        self.secretary.get_or_insert_with(|| Rigged {
+            actor: Actor::secretary(mood),
+            at: now,
+        })
+    }
+
+    /// Her mood is `mood` at `now`: her ear turns, as she blinks (not as
+    /// the group first draws, nor without `lively` pandas).
+    fn her_mood(&mut self, mood: Mood, now: Instant, lively: bool) {
+        if self.her_mood.is_some_and(|was| was != mood) && lively {
+            tracing::debug!(?mood, "the secretary's ear turns");
+            self.her(now).actor.becomes(her(mood));
+        }
+        self.her_mood = Some(mood);
+    }
+
+    /// Agent `id`'s panda plays its mood again from `now` (the pointer
+    /// coming over it, an agent that came), unless it moves already.
     fn play(&mut self, id: u64, look: Look, now: Instant) {
-        if self.bursts.get(&id).is_some_and(|b| b.plays(now)) {
+        if self.pandas.contains_key(&id) {
             return;
         }
         tracing::debug!(
@@ -829,24 +1106,176 @@ impl State {
             mood = pandas::mood(look).name(),
             "a panda plays its mood"
         );
-        self.bursts.insert(id, Burst::of(pandas::mood(look), now));
+        let mut actor = Actor::still(pandas::mood(look));
+        actor.replay();
+        self.pandas.insert(id, Rigged { actor, at: now });
+    }
+
+    /// Agent `id`'s panda arrives in its row at `now`: it drops in from
+    /// 70 px above, bounces, looks round, plays its mood.
+    fn arrive(&mut self, id: u64, layout: &Layout, now: Instant) {
+        let Some(row) = layout.rows.iter().find(|r| r.id == id) else {
+            return;
+        };
+        let size = if row.card() { CARD_PANDA } else { PANDA };
+        let mut actor = Actor::still(pandas::mood(row.look));
+        actor.arrive(ARRIVAL * PANDA_BOX.0 / size);
+        tracing::debug!(id, "a panda arrives");
+        self.pandas.insert(id, Rigged { actor, at: now });
+    }
+
+    /// Agent `id` left at `now`: its row stays, its panda waves, bows,
+    /// hops and falls out of it (#946).
+    fn leave(&mut self, id: u64, look: Look, now: Instant) {
+        self.left.insert(id);
+        let rigged = self.pandas.entry(id).or_insert_with(|| Rigged {
+            actor: Actor::still(pandas::mood(look)),
+            at: now,
+        });
+        rigged.actor.leave();
+    }
+
+    /// Every other panda of the group looks toward agent `id`'s row at
+    /// `now` (#946), the nearest first: from `delay` s and 1.1 ms a pixel
+    /// away, for `hold` s; their eyes get there first, then their heads.
+    fn others_look(&mut self, id: u64, layout: &Layout, now: Instant, (delay, hold): (f32, f32)) {
+        let Some(changed) = layout.rows.iter().find(|r| r.id == id) else {
+            return;
+        };
+        let middle = changed.rect.center_y();
+        let dy = middle - (HEAD_TOP + HEAD / 2.0);
+        self.her(now).actor.look(
+            -0.2,
+            (dy / LOOK_REACH).clamp(-1.0, 1.0),
+            HER_LOOK.0 + delay - 0.05,
+            HER_LOOK.1,
+        );
+        for row in layout.rows.iter().filter(|r| r.id != id) {
+            // In the background it stays calm (#831).
+            if row.look == Look::Background {
+                continue;
+            }
+            let dy = middle - row.rect.center_y();
+            let rigged = self.pandas.entry(row.id).or_insert_with(|| Rigged {
+                actor: Actor::still(pandas::mood(row.look)),
+                at: now,
+            });
+            rigged.actor.look(
+                0.0,
+                (dy / LOOK_REACH).clamp(-1.0, 1.0),
+                delay + dy.abs() / 900.0,
+                hold,
+            );
+        }
+    }
+
+    /// Agent `id`'s panda changes from `from`'s mood to `to`'s at `now`
+    /// (#946): the change's choreography, from where it is if it moves.
+    fn change(&mut self, id: u64, from: Look, to: Look, now: Instant) {
+        let (from, to) = (pandas::mood(from), pandas::mood(to));
+        if from == to {
+            let rigged = self.pandas.entry(id).or_insert_with(|| Rigged {
+                actor: Actor::still(to),
+                at: now,
+            });
+            rigged.actor.replay();
+            return;
+        }
+        tracing::debug!(id, from = from.name(), to = to.name(), "a panda changes");
+        let rigged = self.pandas.entry(id).or_insert_with(|| Rigged {
+            actor: Actor::still(from),
+            at: now,
+        });
+        rigged.actor.change(to);
+    }
+
+    /// Each sliding row's panda feels the row's acceleration at `now`
+    /// (#946): its ears and head lag and settle, from its next step.
+    fn slide(&mut self, now: Instant) {
+        const H: Duration = Duration::from_millis(4);
+        for row in &self.rows {
+            let Some(m) = self.moving.get(&row.id) else {
+                continue;
+            };
+            if (m.from_y - row.rect.y).abs() < 0.5 || row.look == Look::Background {
+                continue;
+            }
+            let y = |at: Option<Instant>| {
+                at.map_or(m.from_y, |at| m.at(at, row.rect.y, Color::TRANSPARENT).0)
+            };
+            let (y0, y1, y2) = (
+                y(now.checked_sub(H * 2)),
+                y(now.checked_sub(H)),
+                y(Some(now)),
+            );
+            let acc = (y2 - 2.0 * y1 + y0) / H.as_secs_f32().powi(2);
+            let size = if row.card() { CARD_PANDA } else { PANDA };
+            let acc = acc * PANDA_BOX.0 / size;
+            if acc.abs() < 60.0 && !self.pandas.contains_key(&row.id) {
+                continue;
+            }
+            self.pandas
+                .entry(row.id)
+                .or_insert_with(|| Rigged {
+                    actor: Actor::still(pandas::mood(row.look)),
+                    at: now,
+                })
+                .actor
+                .push(acc);
+        }
     }
 
     /// The motions over by `now` end; whether one goes on.
     fn tick(&mut self, now: Instant) -> bool {
         self.moving.retain(|_, m| !m.done(now));
         self.leaving.retain(|(_, m)| !m.done(now));
-        self.bursts.retain(|_, b| b.plays(now));
+        let lively = pandas::lively();
+        self.pandas.retain(|_, r| {
+            let dt = now.saturating_duration_since(r.at);
+            r.at = now;
+            lively && r.actor.step(dt)
+        });
+        if let Some(r) = self.secretary.as_mut() {
+            let dt = now.saturating_duration_since(r.at);
+            r.at = now;
+            if !(lively && r.actor.step(dt)) {
+                self.secretary = None;
+            }
+        }
+        if lively {
+            self.slide(now);
+        }
+        self.waved(now, lively);
+        let over = |since: &mut Option<Instant>, lasts: Duration| {
+            if since.is_some_and(|s| now.saturating_duration_since(s) >= lasts) {
+                *since = None;
+            }
+        };
+        over(&mut self.popped, POP);
+        over(&mut self.square, SQUARE);
         if self
-            .radiating
-            .is_some_and(|since| !secretary_moves(since, now))
+            .closing
+            .is_some_and(|(_, _, since)| now.saturating_duration_since(since) >= SQUARE_CLOSE)
         {
-            self.radiating = None;
+            self.closing = None;
+        }
+        let held = held(now);
+        // A row kept for an agent that left folds once its time is up.
+        if !self.left.is_empty()
+            && (super::left_due(now) || self.left.iter().any(|&id| !super::leaving(id)))
+        {
+            stale();
         }
         !self.moving.is_empty()
+            || self.wave.is_some()
+            || self.popped.is_some()
+            || self.square.is_some()
+            || self.closing.is_some()
+            || held
+            || !self.left.is_empty()
             || !self.leaving.is_empty()
-            || self.radiating.is_some()
-            || !self.bursts.is_empty()
+            || self.secretary.is_some()
+            || !self.pandas.is_empty()
     }
 }
 
@@ -873,6 +1302,8 @@ impl<Message> canvas::Program<Message> for Group {
                     let said = super::said();
                     let agents: HashSet<u64> = said.agents.iter().map(|a| a.id).collect();
                     if layout.rows != state.rows || agents != state.agents {
+                        let before: HashMap<u64, Look> =
+                            state.rows.iter().map(|r| (r.id, r.look)).collect();
                         state.follow(&layout, agents, *now, self.motion);
                         // A panda whose agent changed state, or came,
                         // plays its mood (#649), its hop starting it.
@@ -891,20 +1322,91 @@ impl<Message> canvas::Program<Message> for Group {
                                 .map(|r| (r.id, r.look))
                                 .collect();
                             for (id, look) in hopping {
-                                state.play(id, look, *now);
+                                // The others look toward it, the nearest
+                                // first; a newcomer once it is there.
+                                match before.get(&id) {
+                                    Some(&was) => {
+                                        state.change(id, was, look, *now);
+                                        state.others_look(id, &layout, *now, (0.05, 0.75));
+                                    }
+                                    None => {
+                                        state.arrive(id, &layout, *now);
+                                        state.others_look(id, &layout, *now, (0.25, 0.8));
+                                    }
+                                }
                             }
+                        }
+                        // A row whose agent left stays as its panda leaves.
+                        let gone: Vec<(u64, Look)> = layout
+                            .rows
+                            .iter()
+                            .filter(|r| {
+                                !state.agents.contains(&r.id)
+                                    && !crate::mcp::is_row(r.id)
+                                    && !state.left.contains(&r.id)
+                                    && super::leaving(r.id)
+                            })
+                            .map(|r| (r.id, r.look))
+                            .collect();
+                        for (id, look) in gone {
+                            state.leave(id, look, *now);
                         }
                     }
                     // The mini item's waiting panda plays as it arrives.
                     let mini = layout.mini.as_ref().and_then(|m| m.waiting).map(|w| w.0);
+                    // The first drops into its square as it opens, the
+                    // next hops in (#946).
                     if let Some(id) = mini
                         && self.lively()
                         && state.primed_mini
                         && state.mini_waiting != Some(id)
                     {
-                        state.play(id, Look::Waiting, *now);
+                        if state.mini_waiting.is_none() && self.alone() == Some(Form::Mini) {
+                            state.drop_in(id, *now);
+                        } else {
+                            state.play(id, Look::Waiting, *now);
+                        }
                     }
+                    // Nobody waits any more: the square closes (#1024).
+                    let square = layout.mini.as_ref().and_then(|m| m.waiting);
+                    if let (None, Some((id, was))) = (square, state.last_square)
+                        && self.lively()
+                        && self.alone() == Some(Form::Mini)
+                    {
+                        tracing::debug!(id, "the mini item's waiting square closes");
+                        state.square = None;
+                        state.closing = Some((id, was, *now));
+                    }
+                    if square.is_some() {
+                        state.closing = None;
+                    }
+                    state.last_square = square;
                     state.mini_waiting = mini;
+                    // In the mini form, she looks down as an agent
+                    // changes, comes or goes (#1024).
+                    let looks: HashMap<u64, Look> = said
+                        .agents
+                        .iter()
+                        .map(|a| (a.id, Look::of(&a.state)))
+                        .collect();
+                    if state.looks.as_ref().is_some_and(|was| *was != looks)
+                        && self.lively()
+                        && self.alone() == Some(Form::Mini)
+                    {
+                        state.her_mini_look(*now);
+                    }
+                    state.looks = Some(looks);
+                    // Its badge pops as its count changes.
+                    let badge = layout
+                        .mini
+                        .as_ref()
+                        .and_then(|m| m.badge.as_ref())
+                        .map(|b| b.text.clone());
+                    if state.primed_mini && badge.is_some() && badge != state.badge && self.lively()
+                    {
+                        state.popped = Some(*now);
+                    }
+                    state.badge = badge;
                     state.primed_mini = true;
                     let waiting: HashSet<u64> = said
                         .agents
@@ -913,8 +1415,23 @@ impl<Message> canvas::Program<Message> for Group {
                         .map(|a| a.id)
                         .collect();
                     if state.waiting.as_ref() != Some(&waiting) {
-                        state.saw_waiting(waiting, *now, self.motion && layout.height > 0.0);
+                        state.saw_waiting(
+                            waiting,
+                            *now,
+                            self.motion && layout.height > 0.0,
+                            self.wave_room(),
+                        );
                     }
+                    // The halo's reminder runs its wave again.
+                    let (reminders, of) = super::reminders();
+                    if state.reminders.is_some_and(|seen| seen != reminders)
+                        && self.motion
+                        && layout.height > 0.0
+                    {
+                        state.wave(of, *now, self.wave_room(), false);
+                    }
+                    state.reminders = Some(reminders);
+                    state.her_mood(layout.mood, *now, self.lively());
                 }
                 if state
                     .hover
@@ -1061,6 +1578,12 @@ fn said(text: &str, at: Point, size: f32, colour: Color, align: Alignment) -> ca
 impl Group {
     /// Whether its pandas play their moods (#649): with motion, and not
     /// in power saver.
+    /// The bar's height and the group's top in it, for the halo's wave.
+    fn wave_room(&self) -> (f32, f32) {
+        let bar = popover::with(|c| c.bar_height(&self.bar));
+        (bar, top(&self.bar, Form::Full))
+    }
+
     fn lively(&self) -> bool {
         self.motion && pandas::lively()
     }
@@ -1166,7 +1689,8 @@ impl Group {
             items.push((Item::AnotherTool, at(card.another)));
             items.push((Item::Decline, at(card.decline)));
         }
-        for row in &layout.rows {
+        // A row kept for an agent that left (#946) is no item.
+        for row in layout.rows.iter().filter(|r| !super::leaving(r.id)) {
             // An MCP agent's row opens its journal (docs/design/mcp.md).
             let item = if crate::mcp::is_row(row.id) {
                 Item::Journal
@@ -1207,23 +1731,52 @@ impl Group {
             (false, false) => {}
         }
         let now = state.now.unwrap_or_else(Instant::now);
-        let (hop, rings) = state.radiating.map_or((0.0, None), |since| {
-            secretary_motion(now.saturating_duration_since(since))
-        });
         let at = |r: Rectangle| Rectangle::new(Point::new(o.x + r.x, o.y + r.y), r.size());
-        let head = at(mini.head);
-        let head = Rectangle::new(Point::new(head.x, head.y + hop), head.size());
-        f.draw_svg(
-            head,
-            svg::Svg::new(secretary(layout.mood).clone()).opacity(alpha),
+        // Her badge hops with her.
+        let her_hop = state
+            .secretary
+            .as_ref()
+            .filter(|_| pandas::lively())
+            .map_or(0.0, |r| r.actor.rise() * mini.head.width / VIEW);
+        draw_her(
+            f,
+            at(mini.head),
+            layout.mood,
+            state.secretary.as_ref(),
+            alpha,
         );
-        if let Some(share) = rings {
-            ear_rings(f, head, share, alpha);
-        }
         // Who waits the longest (#649), on the amber tint, lit under the
-        // pointer.
-        if let Some((id, square)) = mini.waiting {
+        // pointer; or the square closing, its panda in it (#1024).
+        let closing = state.closing.map(|(id, square, since)| {
+            let t = now.saturating_duration_since(since).as_secs_f32() / SQUARE_CLOSE.as_secs_f32();
+            (id, square, 1.0 - bezier(EASE_IN, t.min(1.0)))
+        });
+        let square = mini
+            .waiting
+            .map(|(id, square)| {
+                // Opening, it grows from its top and fades in.
+                let open = state.square.map_or(1.0, |since| {
+                    let t =
+                        now.saturating_duration_since(since).as_secs_f32() / SQUARE.as_secs_f32();
+                    bezier(WIDTH_CURVE, t.min(1.0))
+                });
+                (id, square, open)
+            })
+            .or(closing);
+        // What is under it, how many work, moves with it as it opens or
+        // closes.
+        let under = match (mini.waiting.is_some(), square) {
+            (true, Some((.., open))) => -(1.0 - open.min(1.0)) * SQUARE_ROOM,
+            (false, Some((.., open))) => open * SQUARE_ROOM,
+            _ => 0.0,
+        };
+        if let Some((id, square, open)) = square {
             let square = at(square);
+            let alpha = alpha * (open * 1.5).clamp(0.0, 1.0);
+            let square = Rectangle::new(
+                square.position(),
+                Size::new(square.width, square.height * open.min(1.0)),
+            );
             f.fill(
                 &kit::rounded(square, MINI_RADIUS),
                 faded(WAITING.1, alpha * 0.14 / WAITING.1.a),
@@ -1238,18 +1791,21 @@ impl Group {
                 Point::new(square.x + MINI_PANDA_IN, square.y + MINI_PANDA_IN),
                 Size::new(MINI_PANDA, MINI_PANDA),
             );
-            draw_panda(
-                f,
-                place,
-                Look::Waiting,
-                state.bursts.get(&id).copied(),
-                now,
-                alpha,
-            );
+            draw_rigged(f, place, Look::Waiting, state.pandas.get(&id), 1.0, alpha);
         }
         if let Some(badge) = &mini.badge {
             let rect = at(badge.rect);
-            let rect = Rectangle::new(Point::new(rect.x, rect.y + hop), rect.size());
+            let grown = state.popped.map_or(0.0, |since| {
+                POP_SCALE * pop(now.saturating_duration_since(since).as_secs_f32())
+            });
+            let size = Size::new(rect.width * (1.0 + grown), rect.height * (1.0 + grown));
+            let rect = Rectangle::new(
+                Point::new(
+                    rect.center_x() - size.width / 2.0,
+                    rect.center_y() - size.height / 2.0 + her_hop,
+                ),
+                size,
+            );
             let ringed = Rectangle::new(
                 Point::new(rect.x - BADGE_RING, rect.y - BADGE_RING),
                 Size::new(
@@ -1283,7 +1839,7 @@ impl Group {
                     kit::MANROPE_SEMIBOLD,
                     said(
                         text,
-                        Point::new(x, o.y + middle),
+                        Point::new(x, o.y + middle + under),
                         MINI_TEXT,
                         faded(colour.get(), alpha),
                         Alignment::Center,
@@ -1426,18 +1982,8 @@ impl Group {
             ),
             (false, false) => {}
         }
-        let now = state.now.unwrap_or_else(Instant::now);
-        let (hop, rings) = state.radiating.map_or((0.0, None), |since| {
-            secretary_motion(now.saturating_duration_since(since))
-        });
-        let head = Rectangle::new(Point::new(o.x, o.y + HEAD_TOP + hop), Size::new(HEAD, HEAD));
-        f.draw_svg(
-            head,
-            svg::Svg::new(secretary(layout.mood).clone()).opacity(alpha),
-        );
-        if let Some(share) = rings {
-            ear_rings(f, head, share, alpha);
-        }
+        let head = Rectangle::new(Point::new(o.x, o.y + HEAD_TOP), Size::new(HEAD, HEAD));
+        draw_her(f, head, layout.mood, state.secretary.as_ref(), alpha);
         let x = o.x + HEAD + HEAD_GAP;
         for (ch, at) in kit::spaced(self.words.header(), |ch| {
             kit::measure(ch, LABEL, MANROPE_BOLD)
@@ -1498,11 +2044,16 @@ impl Group {
             let (y, tint, shown, hop) = moving.map_or((row.rect.y, tint, 1.0, 0.0), |m| {
                 m.at(now, row.rect.y, tint)
             });
+            // Folding, its tint and rim close from the bottom; what it
+            // says stays where it was as it fades (the mockup's row,
+            // its overflow visible).
+            let (open, shown) = moving.and_then(|m| m.open(now)).unwrap_or((1.0, shown));
             let shown = shown * alpha;
             if shown <= 0.0 {
                 continue;
             }
-            let rect = Rectangle::new(Point::new(o.x + row.rect.x, o.y + y), row.rect.size());
+            let full = Rectangle::new(Point::new(o.x + row.rect.x, o.y + y), row.rect.size());
+            let rect = Rectangle::new(full.position(), Size::new(full.width, full.height * open));
             let radius = if row.card() {
                 CARD_ROW_RADIUS
             } else {
@@ -1530,7 +2081,7 @@ impl Group {
             if hovered {
                 f.fill(&kit::rounded(rect, radius), faded(ROW_HOVER.get(), shown));
             }
-            let middle = rect.center_y();
+            let middle = full.center_y();
             let asleep = if row.look == Look::Resting {
                 ASLEEP
             } else {
@@ -1588,8 +2139,18 @@ impl Group {
                     Point::new(left, middle - side / 2.0 + hop),
                     Size::new(side, side),
                 );
-                let burst = state.bursts.get(&row.id).copied();
-                draw_panda(f, place, row.look, burst, now, asleep * shown);
+                let rigged = state.pandas.get(&row.id);
+                // On its rig, the panda hops itself.
+                let place = match rigged {
+                    Some(_) => Rectangle::new(Point::new(place.x, place.y - hop), place.size()),
+                    None => place,
+                };
+                // An agent that left: once its panda fell out, none.
+                let fell =
+                    !state.agents.contains(&row.id) && !rigged.is_some_and(|r| r.actor.moves());
+                if !fell {
+                    draw_rigged(f, place, row.look, rigged, asleep, shown);
+                }
             } else {
                 // Its dot in the panda's place, hopping as it would.
                 f.fill(
@@ -1808,6 +2369,35 @@ pub fn draw_panda(
     f.draw_svg(drawn, svg::Svg::new(drawing).opacity(alpha));
 }
 
+/// A panda on its rig (#946) and since when it was last stepped.
+#[derive(Debug, Clone)]
+struct Rigged {
+    actor: Actor,
+    at: Instant,
+}
+
+/// An agent's panda in the square `place`: a frame of its rig while it
+/// moves (its view box grown by the rig's margin round the same place,
+/// dimmed as it falls asleep), else its still drawing, `asleep` if it
+/// sleeps; `alpha` over it all.
+fn draw_rigged(
+    f: &mut Frame,
+    place: Rectangle,
+    look: Look,
+    rigged: Option<&Rigged>,
+    asleep: f32,
+    alpha: f32,
+) {
+    let Some((drawing, dim, lift)) = rigged.and_then(|r| pandas::rigged(&r.actor)) else {
+        draw_panda(f, place, look, None, Instant::now(), asleep * alpha);
+        return;
+    };
+    f.draw_svg(
+        pandas::rig_box(place, lift),
+        svg::Svg::new(drawing).opacity(dim * alpha),
+    );
+}
+
 /// A tool's mark at `at`: its letter on its colour, `size` px, rounded.
 pub fn mark(
     f: &mut Frame,
@@ -1908,44 +2498,327 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_secretary_rings_three_times_and_hops_twice() {
-        let at = Duration::from_millis;
-        let start = Instant::now();
-        // About 2.5 s in all, once.
-        assert!(secretary_moves(start, start + at(2489)));
-        assert!(!secretary_moves(start, start + at(2490)));
-        assert_eq!(secretary_motion(at(2490)), (0.0, None));
-        // Two hops, 3 px up at their middles, down between them and after.
-        for top in [300, 900] {
-            assert!((secretary_motion(at(top)).0 + BOB_UP).abs() < 0.01);
-        }
-        assert!(secretary_motion(at(600)).0.abs() < 0.01);
-        assert!(secretary_motion(at(1500)).0.abs() < 0.01);
-        // Three rings, each from its start.
-        for start in [0, 830, 1660] {
-            assert!(secretary_motion(at(start)).1.is_some_and(|r| r < 0.01));
-            assert!(
-                secretary_motion(at(start + 829))
-                    .1
-                    .is_some_and(|r| r > 0.99)
-            );
-        }
+    fn her_ear_turns_as_her_mood_changes_not_as_she_first_draws() {
+        let now = Instant::now();
+        let mut state = State::default();
+        // As the group first draws, nothing moves.
+        state.her_mood(Mood::Calm, now, true);
+        assert!(state.secretary.is_none());
+        // Someone waits: her ear turns amber on her rig, then she rests.
+        state.her_mood(Mood::Waiting, now, true);
+        assert!(state.secretary.as_ref().is_some_and(|r| r.actor.moves()));
+        assert!(still_by(&mut state, now, 16) < 3000);
+        assert!(state.secretary.is_none());
+        // Without motion, her still drawing changes at once.
+        state.her_mood(Mood::Stuck, now, false);
+        assert!(state.secretary.is_none());
     }
 
     #[test]
     fn a_panda_plays_its_mood_once_then_lies_still() {
         let now = Instant::now();
+        let at = |ms| now + Duration::from_millis(ms);
         let mut state = State::default();
         state.play(1, Look::Waiting, now);
-        assert!(state.tick(now + Duration::from_millis(2000)));
-        // Played again while it plays: it is not cut, nor lengthened.
-        state.play(1, Look::Waiting, now + Duration::from_millis(2000));
-        assert_eq!(state.bursts.get(&1).map(|b| b.since), Some(now));
-        // Over by 2.9 s: nothing moves, nothing more is drawn.
-        assert!(!state.tick(now + Duration::from_millis(2900)));
-        assert!(state.bursts.is_empty());
+        assert!(state.tick(at(2000)));
+        // Played again while it moves: it is not cut.
+        state.play(1, Look::Waiting, at(2000));
+        assert!(state.pandas.get(&1).is_some_and(|r| r.actor.moves()));
+        // Still by 6 s: nothing moves, nothing more is drawn.
+        let mut t = 2000;
+        while state.tick(at(t)) && t < 8000 {
+            t += 16;
+        }
+        assert!(t < 6000, "{t} ms");
+        assert!(state.pandas.is_empty());
         // The pointer coming back replays it.
-        state.play(1, Look::Waiting, now + Duration::from_secs(5));
-        assert!(state.tick(now + Duration::from_secs(6)));
+        state.play(1, Look::Waiting, at(9000));
+        assert!(state.tick(at(9016)));
+    }
+
+    /// A group of rows `(id, look, top)`, 46 px each.
+    fn laid(rows: &[(u64, Look, f32)]) -> Layout {
+        let words = Words::new(crate::clock::time::Lang::French);
+        let measure = |t: &str, size: f32, _: iced::Font| t.len() as f32 * size * 0.5;
+        let mut laid = super::super::layout(
+            &words,
+            &super::super::Shows::Hidden,
+            &super::super::Brief::default(),
+            measure,
+        );
+        laid.rows = rows
+            .iter()
+            .map(|&(id, look, y)| Row {
+                id,
+                look,
+                name: String::new(),
+                word: String::new(),
+                tip: String::new(),
+                rect: Rectangle::new(Point::new(0.0, y), Size::new(184.0, 46.0)),
+                note: Vec::new(),
+            })
+            .collect();
+        laid
+    }
+
+    /// Ticks `state` a frame at a time from `from` ms until nothing moves
+    /// (at most 8 s): when it stopped.
+    fn still_by(state: &mut State, now: Instant, from: u64) -> u64 {
+        let mut t = from;
+        while state.tick(now + Duration::from_millis(t)) && t < 8000 {
+            t += 16;
+        }
+        t
+    }
+
+    #[test]
+    fn the_others_look_toward_the_changed_row_then_rest() {
+        let now = Instant::now();
+        let layout = laid(&[
+            (1, Look::Working, 0.0),
+            (2, Look::Waiting, 46.0),
+            (3, Look::Working, 92.0),
+            (4, Look::Background, 138.0),
+        ]);
+        let mut state = State::default();
+        state.change(2, Look::Working, Look::Waiting, now);
+        state.others_look(2, &layout, now, (0.05, 0.75));
+        // Every other panda looks, but the one in the background (#831).
+        let moving: Vec<u64> = [1, 3, 4]
+            .into_iter()
+            .filter(|id| state.pandas.get(id).is_some_and(|r| r.actor.moves()))
+            .collect();
+        assert_eq!(moving, [1, 3]);
+        // She looks too.
+        assert!(state.secretary.as_ref().is_some_and(|r| r.actor.moves()));
+        assert!(still_by(&mut state, now, 16) < 4000);
+        assert!(state.pandas.is_empty());
+    }
+
+    #[test]
+    fn a_new_agents_panda_drops_into_its_row() {
+        let now = Instant::now();
+        let layout = laid(&[(1, Look::Working, 0.0)]);
+        let mut state = State::default();
+        state.arrive(1, &layout, now);
+        let lift = state
+            .pandas
+            .get(&1)
+            .and_then(|r| r.actor.frame(crate::pandas::Dress::Plain))
+            .map(|f| f.lift);
+        // 70 px above a 42 px panda, in its drawing's units.
+        assert_eq!(lift, Some(-70.0 * 3.0));
+        let t = still_by(&mut state, now, 16);
+        assert!((3500..5000).contains(&t), "{t} ms");
+    }
+
+    #[test]
+    fn a_sliding_rows_panda_feels_it() {
+        let now = Instant::now();
+        let mut state = State {
+            rows: laid(&[(1, Look::Working, 92.0)]).rows,
+            ..State::default()
+        };
+        state.moving.insert(
+            1,
+            Moving {
+                since: now,
+                from_y: 0.0,
+                from_tint: Color::TRANSPARENT,
+                from_alpha: 1.0,
+                to_alpha: 1.0,
+                hop: false,
+                folds: false,
+            },
+        );
+        state.tick(now + Duration::from_millis(16));
+        assert!(state.pandas.get(&1).is_some_and(|r| r.actor.moves()));
+        assert!(still_by(&mut state, now, 32) < 4000);
+    }
+
+    #[test]
+    fn a_row_whose_agent_left_stays_as_its_panda_leaves_then_folds_in_place() {
+        let now = Instant::now();
+        let both = laid(&[(1, Look::Working, 0.0), (2, Look::Working, 46.0)]);
+        let mut state = State::default();
+        state.follow(&both, HashSet::from([1, 2]), now, true);
+        // Agent 2 left: its row is still laid out, its panda leaves.
+        state.follow(&both, HashSet::from([1]), now, true);
+        state.leave(2, Look::Working, now);
+        let actor = &state.pandas.get(&2).expect("rigged").actor;
+        assert_eq!(actor.mood(), hocus_pandas::Mood::Wink);
+        assert!(state.tick(now + Duration::from_millis(16)));
+        // Its row folds where it was, fading; the one below it slides.
+        let later = now + super::super::LEAVE;
+        state.follow(
+            &laid(&[(1, Look::Working, 0.0)]),
+            HashSet::from([1]),
+            later,
+            true,
+        );
+        assert!(state.left.is_empty());
+        let folding: Vec<(u64, f32)> = state
+            .leaving
+            .iter()
+            .map(|(row, m)| (row.id, m.from_y))
+            .collect();
+        assert_eq!(folding, [(2, 46.0)]);
+        assert!(still_by(&mut state, later, 16) < 3000);
+        assert!(state.leaving.is_empty());
+    }
+
+    #[test]
+    fn a_folding_row_closes_in_260_ms_fading_as_it_gets_thin() {
+        let now = Instant::now();
+        let mut state = State::default();
+        let both = laid(&[(1, Look::Working, 0.0), (2, Look::Working, 46.0)]);
+        state.follow(&both, HashSet::from([1, 2]), now, true);
+        state.follow(&both, HashSet::from([1]), now, true);
+        state.leave(2, Look::Working, now);
+        state.follow(
+            &laid(&[(1, Look::Working, 0.0)]),
+            HashSet::from([1]),
+            now,
+            true,
+        );
+        let fold = state.leaving.first().map(|(_, m)| *m).expect("folding");
+        let open = |ms| fold.open(now + Duration::from_millis(ms)).expect("folds");
+        assert_eq!(open(0), (1.0, 1.0));
+        // On the bar's curve: mostly closed early, shut at 260 ms; still
+        // opaque while more than 62.5 % open, then fading.
+        let (half, seen) = open(60);
+        assert!((0.0..0.7).contains(&half), "{half}");
+        assert!(seen > 0.0 && seen < 1.0, "{seen}");
+        assert_eq!(open(260), (0.0, 0.0));
+        assert!(open(130).0 < half);
+        // A row going under the "+ N" line keeps its own fade.
+        let mut slid = fold;
+        slid.folds = false;
+        assert_eq!(slid.open(now), None);
+    }
+
+    #[test]
+    fn a_shrinking_group_keeps_its_room_until_its_rows_have_closed() {
+        crate::pandas::set_lively(true);
+        let now = Instant::now();
+        let mut small = laid(&[(1, Look::Working, 0.0)]);
+        small.height = 80.0;
+        *LAYOUT.lock().unwrap_or_else(PoisonError::into_inner) = Some(small.clone());
+        hold((126.0, Some(150.0)), &small, now);
+        assert_eq!(height(Form::Full), 126.0);
+        assert!(held(now + SLIDE - Duration::from_millis(1)));
+        assert!(!held(now + SLIDE));
+        assert_eq!(height(Form::Full), 80.0);
+        // Growing holds nothing; neither does a group gone, nor pandas
+        // that do not move.
+        hold((60.0, None), &small, now);
+        assert!(!held(now));
+        let mut hidden = small.clone();
+        hidden.height = 0.0;
+        hold((126.0, None), &hidden, now);
+        assert!(!held(now));
+        crate::pandas::set_lively(false);
+        hold((126.0, None), &small, now);
+        assert!(!held(now));
+    }
+
+    #[test]
+    fn the_mini_items_square_closes_in_220_ms_and_she_looks_down() {
+        let now = Instant::now();
+        let mut state = State {
+            closing: Some((7, Rectangle::new(Point::ORIGIN, Size::new(48.0, 48.0)), now)),
+            ..State::default()
+        };
+        assert!(state.tick(now + Duration::from_millis(200)));
+        assert!(state.closing.is_some());
+        state.tick(now + SQUARE_CLOSE);
+        assert!(state.closing.is_none(), "closed in 220 ms");
+        // In the mini form, an agent changing: she looks down, then rests.
+        state.her_mini_look(now);
+        assert!(state.secretary.as_ref().is_some_and(|r| r.actor.moves()));
+        let t = still_by(&mut state, now, 16);
+        assert!((800..4000).contains(&t), "{t} ms");
+        assert!(state.secretary.is_none());
+    }
+
+    #[test]
+    fn the_halos_wave_lifts_each_row_once_the_waiting_one_higher() {
+        let now = Instant::now();
+        let mut state = State {
+            rows: laid(&[
+                (1, Look::Working, 50.0),
+                (2, Look::Working, 96.0),
+                (3, Look::Working, 142.0),
+                (4, Look::Background, 188.0),
+            ])
+            .rows,
+            ..State::default()
+        };
+        // A bar 760 px tall, the group 300 px under its top.
+        state.wave(2, now, (760.0, 300.0), true);
+        let mut top: HashMap<u64, f32> = HashMap::new();
+        let (mut t, mut radiated) = (0, false);
+        while state.tick(now + Duration::from_millis(t)) && t < 6000 {
+            radiated |= state
+                .secretary
+                .as_ref()
+                .is_some_and(|r| r.actor.rise() < -1.0);
+            for (id, r) in &state.pandas {
+                if let Some(f) = r.actor.frame(crate::pandas::Dress::Plain) {
+                    let low = top.entry(*id).or_insert(0.0);
+                    *low = low.min(f.lift);
+                }
+            }
+            t += 16;
+        }
+        assert!(t < 6000, "{t} ms");
+        // In drawing units: 3.5 px and 6 px at a 42 px panda, the waiting
+        // one's own burst's hop on top of it; not the one in the
+        // background (#831).
+        let lift = |id| top.get(&id).copied().unwrap_or(0.0);
+        assert!((lift(1) + 3.5 * 3.0).abs() < 1.0, "{}", lift(1));
+        assert!((lift(3) + 3.5 * 3.0).abs() < 1.0, "{}", lift(3));
+        assert!(lift(2) < lift(1) - 3.0, "{}", lift(2));
+        assert_eq!(lift(4), 0.0);
+        // She radiated as it passed her, and it is over.
+        assert!(radiated);
+        assert!(state.secretary.is_none() && state.wave.is_none());
+        assert!(state.pandas.is_empty());
+    }
+
+    #[test]
+    fn the_mini_items_square_opens_its_panda_drops_in_its_badge_pops() {
+        let now = Instant::now();
+        let mut state = State::default();
+        state.drop_in(7, now);
+        let lift = state
+            .pandas
+            .get(&7)
+            .and_then(|r| r.actor.frame(crate::pandas::Dress::Plain))
+            .map(|f| f.lift);
+        assert_eq!(lift, Some(-SQUARE_DROP * PANDA_BOX.0 / MINI_PANDA));
+        state.popped = Some(now);
+        state.tick(now + SQUARE);
+        assert!(state.square.is_none(), "open in 320 ms");
+        assert!(state.popped.is_some());
+        // The pop grows it at most 8 % of its size, and settles.
+        let most = (0..75)
+            .map(|i| pop(i as f32 / 100.0))
+            .fold(0.0_f32, f32::max);
+        assert!((0.1..1.0).contains(&most), "{most}");
+        assert!(pop(POP.as_secs_f32()).abs() < 0.005);
+        assert!(still_by(&mut state, now, 336) < 5000);
+        assert!(state.popped.is_none() && state.pandas.is_empty());
+    }
+
+    #[test]
+    fn a_panda_changes_on_its_rig_from_its_last_mood() {
+        let now = Instant::now();
+        let mut state = State::default();
+        state.change(1, Look::Working, Look::Waiting, now);
+        let actor = &state.pandas.get(&1).expect("rigged").actor;
+        assert_eq!(actor.mood(), hocus_pandas::Mood::Waiting);
+        assert!(actor.moves());
+        assert!(state.tick(now + Duration::from_millis(16)));
     }
 }

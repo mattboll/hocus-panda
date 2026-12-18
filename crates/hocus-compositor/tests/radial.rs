@@ -6,6 +6,7 @@
 //! brings: always on top, on all desktops.
 
 use crate::common;
+use common::id_of;
 
 use std::time::Duration;
 
@@ -24,14 +25,6 @@ const BTN_RIGHT: u32 = 0x111;
 const KEY_ENTER: u32 = 28;
 /// The work area of the headless 1920×1080 output, the bar's space kept.
 const AREA: Rect = Rect::new(8, 8, 1700, 1064);
-
-fn id_of(hp: &Headless, app_id: &str) -> anyhow::Result<WindowId> {
-    hp.all_windows()
-        .into_iter()
-        .find(|(_, app, _, _)| app.as_deref() == Some(app_id))
-        .map(|(id, _, _, _)| id)
-        .ok_or_else(|| anyhow::anyhow!("no window {app_id}"))
-}
 
 fn middle(rect: Rect) -> (f64, f64) {
     (

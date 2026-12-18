@@ -210,6 +210,17 @@ it says what is there now; closed, what will come back.
   conversation's first prompt (the hook's `UserPromptSubmit`, the first
   of its session, cut at 60 characters), and, closed, the command that
   will resume it.
+- **TÂCHES · N** (#1016, spec #1003 §4.2): the project's tasks not
+  ticked (those with its label), in the user's order, the "En cours"
+  column's first when that column is set; N is their count, and the
+  section is hidden when N is 0. Four rows, then "N de plus" / "Moins",
+  as the tabs. A row is its title on one line, cut with an ellipsis, and,
+  when an agent works on it, the agent's panda (20 px) and "Claude · au
+  travail" in its mood's colour, as the task's line says it; no check
+  box, no due date. A click on the panda goes to the agent's window, as
+  the task line's panda does; on the title, the tasks' popover opens on
+  that task, its detail open. A closed project's card shows its tasks
+  too; the closing's confirmation (§5) does not change.
 - "Les fenêtres privées ne sont jamais lues ni gardées." / "Private
   windows are never read nor kept."
 - "Fermer le projet…" (open) or "Rouvrir" (closed).
@@ -442,6 +453,10 @@ which it keeps for its crash recovery.
   tabs it came back with), or why none (a private window, no profile, no
   file, not among the file's open windows: how many it has, written how
   long before); never an address or a title.
+- **Links open in the project shown** (#1014): a link opened through
+  `xdg-open` goes to the browser's window on the desktop shown, or a new
+  one there; never to another project's window, which stays where it is
+  with its tabs (windows.md §4).
 - **What is not read**: private and incognito windows (neither browser
   writes them), a page's form data, history, cookies. A tab's history is
   not kept, only its address.
@@ -635,8 +650,9 @@ With the canvas's approval, the maintainer took these defaults:
   2026-11-19 by the maintainer's choice (#887): one herdr session per
   project, in one window on the project's desktop, attached to again as
   the project reopens (or at the next log in) while herdr's server still
-  runs it; its agents resumed each in a terminal of their own only when
-  the session is gone ("One herdr session per project", as built).
+  runs it, or still lists it stopped (#1042); its agents resumed each in
+  a terminal of their own only when herdr no longer knows the session
+  ("One herdr session per project", as built).
 - G. Projects in the Settings (rename, change the folder, forget): not
   in this sprint.
 - H. A tenth project when nine desktops are taken: a message says the
@@ -1041,18 +1057,37 @@ log out. The maintainer's choice replaces §13 E for this case.
   the window's place, in its folder, running `$SHELL -c 'herdr session
   attach NAME; exec $SHELL'` (`herdr` alone for the default session),
   `herdr` looked for as an agent's program is (§8.1, 2026-11-19), when the
-  session's socket answers. **The session gone** (its server stopped, a
-  reboot) or herdr nowhere: the window's place is taken once for each of
-  its agents, each resumed in a terminal of its own as before (§8.1);
-  without any, a terminal in its folder. Making the session again and
-  resuming the agents in its panes was not cheap (herdr's API would have
-  to start each in a pane of a new session): terminals.
+  session's socket answers, and as well when it does not but `herdr
+  session list` still lists the session, stopped (its server ended, a
+  reboot; #1042, 2026-12-17): herdr 0.8 keeps such a session, and
+  attaching starts it again with its tabs, each agent resuming its own
+  conversation, so Hocuspanda resumes none. herdr's list is read off the
+  loop, on the thread that brings the windows back, given 3 s. **The
+  session gone** (herdr no longer lists it: it was deleted) or herdr
+  nowhere: the window's place is taken once for each of its agents, each
+  resumed in a terminal of its own as before (§8.1); without any, a
+  terminal in its folder. Making the session again and resuming the
+  agents in its panes was not cheap (herdr's API would have to start each
+  in a pane of a new session): terminals.
 - **Tests** (`tests/projects.rs`, fake herdrs on sockets of the test's,
   their clients in a `/proc` of its own):
   `projects::each_herdr_sessions_agents_are_in_its_own_terminals_window`,
   `projects::a_project_keeps_its_herdr_session_and_attaches_to_it_again`,
-  `projects::a_herdr_session_gone_resumes_its_agents_each_in_a_terminal`;
+  `projects::a_herdr_session_gone_resumes_its_agents_each_in_a_terminal`,
+  `projects::a_stopped_herdr_session_is_attached_to_and_resumes_no_agent`;
   unit tests `herdr::tests::a_clients_session_is_read_off_its_command_line`,
+  `herdr::tests::herdrs_sessions_are_listed_stopped_or_running`,
   `restore::tests::a_herdr_sessions_terminal_reads_back_and_starts_once`.
 - **Not built**: the confirmation and the card name herdr's agents as
   before ("Claude Code, qui reprendra sa conversation"), not the session.
+
+### Tasks on a project's desktop (#1015, 2026-12-15)
+
+A task's project is its tasks' source's label named as the project. On a
+project's desktop, the bar's tasks group and the tasks' popover show that
+project's tasks ("Ici · Tout" in the popover), and a task added there
+gets its label (docs/design/bar.md, "Projects" in the tasks' group). The
+shell reads the project shown from the `desktops` line
+(`desktops::project` of the screen's current desktop) and the projects
+to offer from the compositor's `Projects` rows, the open ones first.
+

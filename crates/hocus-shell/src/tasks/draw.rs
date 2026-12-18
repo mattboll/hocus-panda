@@ -3,8 +3,10 @@
 //!
 //! - **The full form's group**, 14 px under Today (or where it would be),
 //!   the agents' group under it (`crate::column`): an 18 px header, "À
-//!   FAIRE" (Manrope 700, 11.5 px, spaced 0.1 em, `text.dim`) and on its
-//!   right the `+` (22 × 18, radius 6, its
+//!   FAIRE" (Manrope 700, 11.5 px, spaced 0.1 em, `text.dim`), a button
+//!   opening the tasks' popover (#1043), lit `0.06` under the pointer and
+//!   `0.08` while the popover it opened shows, and on its right the `+`
+//!   (22 × 18, radius 6, its
 //!   14 px plus `text.dim`, lit `0.06` under the pointer); a line per
 //!   task, at most 3 (fewer on a short bar, once Today gave way: the
 //!   column's room, as tall as the lines are): its 14 px box (radius 4, a
@@ -21,7 +23,10 @@
 //!   typed, the field growing 19 px a row up to 5, then scrolling.
 //! - A ticked box fills with `#6CC287` and shows a dark check (`#0b1020`),
 //!   its title `text.faint` and struck through; "Pas enregistré" (12 px,
-//!   `#F7A77A`) takes the title's place for 3 s when the source refused.
+//!   `#F7A77A`) takes the title's place for 3 s when the source refused a
+//!   tick; a refused move shows it amber over the title, once back.
+//! - **The hand** (#1003): a line taken by its title, lifted, dropped
+//!   among the three or on "+ N autres" (bar.md, "Reordering").
 //! - **The mini form's item**, 14 px under the meeting's mark (or the
 //!   sign of what is in use), over the agents' item: 44 × 34,
 //!   radius 10, a 16 px box (`text.dim`) and how many tasks are open
@@ -35,6 +40,7 @@
 use std::{
     collections::HashMap,
     sync::{Mutex, PoisonError},
+    time::{Duration, Instant},
 };
 
 use hocus_a11y::{Node, Role};
@@ -42,7 +48,7 @@ use hocus_link::{EDGE, Form, TASKS_NAMESPACE};
 use iced::{
     Color, Point, Rectangle, Renderer, Size, Vector, keyboard, mouse,
     widget::{
-        canvas::{self, Frame, Geometry, Path, Stroke},
+        canvas::{self, Frame, Geometry, Path, Stroke, gradient},
         text::Alignment,
     },
     window,
@@ -51,7 +57,7 @@ use iced_exwlshell::reexport::{
     Anchor, KeyboardInteractivity, Layer, NewLayerShellSettings, OutputOption,
 };
 
-use super::{At, GROUP_LINES, Key, Lines, Look, Words};
+use super::{At, By, GROUP_LINES, Key, Lines, Look, Words};
 use crate::theme::Ink;
 use crate::{
     Message,
@@ -59,8 +65,12 @@ use crate::{
     field::{self, view::Style},
     levels::draw::{DIM, FAINT, HOVER, MANROPE, MANROPE_BOLD, OPEN, TEXT, faded, rgb},
     popover::{self, Item, Pressed, kit},
-    ui::items::{Control, Controls, Items},
+    ui::{
+        items::{Control, Controls, Items},
+        spring::{LAND, LIFT, PX, RAISE_UP, Raise, SCALE, SETTLE, Spring},
+    },
 };
+use hocus_day::due::Said;
 
 /// The surfaces' widths: the bar inside its rim.
 const FULL_WIDTH: u32 = 194;
@@ -101,6 +111,16 @@ const TITLE: f32 = 13.0;
 const UNSAVED: f32 = 12.0;
 pub const UNSAVED_INK: Ink = Ink::Dark(rgb(0xF7A77A));
 /// "+ N autres": 20 px, 12.5 px, a button 6 px past its text each side.
+/// A refused move's label (#1003): amber, over a fade of the glass.
+pub const UNMOVED_INK: Ink = Ink::Dark(rgb(0xF5C46E));
+/// A late task's due date (#1015, spec §3.3): the same amber.
+pub const DUE_LATE_INK: Ink = Ink::Dark(rgb(0xF5C46E));
+const UNMOVED_PAD: f32 = 3.0;
+const UNMOVED_FADE: f32 = 24.0;
+const UNMOVED_GLASS: f32 = 0.92;
+/// A line taken by the hand: its glass and its rim.
+const LIFTED_FILL: Ink = Ink::Dark(Color::from_rgba8(255, 255, 255, 0.10));
+const LIFTED_RIM: Ink = Ink::Dark(Color::from_rgba8(255, 255, 255, 0.18));
 const MORE: f32 = 20.0;
 const MORE_TEXT: f32 = 12.5;
 const MORE_OUT: f32 = 6.0;
@@ -124,7 +144,13 @@ const CHECK: Ink = Ink::Dark(rgb(0x0B1020));
 pub const FIELD_FILL: Ink = Ink::Dark(Color::from_rgba8(255, 255, 255, 0.06));
 pub const FIELD_BORDER: Ink = Ink::Accent(0.65);
 /// A title's tooltip, after resting this long on it.
-const TIP: std::time::Duration = std::time::Duration::from_millis(600);
+const TIP: Duration = Duration::from_millis(600);
+/// A line dropped on "+ N autres" shrinks into it: to 0.6 and out in
+/// 180 ms.
+const SENT: Duration = Duration::from_millis(180);
+const SENT_SCALE: f32 = 0.6;
+/// "+ N autres" takes a line held within 6 px of it.
+const MORE_REACH: f32 = 6.0;
 /// The line's close, `ease-in`.
 const EASE_IN: (f32, f32, f32, f32) = (0.42, 0.0, 1.0, 1.0);
 
@@ -140,6 +166,12 @@ struct Row {
     title: String,
     shown: Vec<String>,
     cut: bool,
+    /// Its due date at its first row's right, only when late, today or
+    /// tomorrow (spec §3.3: the group's lines keep their room for titles).
+    due: Option<Said>,
+    /// The agent working on it, its panda before the due date (spec
+    /// #1003 §4.2).
+    agent: Option<Box<super::agents::OnIt>>,
     top: f32,
     /// Its height now (less while it closes), and at rest.
     height: f32,
@@ -169,6 +201,20 @@ fn add_rect() -> Rectangle {
     Rectangle::new(Point::new(WIDTH + ADD_OUT - ADD.width, 0.0), ADD)
 }
 
+/// The header's button (#1043): its spaced label, 6 px past it each
+/// side as "+ N autres", the header's 18 px.
+fn header_rect(words: Words) -> Rectangle {
+    let label: f32 = words
+        .header()
+        .chars()
+        .map(|ch| kit::measure(&ch.to_string(), LABEL, MANROPE_BOLD) + LABEL_SPACING)
+        .sum();
+    Rectangle::new(
+        Point::new(-MORE_OUT, 0.0),
+        Size::new((label - LABEL_SPACING).max(0.0) + 2.0 * MORE_OUT, HEADER),
+    )
+}
+
 /// A line's box's button, its line from `top`.
 fn button_rect(top: f32) -> Rectangle {
     Rectangle::new(
@@ -194,10 +240,11 @@ fn title_room() -> f32 {
 pub fn title_rows(
     title: &str,
     room: f32,
+    first: f32,
     most: Option<usize>,
     width: impl Fn(&str) -> f32,
 ) -> (Vec<String>, bool) {
-    let ranges = field::view::wrap(title, room, &width);
+    let ranges = wrap_beside(title, room, first, &width);
     let shown = |r: &std::ops::Range<usize>| title[r.clone()].to_owned();
     let most = match most {
         Some(most) if ranges.len() > most.max(1) => most.max(1),
@@ -215,6 +262,69 @@ pub fn title_rows(
     };
     rows.push(ended);
     (rows, true)
+}
+
+/// `title` wrapped onto rows `room` across, its first `first` across (a
+/// due date beside it, #1015).
+fn wrap_beside(
+    title: &str,
+    room: f32,
+    first: f32,
+    width: &impl Fn(&str) -> f32,
+) -> Vec<std::ops::Range<usize>> {
+    let all = field::view::wrap(title, room, width);
+    if first >= room || all.is_empty() {
+        return all;
+    }
+    let head = field::view::wrap(title, first, width);
+    let Some(one) = head.first().cloned() else {
+        return all;
+    };
+    let rest = &title[one.end..];
+    let skip = rest.len() - rest.trim_start().len();
+    let from = one.end + skip;
+    let mut rows = vec![one];
+    if from < title.len() {
+        rows.extend(
+            field::view::wrap(&title[from..], room, width)
+                .into_iter()
+                .map(|r| r.start + from..r.end + from),
+        );
+    }
+    rows
+}
+
+/// A due date's words in the group: Martian Mono 11 px, 8 px from the
+/// title.
+const DUE_TEXT: f32 = 11.0;
+const DUE_GAP: f32 = 8.0;
+/// A task's agent's panda at its first row's right, before the due date:
+/// 24 px as in the popover (the maintainer, 2026-12-16; spec #1003 §4.2
+/// said 20), 6 px from the title, centred on the 22 px line.
+const PANDA: f32 = 24.0;
+const PANDA_GAP: f32 = 6.0;
+
+/// Where row `row`'s agent's panda is in the group, if it has one.
+fn panda_rect(row: &Row) -> Option<Rectangle> {
+    row.agent.as_ref()?;
+    let due = row.due.map_or(0.0, |d| due_width(d) + DUE_GAP);
+    Some(Rectangle::new(
+        Point::new(WIDTH - due - PANDA, row.top + (LINE - PANDA) / 2.0),
+        Size::new(PANDA, PANDA),
+    ))
+}
+
+/// What of `line`'s due date the group shows: late, today, tomorrow.
+fn bar_due(line: &super::Line) -> Option<Said> {
+    line.due.filter(|d| d.in_bar() && !line.look.ticked())
+}
+
+fn due_words(said: Said) -> String {
+    super::Words::new(crate::clock::time::Lang::of_messages()).due(said)
+}
+
+fn due_width(said: Said) -> f32 {
+    kit::measure(&due_words(said), DUE_TEXT, MONO)
 }
 
 /// A line's height for its title's `rows`: 22 px, 18 more a row past the
@@ -276,10 +386,19 @@ fn lay_out(
     let mut staying = 0;
     for line in &lines.lines {
         let goes = line.going.is_some();
-        if !goes && staying == most {
+        // A deletion held shows in the popover only, where it is undone.
+        if line.look == Look::Deleted || (!goes && staying == most) {
             continue;
         }
-        let (shown, cut) = title_rows(&line.title, room, Some(TITLE_ROWS), |t| width(t, TITLE));
+        let due = bar_due(line);
+        let agent = super::agents::on_it(&line.key).map(Box::new);
+        let first = room
+            - due.map_or(0.0, |d| due_width(d) + DUE_GAP)
+            - mark_room(&line.key)
+            - agent.as_ref().map_or(0.0, |_| PANDA + PANDA_GAP);
+        let (shown, cut) = title_rows(&line.title, room, first, Some(TITLE_ROWS), |t| {
+            width(t, TITLE)
+        });
         let full = line_height(shown.len());
         let (height, alpha) = match line.going {
             Some(t) => {
@@ -300,6 +419,8 @@ fn lay_out(
             title: line.title.clone(),
             shown,
             cut,
+            due,
+            agent,
             top: y,
             height,
             full,
@@ -636,10 +757,13 @@ fn most_for(bar: &str, lines: &Lines) -> usize {
     let heights: Vec<f32> = lines
         .lines
         .iter()
-        .filter(|l| l.going.is_none())
+        .filter(|l| l.going.is_none() && l.look != Look::Deleted)
         .take(GROUP_LINES + 1)
         .map(|l| {
-            let (rows, _) = title_rows(&l.title, title_room(), Some(TITLE_ROWS), |t| {
+            let first = title_room()
+                - bar_due(l).map_or(0.0, |d| due_width(d) + DUE_GAP)
+                - mark_room(&l.key);
+            let (rows, _) = title_rows(&l.title, title_room(), first, Some(TITLE_ROWS), |t| {
                 kit::measure(t, TITLE, MANROPE)
             });
             line_height(rows.len())
@@ -656,10 +780,10 @@ pub fn fit_lines() {
     if bars.is_empty() {
         return;
     }
-    let lines = super::lines();
     let most: Vec<(String, usize)> = bars
         .into_iter()
         .map(|bar| {
+            let lines = super::lines_at(&At::Group(bar.clone()));
             let most = most_for(&bar, &lines);
             (bar, most)
         })
@@ -757,6 +881,65 @@ pub fn tick_box(f: &mut Frame, button: Rectangle, ticked: bool, lit: bool, alpha
 }
 
 /// The `+` at `rect`, lit under the pointer: a 14 px plus.
+/// The agents' violet (mcp.md "What shows"), and its tint on a line an
+/// agent touched.
+pub const AGENT: Color = Color::from_rgb8(0xB6, 0x9C, 0xFF);
+const TINTED: Color = Color::from_rgba8(0xB6, 0x9C, 0xFF, 0.20);
+/// An agent's mark: its initial on violet, round.
+pub const MARK: f32 = 14.0;
+
+/// The room an agent's mark takes on its line's first row: the title
+/// wraps after it (spec §6.6).
+pub fn mark_room(key: &Key) -> f32 {
+    if super::agents::mark(key).is_some() {
+        MARK + 4.0
+    } else {
+        0.0
+    }
+}
+
+/// Row `i` of a title whose first row starts `first` px in from `left`:
+/// the others start at `left`, under the mark.
+pub fn row_at(first: Point, left: f32, i: usize) -> Point {
+    let x = if i == 0 { first.x } else { left };
+    Point::new(x, first.y + i as f32 * TITLE_ROW)
+}
+
+/// A box ticked by an agent: filled in violet.
+pub fn agent_tick(f: &mut Frame, button: Rectangle, alpha: f32) {
+    let centre = button.center();
+    let rect = Rectangle::new(
+        Point::new(centre.x - BOX / 2.0, centre.y - BOX / 2.0),
+        Size::new(BOX, BOX),
+    );
+    f.fill(&kit::rounded(rect, BOX_RADIUS), faded(AGENT, alpha));
+    let unit = 10.0 / 24.0;
+    let at = |x: f32, y: f32| Point::new(centre.x - 5.0 + x * unit, centre.y - 5.0 + y * unit);
+    let check = Path::new(|p| {
+        p.move_to(at(5.0, 12.5));
+        p.line_to(at(10.0, 17.5));
+        p.line_to(at(19.0, 7.5));
+    });
+    f.stroke(
+        &check,
+        Stroke::default()
+            .with_width(1.6)
+            .with_color(faded(Color::from_rgb8(0x1B, 0x14, 0x2E), alpha)),
+    );
+}
+
+/// An agent's mark, centred on `centre`.
+pub fn agent_mark(f: &mut Frame, mark: &super::agents::Mark, centre: Point, alpha: f32) {
+    f.fill(&Path::circle(centre, MARK / 2.0), faded(AGENT, alpha));
+    f.fill_text(kit::text(
+        mark.initial(),
+        centre,
+        9.0,
+        faded(Color::from_rgb8(0x1B, 0x14, 0x2E), alpha),
+        Alignment::Center,
+    ));
+}
+
 pub fn plus(f: &mut Frame, rect: Rectangle, lit: bool, alpha: f32) {
     if lit {
         crate::theme::hover(
@@ -814,6 +997,113 @@ pub fn unsaved(f: &mut Frame, words: Words, at: Point, alpha: f32) {
         faded(UNSAVED_INK.get(), alpha),
         Alignment::Left,
     ));
+}
+
+/// A refused move's amber "Pas enregistré" (#1003, spec §2.3) at its
+/// line's top right (`right`: the line's right and top), `size` px, over
+/// a fade of the glass: the title stays under it.
+pub fn unmoved(f: &mut Frame, words: Words, right: Point, size: f32, alpha: f32) {
+    let said = words.unsaved();
+    let width = kit::measure(said, size, MANROPE) + 2.0 * UNMOVED_PAD;
+    let height = size + 2.0 * UNMOVED_PAD;
+    let left = right.x - width - UNMOVED_FADE;
+    let glass = crate::theme::Ink::Token(|t| t.popover_bottom).get();
+    let fade = gradient::Linear::new(
+        Point::new(left, right.y),
+        Point::new(left + UNMOVED_FADE, right.y),
+    )
+    .add_stop(0.0, Color { a: 0.0, ..glass })
+    .add_stop(1.0, faded(glass, alpha * UNMOVED_GLASS));
+    f.fill_rectangle(
+        Point::new(left, right.y),
+        Size::new(UNMOVED_FADE, height),
+        fade,
+    );
+    f.fill_rectangle(
+        Point::new(left + UNMOVED_FADE, right.y),
+        Size::new(width, height),
+        faded(glass, alpha * UNMOVED_GLASS),
+    );
+    f.fill_text(kit::text(
+        said.to_owned(),
+        Point::new(right.x - UNMOVED_PAD, right.y + height / 2.0),
+        size,
+        faded(UNMOVED_INK.get(), alpha),
+        Alignment::Right,
+    ));
+}
+
+/// How a line taken by the hand shows (#1003, spec §2.1, §2.5).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Lifted {
+    /// Its scale, about the pointer.
+    pub scale: f32,
+    /// Its shadow: down by, blurred over, how dark.
+    pub shadow: (f32, f32, f32),
+    pub radius: f32,
+}
+
+/// The popover's: 1.025, a shadow 0 10 28 px black 45 %.
+pub const POPOVER_LIFT: Lifted = Lifted {
+    scale: 1.025,
+    shadow: (10.0, 28.0, 0.45),
+    radius: 8.0,
+};
+/// The bar's: 1.03, a shadow 0 6 16 px 40 %.
+pub const BAR_LIFT: Lifted = Lifted {
+    scale: 1.03,
+    shadow: (6.0, 16.0, 0.40),
+    radius: 6.0,
+};
+
+/// A line taken by the hand at `rect`: `lift` of the way up (0 to 1, the
+/// lift spring's), scaled about `about`, its glass lighter (`0.10`), an
+/// 18 % rim, a shadow under it; `inside` draws its box and title.
+pub fn lifted(
+    f: &mut Frame,
+    rect: Rectangle,
+    look: Lifted,
+    lift: f32,
+    about: Point,
+    inside: impl FnOnce(&mut Frame),
+) {
+    let scale = 1.0 + (look.scale - 1.0) * lift;
+    f.with_save(|f| {
+        f.translate(Vector::new(about.x, about.y));
+        f.scale(scale);
+        f.translate(Vector::new(-about.x, -about.y));
+        // The shadow: rings spreading out, lighter as they go (no blur on
+        // the CPU).
+        let (down, blur, dark) = look.shadow;
+        const RINGS: usize = 6;
+        for i in 0..RINGS {
+            let spread = blur / 2.0 * (i + 1) as f32 / RINGS as f32;
+            let ring = Rectangle::new(
+                Point::new(rect.x - spread, rect.y + down * lift - spread),
+                Size::new(rect.width + 2.0 * spread, rect.height + 2.0 * spread),
+            );
+            // Stacked, the rings make it `dark` under the line.
+            let a = dark * lift / RINGS as f32;
+            f.fill(
+                &kit::rounded(ring, look.radius + spread),
+                Color::from_rgba(0.0, 0.0, 0.0, a),
+            );
+        }
+        // Its glass and rim come and go with it (a line let go loses them
+        // in 120 ms, spec §2.3).
+        let glass = lift.clamp(0.0, 1.0);
+        f.fill(
+            &kit::rounded(rect, look.radius),
+            faded(LIFTED_FILL.get(), glass),
+        );
+        f.stroke(
+            &kit::rounded(rect, look.radius),
+            Stroke::default()
+                .with_color(faded(LIFTED_RIM.get(), glass))
+                .with_width(1.0),
+        );
+        inside(f);
+    });
 }
 
 /// The field at `rect`, open at `at`: what was typed (set in `style`,
@@ -911,6 +1201,57 @@ pub struct State {
     laid: Laid,
     /// What it last said it shows.
     said: Option<String>,
+    /// What the hand holds (#1003).
+    grip: Grip,
+    /// The rows' tops as last laid out, and the offsets of those sliding
+    /// to them; "+ N autres"'s top then.
+    tops: HashMap<Key, f32>,
+    slides: HashMap<Key, Spring>,
+    more_top: Option<f32>,
+    /// The last of the tasks' slides seen.
+    slide_seen: u64,
+    /// The hand let go, or `Esc`: the next layout slides.
+    hand: bool,
+    /// A line sent into "+ N autres", as it was and since when: it
+    /// shrinks into it.
+    sent: Option<(Row, Instant)>,
+    /// Lines let go, or refused and going back, still lifted (spec
+    /// §2.3): how, and where the hand had them from their top left.
+    raised: HashMap<Key, (Raise, Point)>,
+}
+
+/// What the hand holds.
+#[derive(Debug, Default)]
+enum Grip {
+    #[default]
+    Free,
+    /// Pressed on line `key`'s title at `at` (the group's frame), not
+    /// moved 4 px yet.
+    Pressed {
+        key: Key,
+        at: Point,
+    },
+    Lifted(Lift),
+}
+
+/// A line taken by the hand, in the group's frame.
+#[derive(Debug, Clone)]
+struct Lift {
+    row: Row,
+    /// Its place among the rows as it was taken.
+    from: usize,
+    /// Where the hand took it, from its top left.
+    grab: Point,
+    /// The hand's height now; the first row's top as it was taken.
+    y: f32,
+    start: f32,
+    /// Where it would land among the other rows.
+    slot: usize,
+    /// Held over "+ N autres".
+    over_more: bool,
+    lift: Spring,
+    last: (f32, Instant),
+    speed: f32,
 }
 
 impl Group {
@@ -970,10 +1311,18 @@ impl Group {
                 (Item::DayLater, at(card.later)),
             ];
         }
-        let mut items = vec![(Item::TaskAdd, at(add_rect()))];
+        // The header opens the popover, on any desktop: "Tout" is there
+        // when the project's own tasks are few or none (#1043).
+        let mut items = vec![
+            (Item::Tasks, at(header_rect(self.words))),
+            (Item::TaskAdd, at(add_rect())),
+        ];
         let boxes = laid.rows.iter().filter(|r| r.acts());
         for (slot, row) in (0..=u8::MAX).zip(boxes) {
             items.push((Item::Task(slot), at(button_rect(row.top))));
+            if let (Some(on), Some(rect)) = (&row.agent, panda_rect(row)) {
+                items.push((Item::TaskAgent(on.id), at(rect)));
+            }
         }
         if let Some((_, rect)) = &laid.more {
             items.push((Item::TasksMore, at(*rect)));
@@ -1010,6 +1359,370 @@ impl Group {
         })
     }
 
+    /// `Alt` and an arrow, `Home` or `End` on a box holding the ring: its
+    /// task moves (#1003), the ring with it while it stays in the group
+    /// (sent past the third, it stays on the third box).
+    fn move_by_key(&self, state: &State, pressed: &Pressed) -> bool {
+        let Some(way) = super::Way::of(pressed) else {
+            return false;
+        };
+        let slot = popover::with(|c| match c.focused_on() {
+            Some((bar, Item::Task(slot))) if bar == self.bar => Some(slot),
+            _ => None,
+        });
+        // The boxes as the lines are now, not as last laid out: keys held
+        // move faster than the group draws.
+        let boxes = || {
+            super::lines_at(&At::Group(self.bar.clone()))
+                .lines
+                .into_iter()
+                .filter(|l| matches!(l.key, Key::Task(_)))
+                .map(|l| l.key)
+        };
+        let Some(key) = slot.and_then(|slot| boxes().nth(usize::from(slot))) else {
+            return false;
+        };
+        if super::move_by_key(&key, way, &At::Group(self.bar.clone())).is_none() {
+            return false;
+        }
+        let shown = state.laid.rows.iter().filter(|r| r.acts()).count();
+        let to = boxes()
+            .position(|k| k == key)
+            .filter(|to| *to < shown)
+            .and_then(|to| u8::try_from(to).ok());
+        // Sent out of the three, the ring goes with it into "+ N autres".
+        let item = match to {
+            Some(to) => Item::Task(to),
+            None if super::lines_at(&At::Group(self.bar.clone())).lines.len() > shown => {
+                Item::TasksMore
+            }
+            None => return true,
+        };
+        popover::with(|c| c.ring_onto(&self.bar, TASKS_NAMESPACE, item));
+        true
+    }
+
+    /// The rows as they show while a line is held (out of them, drawn
+    /// over), the others around the room it would land in.
+    fn arrange(laid: &mut Laid, grip: &Grip) {
+        let Grip::Lifted(lift) = grip else {
+            return;
+        };
+        let Some(start) = laid.rows.first().map(|r| r.top) else {
+            return;
+        };
+        laid.rows.retain(|r| r.key != lift.row.key);
+        let mut y = start;
+        for (i, row) in laid.rows.iter_mut().enumerate() {
+            if i == lift.slot {
+                y += lift.row.full;
+            }
+            row.top = y;
+            y += row.height;
+        }
+    }
+
+    /// The rows whose tops changed since last laid out slide there, if the
+    /// hand or the keys moved one in this group (a move made in the
+    /// popover shows here at once, spec §2.3); one coming in rises from
+    /// "+ N autres", one sent out of the three shrinks into it.
+    fn slide(&self, state: &mut State, old: &Laid, motion: bool, now: Instant) {
+        let slide = super::slide();
+        let here = At::Group(self.bar.clone());
+        let fresh = slide
+            .as_ref()
+            .filter(|s| s.n > state.slide_seen && s.at == here);
+        let lifted = matches!(state.grip, Grip::Lifted(_));
+        let sliding = motion && (lifted || state.hand || fresh.is_some());
+        let mut tops = HashMap::new();
+        for row in &state.laid.rows {
+            let key = &row.key;
+            let was = state.tops.get(key).copied().or_else(|| {
+                // In from "+ N autres".
+                (sliding && !state.tops.is_empty())
+                    .then_some(state.more_top)
+                    .flatten()
+            });
+            if let Some(old) = was.filter(|old| (*old - row.top).abs() > 0.01) {
+                if sliding {
+                    let by_keys = fresh.filter(|s| *key == Key::Task(s.task.clone()));
+                    let kind = match by_keys {
+                        Some(s) if s.by != By::Hand => LAND,
+                        _ => SETTLE,
+                    };
+                    // Refused, it lifts again before it travels back.
+                    let back = by_keys.is_some_and(|s| s.by == By::Back);
+                    let start = if back { now + RAISE_UP } else { now };
+                    let (by, speed) = state
+                        .slides
+                        .get(key)
+                        .map_or((0.0, 0.0), |s| (s.value(now), s.velocity(now)));
+                    let spring = Spring::from(old + by - row.top, speed, 0.0, kind, PX, start);
+                    if back {
+                        let about = Point::new(WIDTH / 2.0, row.height / 2.0);
+                        state
+                            .raised
+                            .insert(key.clone(), (Raise::back(now, spring.rested()), about));
+                    }
+                    state.slides.insert(key.clone(), spring);
+                } else {
+                    state.slides.remove(key);
+                }
+            }
+            tops.insert(key.clone(), row.top);
+        }
+        if let Grip::Lifted(lift) = &state.grip
+            && let Some(top) = state.tops.get(&lift.row.key)
+        {
+            tops.insert(lift.row.key.clone(), *top);
+        }
+        // Moved out of the three by the keys: it shrinks into "+ N".
+        if motion
+            && let Some(s) = fresh.filter(|s| s.by == By::Keys)
+            && state.laid.more.is_some()
+            && !tops.contains_key(&Key::Task(s.task.clone()))
+            && let Some(row) = old.rows.iter().find(|r| r.key == Key::Task(s.task.clone()))
+        {
+            state.sent = Some((row.clone(), now));
+        }
+        state
+            .slides
+            .retain(|key, s| tops.contains_key(key) && !s.rests(now));
+        state
+            .raised
+            .retain(|key, (r, _)| tops.contains_key(key) && !r.rests(now));
+        state.tops = tops;
+        state.more_top = state.laid.more.as_ref().map(|(_, r)| r.y);
+        if let Some(s) = slide {
+            state.slide_seen = state.slide_seen.max(s.n);
+        }
+        state.hand = false;
+        if state
+            .sent
+            .as_ref()
+            .is_some_and(|(_, at)| now.saturating_duration_since(*at) >= SENT)
+        {
+            state.sent = None;
+        }
+    }
+
+    /// Whether something it draws moves at `now`.
+    fn moves(state: &State, now: Instant) -> bool {
+        state.lines.moving()
+            || state.slides.values().any(|s| !s.rests(now))
+            || matches!(&state.grip, Grip::Lifted(l) if !l.lift.rests(now))
+            || state.raised.values().any(|(r, _)| !r.rests(now))
+            || (state.lines.lines.iter())
+                .any(|l| super::agents::tint(&l.key).is_some_and(|t| t.goes(now)))
+            || state.sent.is_some()
+            || (state.laid.rows.iter())
+                .any(|r| r.agent.as_ref().is_some_and(|a| a.panda.moves(now)))
+    }
+
+    /// The hand on the group, at `at` on a surface of `size`: a press on a
+    /// line's title takes it, past 4 px it lifts, let go it lands; `Esc`
+    /// puts it back. `Some`: taken.
+    fn hand(
+        &self,
+        state: &mut State,
+        event: &iced::Event,
+        size: Size,
+        at: Option<Point>,
+    ) -> Option<canvas::Action<Message>> {
+        if self.alone() != Some(Form::Full) {
+            // The form switched under the hand: what it held is let go,
+            // the lines no longer held.
+            if matches!(std::mem::take(&mut state.grip), Grip::Lifted(_)) {
+                super::hold(false);
+            }
+            return None;
+        }
+        let o = self.origin(size);
+        let g = at.map(|at| Point::new(at.x - o.x, at.y - o.y));
+        let motion = popover::with(|c| c.motion);
+        let now = Instant::now();
+        match event {
+            // A right click on a line: the tasks' popover opens from it,
+            // that line's menu open (spec §3.1).
+            iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)) => {
+                let g = g?;
+                let row = state.laid.rows.iter().find(|r| {
+                    g.y >= r.top && g.y < r.top + r.height && g.x >= 0.0 && g.x <= WIDTH && takes(r)
+                })?;
+                let line = Rectangle::new(
+                    Point::new(o.x, o.y + row.top) + self.to_bar(size),
+                    Size::new(WIDTH, row.height),
+                );
+                tracing::debug!(bar = %self.bar, task = ?row.key, "a right click on a task in the bar");
+                popover::tasks::menu_on_open(row.key.clone());
+                popover::event(popover::Event::Open {
+                    bar: self.bar.clone(),
+                    item: Item::TasksMore,
+                    rect: line,
+                });
+                Some(canvas::Action::request_redraw().and_capture())
+            }
+            iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
+                let g = g?;
+                let row = state.laid.rows.iter().find(|r| {
+                    g.y >= r.top
+                        && g.y < r.top + r.height
+                        && g.x >= title_x() - TITLE_GAP
+                        && g.x <= WIDTH
+                        && takes(r)
+                })?;
+                state.grip = Grip::Pressed {
+                    key: row.key.clone(),
+                    at: g,
+                };
+                // The kit has the press too (what a press elsewhere does).
+                None
+            }
+            iced::Event::Mouse(mouse::Event::CursorMoved { .. }) => {
+                let g = g?;
+                if let Grip::Pressed { key, at: from } = &state.grip {
+                    if (g.x - from.x).hypot(g.y - from.y) < super::LIFT_FROM {
+                        return None;
+                    }
+                    let from = *from;
+                    let Some((index, row)) = state
+                        .laid
+                        .rows
+                        .iter()
+                        .enumerate()
+                        .find(|(_, r)| r.key == *key)
+                    else {
+                        state.grip = Grip::Free;
+                        return None;
+                    };
+                    tracing::debug!(bar = %self.bar, task = ?key, from = index, "a task is lifted by the hand in the bar");
+                    let lift = if motion {
+                        Spring::from(0.0, 0.0, 1.0, LIFT, SCALE, now)
+                    } else {
+                        Spring::at(1.0, SCALE, now)
+                    };
+                    state.grip = Grip::Lifted(Lift {
+                        row: row.clone(),
+                        from: index,
+                        grab: Point::new(from.x, from.y - row.top),
+                        y: g.y,
+                        start: state.laid.rows.first().map_or(row.top, |r| r.top),
+                        slot: index,
+                        over_more: false,
+                        lift,
+                        last: (g.y, now),
+                        speed: 0.0,
+                    });
+                    super::hold(true);
+                }
+                let Grip::Lifted(lift) = &mut state.grip else {
+                    return None;
+                };
+                let dt = now.saturating_duration_since(lift.last.1).as_secs_f32();
+                if dt > 0.0 {
+                    lift.speed = (g.y - lift.last.0) / dt;
+                }
+                lift.last = (g.y, now);
+                lift.y = g.y;
+                let start = lift.start;
+                let others: Vec<f32> = state.laid.rows.iter().map(|r| r.full).collect();
+                let top = g.y - lift.grab.y - start;
+                let slot =
+                    super::slot_of(&others, lift.row.full, lift.slot, top + lift.row.full / 2.0);
+                if slot != lift.slot {
+                    tracing::debug!(bar = %self.bar, slot, "a task held in the bar makes room");
+                    lift.slot = slot;
+                }
+                let over = state.laid.more.as_ref().is_some_and(|(_, r)| {
+                    g.y >= r.y - MORE_REACH && g.y <= r.y + r.height + MORE_REACH
+                });
+                if over != lift.over_more {
+                    tracing::debug!(bar = %self.bar, over, "a task held over \"+ N autres\"");
+                    lift.over_more = over;
+                }
+                Some(canvas::Action::request_redraw().and_capture())
+            }
+            iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
+                match std::mem::take(&mut state.grip) {
+                    Grip::Lifted(lift) => {
+                        super::field_release();
+                        self.land(state, lift, motion, now);
+                        Some(canvas::Action::request_redraw().and_capture())
+                    }
+                    Grip::Pressed { .. } | Grip::Free => None,
+                }
+            }
+            iced::Event::Keyboard(keyboard::Event::KeyPressed {
+                key: keyboard::Key::Named(keyboard::key::Named::Escape),
+                ..
+            }) => {
+                let Grip::Lifted(mut lift) = std::mem::take(&mut state.grip) else {
+                    return None;
+                };
+                tracing::debug!(bar = %self.bar, "a task held in the bar goes back");
+                lift.slot = lift.from;
+                lift.over_more = false;
+                lift.speed = 0.0;
+                self.land(state, lift, motion, now);
+                Some(canvas::Action::request_redraw().and_capture())
+            }
+            _ => None,
+        }
+    }
+
+    /// The line held let go: into "+ N autres" (fourth), or in the room
+    /// left for it; where it was taken, nothing is written.
+    fn land(&self, state: &mut State, lift: Lift, motion: bool, now: Instant) {
+        let key = lift.row.key.clone();
+        let others = &state.laid.rows;
+        let start = lift.start;
+        let most: f32 = others.iter().map(|r| r.full).sum();
+        let at = start + super::banded(lift.y - lift.grab.y - start, most);
+        super::hold(false);
+        let here = At::Group(self.bar.clone());
+        if lift.over_more {
+            // Fourth: right after the first task past the three.
+            let shown: Vec<&Key> = others.iter().map(|r| &r.key).collect();
+            let after = state
+                .lines
+                .lines
+                .iter()
+                .filter(|l| l.key != key && l.going.is_none() && l.look.open())
+                .find(|l| !shown.contains(&&l.key))
+                .map(|l| l.key.clone());
+            let moved = after.is_some() && super::drop(&key, after.as_ref(), &here);
+            tracing::debug!(bar = %self.bar, task = ?key, moved, "a task held in the bar is let go on \"+ N autres\"");
+            if moved && motion {
+                let mut row = lift.row.clone();
+                row.top = at;
+                state.sent = Some((row, now));
+            }
+            state.hand = true;
+            return;
+        }
+        let slot = lift.slot.min(others.len());
+        let to = start + others[..slot].iter().map(|r| r.full).sum::<f32>();
+        let after = others[..slot]
+            .iter()
+            .rev()
+            .find(|r| takes(r))
+            .map(|r| r.key.clone());
+        let moved = slot != lift.from && super::drop(&key, after.as_ref(), &here);
+        tracing::debug!(bar = %self.bar, task = ?key, from = lift.from, to = slot, moved, "a task held in the bar is let go");
+        let to = if moved { to } else { lift.row.top };
+        state.hand = true;
+        state.tops.insert(key.clone(), to);
+        if motion {
+            // Its lift and shadow go as it lands (spec §2.3).
+            state
+                .raised
+                .insert(key.clone(), (Raise::dropped(now), lift.grab));
+            state
+                .slides
+                .insert(key, Spring::from(at - to, lift.speed, 0.0, LAND, PX, now));
+        }
+    }
+
     /// What it shows, laid out from `lines`, `most` of them at most.
     fn lay(&self, lines: &Lines, most: usize) -> Laid {
         let field = field_height(&self.bar);
@@ -1035,7 +1748,9 @@ impl Group {
             .map(|r| {
                 let name = self.words.tick(&r.title, r.look.ticked());
                 match r.look {
-                    Look::Unsaved { .. } => format!("{name}: {}", self.words.unsaved()),
+                    Look::Unsaved { .. } | Look::Unmoved => {
+                        format!("{name}: {}", self.words.unsaved())
+                    }
                     _ => name,
                 }
             })
@@ -1045,7 +1760,20 @@ impl Group {
         let titles: Vec<String> = laid
             .rows
             .iter()
-            .map(|r| format!("{}{}", r.shown.len(), if r.cut { "…" } else { "" }))
+            .map(|r| {
+                let due = r
+                    .due
+                    .map_or(String::new(), |d| format!(" ({})", due_words(d)));
+                let agent = r
+                    .agent
+                    .as_ref()
+                    .map_or(String::new(), |a| format!(" <{}>", a.said(self.words.lang)));
+                format!(
+                    "{}{}{due}{agent}",
+                    r.shown.len(),
+                    if r.cut { "…" } else { "" }
+                )
+            })
             .collect();
         let field = laid.field.map_or(0, |f| {
             1 + ((f.height - FIELD) / field_style().line).round().max(0.0) as usize
@@ -1111,7 +1839,9 @@ impl Group {
         }
     }
 
-    fn group(&self, f: &mut Frame, laid: &Laid, o: Point, hover: Option<Item>, alpha: f32) {
+    fn group(&self, f: &mut Frame, state: &State, o: Point, hover: Option<Item>, alpha: f32) {
+        let laid = &state.laid;
+        let now = Instant::now();
         let at = |r: Rectangle| Rectangle::new(Point::new(o.x + r.x, o.y + r.y), r.size());
         if let Some(card) = &laid.card {
             let open = popover::with(|c| c.shows(&self.bar, Item::DayChoose));
@@ -1123,7 +1853,19 @@ impl Group {
             crate::setup::card::draw(f, card, words, o, lit, alpha);
             return;
         }
-        // The header: its label, spaced, and the `+`.
+        // The header: its button, its label, spaced, and the `+`.
+        let open = popover::with(|c| c.shows(&self.bar, Item::Tasks));
+        let lit = match (open, hover == Some(Item::Tasks)) {
+            (true, _) => Some(OPEN),
+            (false, true) => Some(HOVER),
+            (false, false) => None,
+        };
+        if let Some(lit) = lit {
+            f.fill(
+                &kit::rounded(at(header_rect(self.words)), BUTTON_RADIUS),
+                faded(lit.get(), alpha),
+            );
+        }
         let mut x = o.x;
         for ch in self.words.header().chars() {
             let ch = ch.to_string();
@@ -1163,28 +1905,47 @@ impl Group {
         // The lines, clipped to each one's height: one closing or coming
         // in shows as far as it is. (A clip keeps the frame's coordinates.)
         let mut slot = 0u8;
+        let mut raised = Vec::new();
         for row in &laid.rows {
             let a = alpha * row.alpha;
+            let slid = state.slides.get(&row.key);
+            let top = row.top + slid.map_or(0.0, |s| s.value(now));
+            // Still lifted (let go, or refused going back): drawn over
+            // the others below.
+            if let Some((r, about)) = state.raised.get(&row.key)
+                && r.value(now) > 0.0
+            {
+                raised.push((row, top, r.value(now), *about, a));
+                if row.acts() {
+                    slot = slot.saturating_add(1);
+                }
+                continue;
+            }
             let clip = Rectangle::new(
-                Point::new(o.x - BUTTON_OUT - ROOM, o.y + row.top),
+                Point::new(o.x - BUTTON_OUT - ROOM, o.y + top),
                 Size::new(WIDTH + BUTTON_OUT + 2.0 * ROOM, row.height),
             );
+            let item = Item::Task(slot);
+            let lit = row.acts() && hover == Some(item);
             f.with_clip(clip, |f| {
-                let button = at(button_rect(row.top));
-                let item = Item::Task(slot);
-                let mine = row.acts();
-                let lit = mine && hover == Some(item);
-                tick_box(f, button, row.look.ticked(), lit, a);
-                // The first row beside the box, the others under it.
-                let middle = Point::new(o.x + title_x(), o.y + row.top + LINE / 2.0);
-                match row.look {
-                    Look::Unsaved { .. } => unsaved(f, self.words, middle, a),
-                    look => {
-                        for (i, said) in row.shown.iter().enumerate() {
-                            let at = middle + Vector::new(0.0, i as f32 * TITLE_ROW);
-                            title(f, said, at, TITLE, look.ticked(), a);
-                        }
-                    }
+                // Another hand's change lands with a violet tint (§6.3).
+                if let Some(tint) = super::agents::tint(&row.key)
+                    && tint.value(now) > 0.0
+                {
+                    let band = Rectangle::new(
+                        Point::new(o.x - BUTTON_OUT, o.y + top),
+                        Size::new(WIDTH + BUTTON_OUT, row.height),
+                    );
+                    f.fill(
+                        &kit::rounded(band, BUTTON_RADIUS),
+                        faded(TINTED, a * tint.value(now)),
+                    );
+                }
+                self.row(f, row, Point::new(o.x, o.y + top), lit, a);
+                // Motion first, words after: once it is back.
+                if row.look == Look::Unmoved && slid.is_none_or(|s| s.rests(now)) {
+                    let right = Point::new(o.x + WIDTH, o.y + top + (LINE - UNSAVED) / 2.0 - 3.0);
+                    unmoved(f, self.words, right, UNSAVED, a);
                 }
             });
             if row.acts() {
@@ -1193,9 +1954,12 @@ impl Group {
         }
         if let Some((said, rect)) = &laid.more {
             let rect = at(*rect);
+            let over = matches!(&state.grip, Grip::Lifted(l) if l.over_more);
             let lit = hover == Some(Item::TasksMore)
                 || popover::with(|c| c.shows(&self.bar, Item::TasksMore));
-            if lit {
+            if over {
+                f.fill(&kit::rounded(rect, BUTTON_RADIUS), faded(OPEN.get(), alpha));
+            } else if lit {
                 f.fill(
                     &kit::rounded(rect, BUTTON_RADIUS),
                     faded(HOVER.get(), alpha),
@@ -1208,6 +1972,143 @@ impl Group {
                 faded(FAINT.get(), alpha),
                 Alignment::Left,
             ));
+            // Sent into it: the line shrinks into it, and out.
+            if let Some((row, since)) = &state.sent {
+                let t = (now.saturating_duration_since(*since).as_secs_f32() / SENT.as_secs_f32())
+                    .min(1.0);
+                let target = rect.center();
+                let from = Point::new(o.x + WIDTH / 2.0, o.y + row.top + row.full / 2.0);
+                let centre = Point::new(
+                    from.x + (target.x - from.x) * t,
+                    from.y + (target.y - from.y) * t,
+                );
+                f.with_save(|f| {
+                    f.translate(Vector::new(centre.x, centre.y));
+                    f.scale(1.0 - (1.0 - SENT_SCALE) * t);
+                    f.translate(Vector::new(-from.x, -from.y));
+                    self.row(
+                        f,
+                        row,
+                        Point::new(o.x, o.y + row.top),
+                        false,
+                        alpha * (1.0 - t),
+                    );
+                });
+            }
+        }
+        // An agent about to change the tasks (§6.1): the group ringed 2 px
+        // outside, and the line it names.
+        if let Some(task) = crate::mcp::tasks_ringed() {
+            let ring = |f: &mut Frame, rect: Rectangle| {
+                let out = Rectangle::new(
+                    Point::new(rect.x - 2.0, rect.y - 2.0),
+                    Size::new(rect.width + 4.0, rect.height + 4.0),
+                );
+                f.stroke(
+                    &kit::rounded(out, BUTTON_RADIUS + 2.0),
+                    Stroke::default()
+                        .with_width(2.0)
+                        .with_color(faded(AGENT, alpha)),
+                );
+            };
+            ring(
+                f,
+                Rectangle::new(
+                    Point::new(o.x - BUTTON_OUT, o.y),
+                    Size::new(WIDTH + BUTTON_OUT, laid.height),
+                ),
+            );
+            let named = task.map(|id| Key::Task(hocus_day::model::TaskId::new(id)));
+            if let Some(row) = laid.rows.iter().find(|r| Some(&r.key) == named.as_ref()) {
+                ring(
+                    f,
+                    Rectangle::new(
+                        Point::new(o.x - BUTTON_OUT, o.y + row.top),
+                        Size::new(WIDTH + BUTTON_OUT, row.height),
+                    ),
+                );
+            }
+        }
+        for (row, top, up, about, a) in raised {
+            let rect = Rectangle::new(
+                Point::new(o.x - BUTTON_OUT, o.y + top),
+                Size::new(WIDTH + BUTTON_OUT, row.full),
+            );
+            let about = Point::new(o.x + about.x, o.y + top + about.y);
+            lifted(f, rect, BAR_LIFT, up, about, |f| {
+                self.row(f, row, Point::new(o.x, o.y + top), false, a);
+            });
+        }
+        // The line held, over the others, where the hand has it.
+        if let Grip::Lifted(lift) = &state.grip {
+            let most: f32 = laid.rows.iter().map(|r| r.full).sum();
+            let top = lift.start + super::banded(lift.y - lift.grab.y - lift.start, most);
+            let rect = Rectangle::new(
+                Point::new(o.x - BUTTON_OUT, o.y + top),
+                Size::new(WIDTH + BUTTON_OUT, lift.row.full),
+            );
+            let about = Point::new(o.x + lift.grab.x, o.y + top + lift.grab.y);
+            let up = lift.lift.value(now).clamp(0.0, 1.2);
+            lifted(f, rect, BAR_LIFT, up, about, |f| {
+                self.row(f, &lift.row, Point::new(o.x, o.y + top), false, alpha);
+            });
+        }
+    }
+
+    /// A row's box and title, its line's top left at `o` (the group's
+    /// left).
+    fn row(&self, f: &mut Frame, row: &Row, o: Point, lit: bool, a: f32) {
+        let button = button_rect(0.0);
+        let button = Rectangle::new(Point::new(o.x + button.x, o.y + button.y), button.size());
+        if row.look.ticked() && super::agents::violet(&row.key) {
+            // Ticked by an agent: its box violet, not green (§6.4).
+            tick_box(f, button, false, lit, a);
+            agent_tick(f, button, a);
+        } else {
+            tick_box(f, button, row.look.ticked(), lit, a);
+        }
+        // The first row beside the box, the others under it; an agent's
+        // mark before it for the session (§6.6).
+        let mut middle = Point::new(o.x + title_x(), o.y + LINE / 2.0);
+        let left = middle.x;
+        if let Some(mark) = super::agents::mark(&row.key) {
+            agent_mark(f, &mark, Point::new(middle.x + MARK / 2.0, middle.y), a);
+            middle.x += MARK + 4.0;
+        }
+        match row.look {
+            Look::Unsaved { .. } => unsaved(f, self.words, middle, a),
+            look => {
+                for (i, said) in row.shown.iter().enumerate() {
+                    title(f, said, row_at(middle, left, i), TITLE, look.ticked(), a);
+                }
+                if let Some(due) = row.due {
+                    let ink = if due.late() {
+                        DUE_LATE_INK.get()
+                    } else if due == Said::Today {
+                        TEXT.get()
+                    } else {
+                        DIM.get()
+                    };
+                    f.fill_text(kit::text_in(
+                        MONO,
+                        kit::text(
+                            due_words(due),
+                            Point::new(o.x + WIDTH, middle.y),
+                            DUE_TEXT,
+                            faded(ink, a),
+                            iced::widget::text::Alignment::Right,
+                        ),
+                    ));
+                }
+                if let (Some(on), Some(place)) = (&row.agent, panda_rect(row)) {
+                    // `o` is the row's top left; the rect, the group's.
+                    let place = Rectangle::new(
+                        Point::new(o.x + place.x, o.y + place.y - row.top),
+                        place.size(),
+                    );
+                    on.panda.draw(f, place, Instant::now(), a);
+                }
+            }
         }
     }
 }
@@ -1218,6 +2119,11 @@ impl Row {
     fn acts(&self) -> bool {
         self.height >= self.full && !matches!(self.key, Key::Adding(_))
     }
+}
+
+/// Whether the hand takes a row: an open task's, staying.
+fn takes(row: &Row) -> bool {
+    row.acts() && row.look.open()
 }
 
 impl Items for Group {
@@ -1245,6 +2151,19 @@ impl Items for Group {
                     let ticked = row.is_some_and(|r| r.look.ticked());
                     Control::new(item, rect, Role::CheckBox, title, BUTTON_RADIUS)
                         .node(|n| n.checked(ticked))
+                }
+                // "Aller à Claude · hocus-site", said "Claude y travaille".
+                Item::TaskAgent(id) => {
+                    let on = boxes
+                        .iter()
+                        .find_map(|r| r.agent.as_ref().filter(|a| a.id == id));
+                    let name = on.map(|a| self.words.go_to_agent(a)).unwrap_or_default();
+                    let state = on.map(|a| self.words.agent_on_it(a)).unwrap_or_default();
+                    Control::new(item, rect, Role::Button, name, PANDA / 2.0)
+                        .node(|n| n.describe(state))
+                }
+                Item::Tasks if self.alone() == Some(Form::Full) => {
+                    Control::new(item, rect, Role::Button, said.open_tasks(), BUTTON_RADIUS)
                 }
                 Item::Tasks => {
                     Control::new(item, rect, Role::Button, said.tasks(open), MINI_RADIUS)
@@ -1280,6 +2199,35 @@ impl Items for Group {
         }
     }
 
+    /// `grabbing` while a line is held, `grab` over a title the hand takes.
+    fn look(
+        &self,
+        state: &State,
+        bounds: Rectangle,
+        at: Option<Point>,
+    ) -> Option<mouse::Interaction> {
+        if matches!(state.grip, Grip::Lifted(_)) {
+            return Some(mouse::Interaction::Grabbing);
+        }
+        if self.alone() != Some(Form::Full) {
+            return None;
+        }
+        let o = self.origin(bounds.size());
+        let g = at.map(|at| Point::new(at.x - o.x, at.y - o.y))?;
+        state
+            .laid
+            .rows
+            .iter()
+            .any(|r| {
+                g.y >= r.top
+                    && g.y < r.top + r.height
+                    && g.x >= title_x()
+                    && g.x <= WIDTH
+                    && takes(r)
+            })
+            .then_some(mouse::Interaction::Grab)
+    }
+
     /// The field's keys and its drag, before the kit; a cut title's
     /// tooltip as the pointer goes; a press in the field puts its caret
     /// there.
@@ -1291,6 +2239,9 @@ impl Items for Group {
         at: Option<Point>,
     ) -> Option<canvas::Action<Message>> {
         let size = bounds.size();
+        if let Some(taken) = self.hand(state, event, size, at) {
+            return Some(taken);
+        }
         match event {
             // A press held in the field selects as it drags.
             iced::Event::Mouse(mouse::Event::CursorMoved { .. })
@@ -1358,7 +2309,10 @@ impl Items for Group {
                     modifiers: *modifiers,
                     text: text.as_deref().map(str::to_owned),
                 };
-                super::field_key(&At::Group(self.bar.clone()), &pressed)
+                if super::field_key(&At::Group(self.bar.clone()), &pressed) {
+                    return Some(canvas::Action::request_redraw().and_capture());
+                }
+                self.move_by_key(state, &pressed)
                     .then(|| canvas::Action::request_redraw().and_capture())
             }
             iced::Event::InputMethod(event) => {
@@ -1378,11 +2332,13 @@ impl Items for Group {
     ) -> Option<canvas::Action<Message>> {
         match event {
             iced::Event::Window(window::Event::RedrawRequested(_)) => {
-                let lines = super::lines();
+                // On a project's desktop, its tasks only (spec §3.8).
+                let lines = super::lines_at(&At::Group(self.bar.clone()));
                 // As many lines as its room in the column has (read
                 // outside its lock).
                 let most = most_for(&self.bar, &lines);
-                let laid = self.lay(&lines, most);
+                let mut laid = self.lay(&lines, most);
+                Self::arrange(&mut laid, &state.grip);
                 let heights = Heights {
                     full: resting_height(&laid),
                     least: least_of(&laid),
@@ -1420,11 +2376,13 @@ impl Items for Group {
                     .unwrap_or_else(PoisonError::into_inner)
                     .get_or_insert_with(HashMap::new)
                     .insert(self.bar.clone(), keys);
-                let moving = lines.moving();
+                let now = Instant::now();
+                let motion = popover::with(|c| c.motion);
                 state.lines = lines;
-                state.laid = laid;
+                let old = std::mem::replace(&mut state.laid, laid);
+                self.slide(state, &old, motion, now);
                 self.say(state);
-                moving.then(canvas::Action::request_redraw)
+                Self::moves(state, now).then(canvas::Action::request_redraw)
             }
             iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
                 super::field_release();
@@ -1474,7 +2432,7 @@ impl Items for Group {
         frame.with_clip(column, |f| {
             for &(form, alpha) in &self.forms {
                 match form {
-                    Form::Full => self.group(f, laid, self.origin(size), lit, alpha),
+                    Form::Full => self.group(f, state, self.origin(size), lit, alpha),
                     Form::Mini => self.mini(f, laid, self.mini_origin(size), lit, alpha),
                 }
             }
@@ -1510,10 +2468,12 @@ mod tests {
 
     fn line(id: &str, look: Look) -> Line {
         Line {
+            due: None,
             key: Key::Task(TaskId::new(id)),
             title: format!("Task {id}"),
             look,
             going: None,
+            labels: Vec::new(),
         }
     }
 
@@ -1643,6 +2603,17 @@ mod tests {
     }
 
     #[test]
+    fn only_the_first_row_makes_room_for_a_due_date() {
+        // 10 px a character: 20 across, the first row 12 beside its date.
+        let width = |t: &str| t.chars().count() as f32 * 10.0;
+        let title = "aaaa bbbb cccc dddd eeee ffff";
+        let (rows, _) = title_rows(title, 200.0, 120.0, None, width);
+        assert_eq!(rows, ["aaaa bbbb", "cccc dddd eeee ffff"]);
+        let (same, _) = title_rows(title, 200.0, 200.0, None, width);
+        assert_eq!(same.len(), 2);
+    }
+
+    #[test]
     fn a_long_title_wraps_onto_3_rows_its_line_growing_then_ends_with_an_ellipsis() {
         // 6.5 px a character at 13 px: 23 in the title's 150 px.
         let mut lines: Vec<Line> = (0..3).map(|i| line(&i.to_string(), Look::Open)).collect();
@@ -1663,7 +2634,7 @@ mod tests {
         assert_eq!(l.rows[2].top, 18.0 + 22.0 + 40.0);
         assert_eq!(l.height, 18.0 + 22.0 + 40.0 + 58.0);
         // In the popover, whole.
-        let (all, cut) = title_rows(&l.rows[2].title, 150.0, None, |t| {
+        let (all, cut) = title_rows(&l.rows[2].title, 150.0, 150.0, None, |t| {
             t.chars().count() as f32 * 6.5
         });
         assert!(all.len() > 3 && !cut, "{all:?}");

@@ -9,6 +9,7 @@
 
 pub mod choice;
 pub mod config;
+pub mod due;
 pub mod edit;
 pub mod fixture;
 pub mod goa;
@@ -200,6 +201,7 @@ impl Workers {
                     tasks: local::TODO.to_owned(),
                     done: local::DONE.to_owned(),
                     add: String::new(),
+                    doing: local::DOING.to_owned(),
                 },
             }),
             every: None,
@@ -604,13 +606,7 @@ mod tests {
                 && d.summary(&now).contains("«Relire»")
         })?;
         // The fixture's board is the bar's tasks: a change goes there.
-        assert!(
-            workers
-                .change(Change::Add {
-                    title: "Nouvelle".to_owned()
-                })
-                .is_some()
-        );
+        assert!(workers.change(Change::add("Nouvelle")).is_some());
         until(&mut day, &snapshots, |d| {
             d.tasks()
                 .is_some_and(|t| t.tasks.first().is_some_and(|t| t.title == "Nouvelle"))
@@ -655,13 +651,7 @@ mod tests {
                 && s.contains("local fresh")
                 && s.contains("«Relire»")
         })?;
-        assert!(
-            workers
-                .change(Change::Add {
-                    title: "Nouvelle".to_owned()
-                })
-                .is_some()
-        );
+        assert!(workers.change(Change::add("Nouvelle")).is_some());
         until(&mut day, &snapshots, |d| {
             d.tasks().is_some_and(|t| {
                 t.account.id.as_str() == "fixture-tasks-day"

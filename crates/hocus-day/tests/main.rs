@@ -16,6 +16,7 @@ mod fakes;
 
 mod google;
 mod planka;
+mod private_bus;
 
 /// A test file that is not a module here is not built, and its tests would
 /// be missed in silence (the crate's `autotests = false`).

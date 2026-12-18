@@ -950,6 +950,47 @@ impl Headless {
         self.app.state.mcp_shown()
     }
 
+    /// The names of the agents' seats, whether a connection holds them or
+    /// they rest (docs/design/mcp.md, "A seat of its own").
+    pub fn agent_seats(&self) -> Vec<String> {
+        self.app
+            .state
+            .mcp
+            .seats
+            .list
+            .iter()
+            .map(|s| s.seat.name().to_owned())
+            .collect()
+    }
+
+    /// The task each agent known works on, as the shell is told it.
+    pub fn agents_on_tasks(&self) -> Vec<(u64, String)> {
+        self.app.state.agents_on_tasks()
+    }
+
+    /// "Lancer un agent": the shell starts an agent on task `task` of
+    /// project `project` (#1016).
+    pub fn launch_task(&mut self, task: &str, project: &str, prompt: &str) {
+        self.app.state.launch_task(task, project, prompt);
+    }
+
+    /// "Donner à ▸": the shell gives task `task` to agent `agent` (#1016).
+    pub fn give_task(&mut self, agent: u64, task: &str, prompt: &str) {
+        self.app.state.give_task(agent, task, prompt);
+    }
+
+    /// Each task held by an agent, and its name (#1016).
+    pub fn task_agents(&self) -> Vec<(String, String)> {
+        self.app
+            .state
+            .projects
+            .task_agents
+            .links
+            .iter()
+            .map(|l| (l.task.clone(), l.name.clone()))
+            .collect()
+    }
+
     /// The user answers an MCP agent's card, as its buttons do.
     pub fn mcp_reply(&mut self, card: u64, reply: hocus_link::McpReply) {
         self.app.state.mcp_reply(card, reply);

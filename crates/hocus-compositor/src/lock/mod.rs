@@ -447,6 +447,9 @@ impl State {
             at_once,
         }));
         self.lock_input_cut();
+        // Nothing of the windows shows from now: they may stop drawing
+        // (#1022).
+        self.tell_suspended();
         self.tell_lock();
         self.redraw = true;
         // The screens go off in a while (7.2).
@@ -539,6 +542,8 @@ impl State {
             let at = pointer.current_location();
             self.pointer_motion(at, self.input_time());
         }
+        // The windows show again from the next frame: told before it.
+        self.tell_suspended();
         self.redraw = true;
     }
 
@@ -739,6 +744,12 @@ impl State {
         let output =
             crate::panel::primary(&names, &self.primary_wanted(), self.panel.home.as_deref())
                 .unwrap_or_default();
+        // Each screen's scale, as a bar there would be told it
+        // (`State::bar_scale`): the lock's background is its pixels.
+        let scales: std::collections::BTreeMap<String, u32> = names
+            .iter()
+            .map(|name| (name.clone(), self.bar_scale(name)))
+            .collect();
         let agents = self.agents.told.as_ref().map_or(0, |list| {
             list.iter().filter(|a| a.state == "waiting").count() as u32
         });
@@ -754,6 +765,7 @@ impl State {
             motion: self.popover_motion(),
             output: output.clone(),
             screens: names.clone(),
+            scales: scales.clone(),
         };
         match &self.lock.phase {
             Phase::Unlocked => None,

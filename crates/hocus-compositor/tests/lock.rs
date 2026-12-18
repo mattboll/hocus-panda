@@ -19,13 +19,14 @@ use crate::common;
 use std::{
     path::{Path, PathBuf},
     sync::mpsc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use anyhow::Context;
 use common::{
-    BTN_LEFT, ClientHandle, Event, KEY_ESC, KEY_LEFTALT, KEY_LEFTMETA, KEY_LEFTSHIFT, KEY_TAB,
-    Pointed, Shows, WAIT, WINDOW_COLOUR, chord, open_showing, shell_program, wait,
+    BTN_LEFT, ClientHandle, Event, KEY_1, KEY_2, KEY_ESC, KEY_LEFTALT, KEY_LEFTMETA, KEY_LEFTSHIFT,
+    KEY_TAB, Pointed, Shows, WAIT, WINDOW_COLOUR, chord, open_showing, open_with, shell_program,
+    wait,
 };
 use hocus_compositor::{
     Authenticator, Config, Headless, HeadlessConfig, LockState, OutputSpec, RendererChoice,
@@ -114,6 +115,41 @@ fn black(hp: &mut Headless, index: usize) -> anyhow::Result<bool> {
         let cursor = (cx - 8..cx + 64).contains(&x) && (cy - 8..cy + 64).contains(&y);
         cursor || p[..3] == [0, 0, 0]
     }))
+}
+
+/// The lock's plain dark (`lock/draw.rs`), before its picture.
+const PLAIN_RGB: [u8; 3] = [14, 15, 18];
+
+/// Waits until output `index` shows the lock's background as `wanted`
+/// has it: what it shows then, or at the end of the wait. Read on its
+/// left, halfway down: clear of the clock, the form and the pandas, and
+/// of the screen's rounded corners, black. An error once the screen is
+/// off (7.2: 30 s after the lock): its scene is empty, the compositor's
+/// clear colour, the very plain dark the lock shows before its picture
+/// (#1035).
+fn background_until(
+    hp: &mut Headless,
+    index: usize,
+    wanted: impl Fn([u8; 3]) -> bool,
+) -> anyhow::Result<[u8; 3]> {
+    let name = hp.outputs().get(index).context("no such screen")?.0.clone();
+    let since = Instant::now();
+    loop {
+        anyhow::ensure!(
+            hp.screens_on().contains(&name),
+            "{name} is off: what it shows is no longer the lock"
+        );
+        let (width, height, px) = hp.screenshot(index)?;
+        let at = usize::try_from((height / 2) * width + width / 8)? * 4;
+        let rgb = px
+            .get(at..at + 3)
+            .map(|p| [p[2], p[1], p[0]])
+            .context("no pixel")?;
+        if wanted(rgb) || since.elapsed() > WAIT {
+            return Ok(rgb);
+        }
+        wait(hp, Duration::from_millis(50))?;
+    }
 }
 
 const WINDOW_RGB: [u8; 3] = [
@@ -845,6 +881,67 @@ fn a_screen_plugged_while_the_shell_is_busy_keeps_it() -> anyhow::Result<()> {
     unlock(&mut bed.hp)
 }
 
+/// The lock's background is drawn at its screen's pixels (2048×1280
+/// logical at 1.25), let go at unlock, and drawn again, and shown, at the
+/// next lock (#1020).
+#[test]
+fn a_second_lock_draws_its_background_again() -> anyhow::Result<()> {
+    let Some(mut bed) = Bed::start(&["2560x1600@1.25"], None)? else {
+        return Ok(());
+    };
+    // The log's fields are coloured: the values alone.
+    let drawn = [
+        "the lock's wallpaper is drawn",
+        "width",
+        "2560",
+        "height",
+        "1600",
+    ];
+    for _ in 0..2 {
+        let from = bed.mark();
+        bed.lock()?;
+        bed.logged_after(from, &drawn)?;
+        // Drawn, it wakes the lock's surfaces: they show the wallpaper
+        // (Nuit), no longer the plain dark.
+        let seen = background_until(&mut bed.hp, 0, |rgb| rgb != PLAIN_RGB)?;
+        assert_ne!(seen, PLAIN_RGB, "the lock never showed its picture");
+        let from = bed.mark();
+        unlock(&mut bed.hp)?;
+        bed.logged_after(from, &["the lock's wallpapers are let go"])?;
+    }
+    Ok(())
+}
+
+/// A picture wallpaper (`[wallpaper] picture = "…"`) shows on the lock
+/// under its veil, as the built-in does (lock.md "The background", #1035).
+#[test]
+fn a_picture_wallpaper_shows_under_the_veil() -> anyhow::Result<()> {
+    let pictures = tempfile::tempdir()?;
+    let red = pictures.path().join("red.png");
+    image::RgbaImage::from_pixel(64, 40, image::Rgba([200, 40, 40, 255])).save(&red)?;
+    let file = hocus_link::wallpaper::Picture::File(red.display().to_string());
+    let Some(mut bed) = Bed::start_configured(&["1280x800"], None, &["us"], |config| {
+        config.wallpaper.picture = file;
+    })?
+    else {
+        return Ok(());
+    };
+    let from = bed.mark();
+    bed.lock()?;
+    bed.logged_after(from, &["the lock's wallpaper is drawn", "red.png"])?;
+    // The red under the veil (5,7,12 at 45 %).
+    let veiled = |c: u8, v: u8| (f32::from(c) * 0.55 + f32::from(v) * 0.45).round() as i32;
+    let want = [veiled(200, 5), veiled(40, 7), veiled(40, 12)];
+    let near = |rgb: [u8; 3]| {
+        rgb.iter()
+            .zip(want)
+            .all(|(c, w)| (i32::from(*c) - w).abs() <= 4)
+    };
+    let seen = background_until(&mut bed.hp, 0, near)?;
+    assert!(near(seen), "the lock shows {seen:?}, not {want:?}");
+    Ok(())
+}
+
 /// Unlocked: the shell is told, its lock surfaces go, the desktop shows
 /// as it was, the focused window has the keyboard, the bar's clock draws
 /// again.
@@ -1036,6 +1133,100 @@ fn tab_goes_round_and_the_layout_switches_while_locked() -> anyhow::Result<()> {
     assert_eq!(focus(&hp), Some(LockFocus::Field));
     assert_eq!(hp.lock_typed(), Some(1));
     assert!(hp.state().locked());
+    Ok(())
+}
+
+/// Locking tells every window it is suspended, so that one drawing on a
+/// timer of its own when its frame callbacks stop coming may stop
+/// (#1022); unlocking wakes them.
+#[test]
+fn locking_suspends_the_windows_and_unlocking_wakes_them() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut hp = alone(&["1920x1080"], dir.path())?;
+    // The second smaller, over the first: neither covers the other whole.
+    let (_, one) = open_with(&mut hp, "test.one", (600, 400), false)?;
+    let (_, two) = open_with(&mut hp, "test.two", (500, 300), false)?;
+    common::at_rest(&mut hp)?;
+    anyhow::ensure!(
+        !one.is_suspended() && !two.is_suspended(),
+        "suspended before the lock: {:?} {:?}",
+        one.configured(),
+        two.configured()
+    );
+
+    hp.lock();
+    let told = hp.dispatch_until(WAIT, |_| one.is_suspended() && two.is_suspended())?;
+    anyhow::ensure!(
+        told,
+        "the lock suspended not every window: {:?} {:?}",
+        one.configured(),
+        two.configured()
+    );
+
+    unlock(&mut hp)?;
+    let woke = hp.dispatch_until(WAIT, |_| !one.is_suspended() && !two.is_suspended())?;
+    anyhow::ensure!(
+        woke,
+        "the unlock woke not every window: {:?} {:?}",
+        one.configured(),
+        two.configured()
+    );
+    Ok(())
+}
+
+/// A window whose state does not change gets no configure for it
+/// (#1022): one when the lock suspends it, none while it stays locked,
+/// one when the unlock wakes it; and none at all for a window on a
+/// desktop not shown, suspended before and after.
+#[test]
+fn a_window_suspended_once_is_configured_once() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut hp = alone(&["1920x1080"], dir.path())?;
+    chord(&mut hp, &[KEY_LEFTMETA, KEY_2]);
+    let (_, away) = open_with(&mut hp, "test.away", (500, 300), false)?;
+    chord(&mut hp, &[KEY_LEFTMETA, KEY_1]);
+    let left = hp.dispatch_until(WAIT, |_| away.is_suspended())?;
+    anyhow::ensure!(
+        left,
+        "the window left on desktop 2 was never suspended: {:?}",
+        away.configured()
+    );
+    let (_, shown) = open_with(&mut hp, "test.shown", (600, 400), false)?;
+    common::at_rest(&mut hp)?;
+    anyhow::ensure!(!shown.is_suspended(), "{:?}", shown.configured());
+    let (shown_before, away_before) = (shown.configured().len(), away.configured().len());
+
+    hp.lock();
+    let told = hp.dispatch_until(WAIT, |_| shown.is_suspended())?;
+    anyhow::ensure!(told, "never suspended: {:?}", shown.configured());
+    // Locked again, the pointer moving: the loop turns, nothing changes.
+    hp.lock();
+    hp.pointer_move(300.0, 300.0);
+    hp.pointer_move(900.0, 700.0);
+    common::at_rest(&mut hp)?;
+    // A while for a configure too many to come, if one were sent.
+    wait(&mut hp, Duration::from_millis(500))?;
+    assert_eq!(
+        shown.configured()[shown_before..],
+        [true],
+        "the lock's configures"
+    );
+
+    unlock(&mut hp)?;
+    let woke = hp.dispatch_until(WAIT, |_| !shown.is_suspended())?;
+    anyhow::ensure!(woke, "never woken: {:?}", shown.configured());
+    common::at_rest(&mut hp)?;
+    wait(&mut hp, Duration::from_millis(500))?;
+    assert_eq!(
+        shown.configured()[shown_before..],
+        [true, false],
+        "the lock's and the unlock's configures"
+    );
+    assert_eq!(
+        away.configured()[away_before..],
+        [] as [bool; 0],
+        "the window on desktop 2 was configured again"
+    );
     Ok(())
 }
 
