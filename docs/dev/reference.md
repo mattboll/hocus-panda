@@ -360,7 +360,10 @@ activatable (`common::private_bus`).
 for an agent of the configuration's `[[agents.mcp]]`, on the same control
 socket; its tests (`tests/mcp.rs`) run it beside them (`cargo programs`).
 Each agent gets a `wl_seat` of its own (`agent-NAME`), kept for the
-session and taken again by its next connection; it
+session and taken again by its next connection, and shown to every
+client but gamescope, which handles one seat only (`src/handlers/seat.rs`,
+known by its executable; `tests/gamescope.rs` stands in for it with a hard
+link). The MCP server
 reads applications' trees on the accessibility bus the session's bus
 names (none nested without `--session-bus`; tests give
 `Config::a11y_bus` a private bus with a fake registry,
