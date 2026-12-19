@@ -89,6 +89,7 @@ mod fireflies;
 mod footer;
 mod foreign;
 mod frame_cost;
+mod gamescope;
 mod garland;
 mod gestures;
 mod glass;

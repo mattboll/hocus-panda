@@ -549,6 +549,12 @@ pub struct ClientState {
     pub data_control: Option<String>,
     /// Its process, as its socket said when it connected.
     pub pid: Option<i32>,
+    /// Its process's executable, as `/proc/PID/exe` named it when it
+    /// connected: the program it is, for what only some programs get.
+    pub exe: Option<PathBuf>,
+    /// A program that handles one seat only (gamescope, #1053): it sees
+    /// the user's seat and no agent's.
+    pub one_seat: bool,
     /// Its connection, a copy of the compositor's end, looked at once it
     /// ends to say why (#965); closed then.
     pub peer: Mutex<Option<OwnedFd>>,
@@ -558,15 +564,38 @@ pub struct ClientState {
 }
 
 impl ClientState {
-    /// A client connected on `stream`: its process, and a copy of the
-    /// compositor's end to look at once it ends.
+    /// A client connected on `stream`: its process and its program, read
+    /// once (a `readlink` of `/proc`, nothing waited for), and a copy of
+    /// the compositor's end to look at once it ends.
     pub fn of(stream: &UnixStream) -> Self {
-        let pid = rustix::net::sockopt::socket_peercred(stream)
-            .ok()
-            .map(|cred| cred.pid.as_raw_nonzero().get());
+        let pid = match rustix::net::sockopt::socket_peercred(stream) {
+            Ok(cred) => Some(cred.pid.as_raw_nonzero().get()),
+            Err(err) => {
+                tracing::debug!(%err, "a client's credentials could not be read");
+                None
+            }
+        };
+        let exe = pid.and_then(|pid| match std::fs::read_link(format!("/proc/{pid}/exe")) {
+            Ok(exe) => Some(exe),
+            Err(err) => {
+                tracing::debug!(%err, pid, "a client's program could not be read");
+                None
+            }
+        });
+        let one_seat = exe
+            .as_deref()
+            .is_some_and(crate::handlers::handles_one_seat);
+        if one_seat {
+            tracing::info!(
+                pid,
+                "a client that handles one seat: no agent's seat shown to it"
+            );
+        }
         let peer = stream.try_clone().ok().map(OwnedFd::from);
         Self {
             pid,
+            exe,
+            one_seat,
             peer: Mutex::new(peer),
             ..Self::default()
         }
