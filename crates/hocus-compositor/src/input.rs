@@ -28,6 +28,7 @@ use crate::{
     grabs::{BTN_LEFT, BTN_RIGHT},
     handlers::layer_shell::Stand,
     model::{self, Edges, Mode, Seam, WindowId},
+    pointer_hold::Hold,
     shortcuts::{Action, Chord},
     switcher::{SwitchKey, is_modifier, switch_key},
 };
@@ -225,8 +226,15 @@ impl State {
         }
     }
 
-    /// A key by its keycode, from a device or a test.
+    /// A key by its keycode, from a device or a test; then a window that
+    /// holds the pointer lets go if the key took the keyboard or the
+    /// pointer from it (#1050).
     pub fn key(&mut self, code: smithay::input::keyboard::Keycode, state: KeyState, time: u32) {
+        self.key_to(code, state, time);
+        self.pointer_hold_follow();
+    }
+
+    fn key_to(&mut self, code: smithay::input::keyboard::Keycode, state: KeyState, time: u32) {
         // The power button, when logind left it to the desktop (6.10).
         if self.power_key(code.raw(), state == KeyState::Pressed) {
             return;
@@ -533,24 +541,54 @@ impl State {
     /// A mouse or touchpad: the pointer moves by the motion, and stays on
     /// the outputs.
     fn on_pointer_motion<I: InputBackend>(&mut self, event: &I::PointerMotionEvent) {
+        self.pointer_moved_by(
+            event.delta(),
+            event.delta_unaccel(),
+            event.time(),
+            event.time_msec(),
+        );
+    }
+
+    /// The pointer moved by `delta`, from a mouse or a touchpad, or a
+    /// test: unless a window holds it (#1050, `pointer_hold`).
+    pub fn pointer_moved_by(
+        &mut self,
+        delta: Point<f64, Logical>,
+        delta_unaccel: Point<f64, Logical>,
+        utime: u64,
+        time: u32,
+    ) {
+        let hold = self.pointer_hold();
         let Some(pointer) = self.seat.get_pointer() else {
             return;
         };
         self.pointer.placed = true;
         let from = pointer.current_location();
-        let to = self.onto_outputs(from, from + event.delta());
+        let mut to = self.onto_outputs(from, from + delta);
         // Games and 3D tools read the motion itself (relative-pointer).
         let focus = self.surface_under(from);
         pointer.relative_motion(
             self,
             focus,
             &RelativeMotionEvent {
-                delta: event.delta(),
-                delta_unaccel: event.delta_unaccel(),
-                utime: event.time(),
+                delta,
+                delta_unaccel,
+                utime,
             },
         );
-        self.pointer_motion(to, event.time_msec());
+        match hold {
+            Some(Hold::Locked) => {
+                pointer.frame(self);
+                return;
+            }
+            Some(Hold::Confined {
+                surface,
+                origin,
+                region,
+            }) => to = self.confined_motion(&surface, origin, region.as_ref(), from, to),
+            None => {}
+        }
+        self.pointer_motion(to, time);
     }
 
     /// A tablet, a VM's pointer, or the nested window's: its surface spans
@@ -603,6 +641,11 @@ impl State {
     /// a window's frame or its grip, no client sees it: the cursor shows
     /// what a press there does.
     pub fn pointer_motion(&mut self, location: Point<f64, Logical>, time: u32) {
+        self.pointer_motion_to(location, time);
+        self.pointer_hold_follow();
+    }
+
+    fn pointer_motion_to(&mut self, location: Point<f64, Logical>, time: u32) {
         // The magnifier's view follows (#424), locked too.
         self.magnifier_pointer(location);
         // Locked (7.1): to the lock's surface under it, nothing else.
@@ -901,6 +944,13 @@ impl State {
     /// moves it; a press away from an open menu closes it; a left press on
     /// a bar's edge switches its form.
     pub fn pointer_button(&mut self, button: u32, state: ButtonState, time: u32) {
+        self.pointer_button_to(button, state, time);
+        // A press may open a radial menu, or bring a window forward
+        // (#1050).
+        self.pointer_hold_follow();
+    }
+
+    fn pointer_button_to(&mut self, button: u32, state: ButtonState, time: u32) {
         let Some(pointer) = self.seat.get_pointer() else {
             return;
         };

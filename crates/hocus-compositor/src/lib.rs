@@ -78,6 +78,7 @@ mod pandas;
 mod panel;
 pub mod peek;
 mod perf;
+mod pointer_hold;
 mod popover;
 mod popups;
 mod presenter;

@@ -73,6 +73,10 @@ impl SeatHandler for State {
         self.clipboard_focus_changed();
         self.emoji_focus_changed(focused);
         self.magnifier_focus_changed(focused);
+        // A window holding the pointer lets go as the keyboard leaves it
+        // (#1050): once smithay let go of the seat's locks.
+        self.loop_handle
+            .insert_idle(|app| app.state.pointer_hold_follow());
     }
 }
 delegate_seat!(State);
