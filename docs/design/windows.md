@@ -202,6 +202,23 @@ sessions).
   `focus-right`, `focus-up`, `focus-down`) with no default key:
   `Super+Ctrl+←/→` switch desktops (section 12; the maintainer's decision
   on #323).
+- **A window that holds the pointer** (pointer-constraints,
+  `zwp_pointer_constraints_v1`; #1050, the maintainer's decision): a
+  game, gamescope or XWayland for a Windows game asks to lock the
+  pointer where it is (it then reads only its motion, relative-pointer)
+  or to confine it to a region of its window. The hold works while that
+  window has the keyboard and the pointer is over the region it gave;
+  it ends, and the pointer is free at once, as soon as the keyboard goes
+  elsewhere (Alt+Tab, `Super` and its shortcuts, a desktop switched, a
+  window that comes forward) or something of the desktop takes the
+  pointer (the overview, a radial menu, the lock screen, the
+  authentication dialog, the share's chooser). A hold the application
+  asked to keep (`persistent`) works again when its window has the
+  keyboard and the pointer comes over its region; a `oneshot` one is
+  gone. Released, a locked pointer goes to the position the application
+  hinted, if it is inside the window. Nothing shows: no notice, no
+  change of the cursor. Only the user's pointer is held; an agent's
+  pointer (mcp.md, "A seat of its own") never is.
 - The focused window's rim changes in 120 ms.
 
 ## 5. Opening and closing

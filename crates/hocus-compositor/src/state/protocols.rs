@@ -10,6 +10,7 @@ use smithay::{
         fractional_scale::FractionalScaleManagerState,
         keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitState,
         output::OutputManagerState,
+        pointer_constraints::PointerConstraintsState,
         pointer_gestures::PointerGesturesState,
         presentation::PresentationState,
         relative_pointer::RelativePointerManagerState,
@@ -54,6 +55,8 @@ pub struct Protocols {
     _cursor_shape: CursorShapeManagerState,
     _pointer_gestures: PointerGesturesState,
     _relative_pointer: RelativePointerManagerState,
+    /// Locked and confined pointers (#1050): games, gamescope, XWayland.
+    _pointer_constraints: PointerConstraintsState,
     /// Clients that take every key, the desktop's shortcuts with them
     /// (the Settings while they record one, 6.8).
     pub shortcuts_inhibit_state: KeyboardShortcutsInhibitState,
@@ -100,6 +103,7 @@ impl Protocols {
             _cursor_shape: CursorShapeManagerState::new::<State>(dh),
             _pointer_gestures: PointerGesturesState::new::<State>(dh),
             _relative_pointer: RelativePointerManagerState::new::<State>(dh),
+            _pointer_constraints: PointerConstraintsState::new::<State>(dh),
             shortcuts_inhibit_state: KeyboardShortcutsInhibitState::new::<State>(dh),
             data_control: crate::data_control::DataControl::new(dh, &primary_selection_state),
             // Its global made already: moved after the data control's
