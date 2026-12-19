@@ -757,6 +757,11 @@ impl State {
             return None;
         }
         let in_front = self.window_under(at);
+        // A fullscreen window that shows there hides every frame behind
+        // it: the band of a window it covers is not a band (#1048).
+        if in_front.is_some_and(|id| self.model.mode(id) == Mode::Fullscreen) {
+            return None;
+        }
         for id in self.model.stack().iter().rev().copied() {
             if self.model.is_minimized(id) || self.model.mode(id) == Mode::Fullscreen {
                 continue;
