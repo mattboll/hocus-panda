@@ -18,10 +18,7 @@
 //! secrets' rules), its application the allowed program's, not the window
 //! focused as it came.
 
-use std::{
-    os::unix::net::UnixStream,
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 
 use smithay::{
     reexports::{
@@ -82,29 +79,11 @@ impl Allowed {
     }
 }
 
-/// The application of the client at the other end of `stream`, if it is
-/// one of `allowed`.
-pub fn allowed_client(stream: &UnixStream, allowed: &[Allowed]) -> Option<String> {
-    if allowed.is_empty() {
-        return None;
-    }
-    let pid = match rustix::net::sockopt::socket_peercred(stream) {
-        Ok(cred) => cred.pid.as_raw_nonzero().get(),
-        Err(err) => {
-            tracing::debug!(%err, "a client's credentials could not be read");
-            return None;
-        }
-    };
-    let exe = match std::fs::read_link(format!("/proc/{pid}/exe")) {
-        Ok(exe) => exe,
-        Err(err) => {
-            tracing::debug!(%err, pid, "a client's program could not be read");
-            return None;
-        }
-    };
-    let found = allowed.iter().find(|a| a.is(&exe))?;
+/// The application of a client whose program is `exe`, if it is one of
+/// `allowed`.
+pub fn allowed_client(exe: &Path, allowed: &[Allowed]) -> Option<String> {
+    let found = allowed.iter().find(|a| a.is(exe))?;
     tracing::info!(
-        pid,
         exe = %exe.display(),
         "a client may read and set the clipboard (data control)"
     );

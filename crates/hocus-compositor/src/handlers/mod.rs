@@ -3,15 +3,17 @@
 mod compositor;
 pub mod layer_shell;
 mod protocols;
+mod seat;
 mod xdg_shell;
 mod xwayland;
 
+pub use seat::handles_one_seat;
 pub use xdg_shell::kde_server_side;
 
 use std::os::fd::OwnedFd;
 
 use smithay::{
-    delegate_data_device, delegate_output, delegate_primary_selection, delegate_seat,
+    delegate_data_device, delegate_output, delegate_primary_selection,
     input::{Seat, SeatHandler, SeatState, pointer::CursorImageStatus},
     reexports::wayland_server::{
         Resource,
@@ -75,7 +77,9 @@ impl SeatHandler for State {
         self.magnifier_focus_changed(focused);
     }
 }
-delegate_seat!(State);
+
+// The seat's protocol is delegated in `seat`, which decides who sees an
+// agent's seat (#1053).
 
 impl SelectionHandler for State {
     /// What the compositor offers itself (a text the shell copies, an item
