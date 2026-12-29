@@ -4,9 +4,12 @@
 use smithay::{
     backend::renderer::{
         ImportAll, ImportMem, Renderer, Texture,
-        element::{Kind, solid::SolidColorRenderElement},
+        element::{
+            AsRenderElements, Kind, solid::SolidColorRenderElement,
+            surface::WaylandSurfaceRenderElement,
+        },
     },
-    utils::{Point, Rectangle},
+    utils::{Point, Rectangle, Scale},
 };
 
 use super::{Frame, Look, OutputElement, OutputElements, PROTECTED};
@@ -294,6 +297,48 @@ impl State {
                 self.screen_light_around(renderer, output, visual, &mut windows);
             }
         }
+        // X11 menus and tooltips in front of every window.
+        windows.splice(0..0, self.x11_overlay_elements(renderer, frame));
         (windows, target)
+    }
+
+    /// X11 menus and tooltips (override-redirect windows) on `frame`'s
+    /// output, front first. They are in the space, where they take the
+    /// pointer, but no windows of the model: drawn apart, or a menu opened
+    /// took the clicks unseen (VLC, any Qt or GTK application on X11).
+    fn x11_overlay_elements<R>(&self, renderer: &mut R, frame: &Frame) -> Vec<OutputElement<R>>
+    where
+        R: Renderer + ImportAll + ImportMem,
+        R::TextureId: Send + Clone + Texture + 'static,
+    {
+        let mut out = Vec::new();
+        // The space lists its elements back to front.
+        for window in self.space.elements().rev() {
+            if !window
+                .x11_surface()
+                .is_some_and(|x11| x11.is_override_redirect())
+                || self.id_of(window).is_some()
+            {
+                continue;
+            }
+            let Some(location) = self.space.element_location(window) else {
+                continue;
+            };
+            let geometry = window.geometry();
+            if !frame.area.overlaps(Rectangle::new(location, geometry.size)) {
+                continue;
+            }
+            let at = (location - geometry.loc).to_f64() - frame.origin;
+            let surfaces: Vec<WaylandSurfaceRenderElement<R>> =
+                AsRenderElements::<R>::render_elements(
+                    window,
+                    renderer,
+                    at.to_physical_precise_round(frame.scale),
+                    Scale::from(frame.scale),
+                    1.0,
+                );
+            out.extend(surfaces.into_iter().map(OutputElements::Surface));
+        }
+        out
     }
 }
