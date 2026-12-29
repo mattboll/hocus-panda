@@ -53,6 +53,7 @@ not (
         | test(=scales::an_x11_window_on_the_screen_at_2_shows_at_its_size_enlarged)
         | test(=desktop_drop::an_x11_window_moved_by_its_client_let_go_on_a_tile_goes_there)
         | test(=memory::x11_windows_gone_leave_no_surface_behind)
+        | test(=x11_menus::an_x11_menu_is_drawn_over_its_window)
         | test(=unplug_clients::kitty_keeps_running_on_an_unplugged_screen)
         | test(=unplug_clients::foot_keeps_running_on_an_unplugged_screen)
         | test(=voice::the_call_hears_the_microphone_through_the_voice_and_it_is_read_only_meanwhile)
