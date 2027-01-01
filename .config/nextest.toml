@@ -57,6 +57,7 @@ not (
         | test(=unplug_clients::foot_keeps_running_on_an_unplugged_screen)
         | test(=voice::the_call_hears_the_microphone_through_the_voice_and_it_is_read_only_meanwhile)
         | test(=clipboard::a_copy_shows_with_its_application)
+        | test(=bar_live::hiding_the_meeting_takes_its_card_and_its_mark_away)
     ))
 )
 """

@@ -440,6 +440,39 @@ fn fullscreen_covers_the_output_and_comes_back() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Over a fullscreen window, where a window behind it has its resize band,
+/// the hover and the press are the fullscreen window's: nothing behind is
+/// resized (#1048, a game over a terminal).
+#[test]
+fn the_band_of_a_window_behind_a_fullscreen_one_takes_nothing() -> anyhow::Result<()> {
+    let mut hp = compositor()?;
+    let behind = open(&mut hp, "test.behind", (400, 300))?;
+    let (_, full) = open_showing(
+        &mut hp,
+        "test.full",
+        Shows::Pointing {
+            app_id: "test.full",
+            size: (600, 400),
+        },
+    )?;
+    full.commands.send(Command::Fullscreen(true))?;
+    wait_for_rect(&mut hp, "test.full", Rect::new(0, 0, 1920, 1080))?;
+    // Outside the right edge, where its band would be.
+    let (x, y) = (f64::from(behind.right() + 3), f64::from(behind.y + 100));
+    hp.pointer_move(x - 1.0, y);
+    hp.pointer_move(x, y);
+    wait(&mut hp, Duration::from_millis(120))?;
+    assert_eq!(hp.state().pointer.frame_cursor, None);
+    hp.button(BTN_LEFT, true);
+    hp.pointer_move(x + 50.0, y);
+    hp.button(BTN_LEFT, false);
+    let seen = pointed_until(&mut hp, &full, Pointed::Release)?;
+    assert!(seen.contains(&Pointed::Press), "{seen:?}");
+    wait(&mut hp, Duration::from_millis(120))?;
+    assert_eq!(rect_of(&hp, "test.behind"), Some(behind));
+    Ok(())
+}
+
 #[test]
 fn a_window_asking_for_fullscreen_before_its_first_frame_opens_fullscreen() -> anyhow::Result<()> {
     let mut hp = compositor()?;
