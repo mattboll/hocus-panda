@@ -196,6 +196,7 @@ mod window_opacity;
 mod window_rules;
 mod windows;
 mod windows_keys;
+mod x11_menus;
 
 /// A test file that is not a module here is not built, and its tests would
 /// be missed in silence (the crate's `autotests = false`).
