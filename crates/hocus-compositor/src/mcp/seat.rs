@@ -40,6 +40,11 @@ use smithay::{
 
 use crate::{State, config::McpAccess, focus::KeyboardFocus, model::WindowId};
 
+/// What an agent's seat's name starts with, the agent's name after it;
+/// the user's is `seat0`. A client that handles one seat only is not
+/// shown these (#1053).
+pub const AGENT_SEAT: &str = "agent-";
+
 /// Evdev codes are offset by 8 in XKB.
 const XKB_OFFSET: u32 = 8;
 /// A window no screen shows is driven this long after an agent acted on
@@ -199,10 +204,10 @@ impl State {
             options: (!names.options.is_empty()).then(|| names.options.clone()),
             ..XkbConfig::default()
         };
-        let mut name = format!("agent-{agent}");
+        let mut name = format!("{AGENT_SEAT}{agent}");
         while self.mcp.seats.list.iter().any(|s| s.seat.name() == name) {
             self.mcp.seats.next += 1;
-            name = format!("agent-{agent}-{}", self.mcp.seats.next + 1);
+            name = format!("{AGENT_SEAT}{agent}-{}", self.mcp.seats.next + 1);
         }
         let mut seat = self
             .protocols

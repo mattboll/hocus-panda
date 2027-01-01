@@ -49,13 +49,13 @@ pub fn insert(
             Generic::new(socket.listener, Interest::READ, Mode::Level),
             |_, listener, app| {
                 while let Some(stream) = listener.accept()? {
-                    let data_control = crate::data_control::allowed_client(
-                        &stream,
-                        &app.state.config.data_control,
-                    );
+                    let client = ClientState::of(&stream);
+                    let data_control = client.exe.as_deref().and_then(|exe| {
+                        crate::data_control::allowed_client(exe, &app.state.config.data_control)
+                    });
                     let client = ClientState {
                         data_control,
-                        ..ClientState::of(&stream)
+                        ..client
                     };
                     if let Err(err) = app
                         .state
