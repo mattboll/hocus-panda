@@ -1,14 +1,15 @@
 //! The smaller protocols applications expect: activation, fractional
 //! scale, presentation time, viewports, cursor shapes, touchpad gestures,
-//! relative pointer motion and keyboard shortcuts inhibited.
+//! relative pointer motion, locked and confined pointers, and keyboard
+//! shortcuts inhibited.
 
 use smithay::{
     delegate_cursor_shape, delegate_fractional_scale, delegate_keyboard_shortcuts_inhibit,
-    delegate_pointer_gestures, delegate_presentation, delegate_relative_pointer,
-    delegate_viewporter, delegate_xdg_activation,
-    input::Seat,
+    delegate_pointer_constraints, delegate_pointer_gestures, delegate_presentation,
+    delegate_relative_pointer, delegate_viewporter, delegate_xdg_activation,
+    input::{Seat, pointer::PointerHandle},
     reexports::wayland_server::protocol::{wl_seat::WlSeat, wl_surface::WlSurface},
-    utils::Serial,
+    utils::{Logical, Point, Serial},
     wayland::{
         compositor::with_states,
         fractional_scale::{FractionalScaleHandler, with_fractional_scale},
@@ -16,6 +17,7 @@ use smithay::{
             KeyboardShortcutsInhibitHandler, KeyboardShortcutsInhibitState,
             KeyboardShortcutsInhibitor, KeyboardShortcutsInhibitorSeat,
         },
+        pointer_constraints::PointerConstraintsHandler,
         seat::WaylandFocus,
         tablet_manager::TabletSeatHandler,
         xdg_activation::{
@@ -476,6 +478,29 @@ delegate_viewporter!(State);
 delegate_presentation!(State);
 delegate_pointer_gestures!(State);
 delegate_relative_pointer!(State);
+
+/// A window asks to hold the pointer (#1050, docs/design/windows.md §4):
+/// taken at once if it may, else when it may (`pointer_hold`).
+impl PointerConstraintsHandler for State {
+    fn new_constraint(&mut self, _: &WlSurface, pointer: &PointerHandle<Self>) {
+        // An agent's pointer is never held.
+        if self.seat.get_pointer().as_ref() != Some(pointer) {
+            return;
+        }
+        self.pointer_hold_follow();
+    }
+
+    /// Read when the lock is let go, not followed while it holds: the
+    /// cursor would jump under the user's eyes.
+    fn cursor_position_hint(
+        &mut self,
+        _: &WlSurface,
+        _: &PointerHandle<Self>,
+        _: Point<f64, Logical>,
+    ) {
+    }
+}
+delegate_pointer_constraints!(State);
 
 /// A client asking for every key (the Settings while they record a
 /// shortcut, 6.8) gets them at once: the desktop's shortcuts wait while

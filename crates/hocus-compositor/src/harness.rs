@@ -2161,16 +2161,19 @@ impl Headless {
     }
 
     /// Moves the pointer by (`dx`, `dy`), as a mouse does: it stays on the
-    /// outputs, sliding onto a screen beyond an edge no screen touches.
+    /// outputs, sliding onto a screen beyond an edge no screen touches;
+    /// applications see the motion itself (relative-pointer), and a
+    /// window holding the pointer keeps it (#1050).
     pub fn pointer_by(&mut self, dx: f64, dy: f64) {
-        let state = &self.app.state;
-        let from = state
-            .seat
-            .get_pointer()
-            .map(|p| p.current_location())
-            .unwrap_or_default();
-        let to = state.onto_outputs(from, from + Point::from((dx, dy)));
-        self.pointer_move(to.x, to.y);
+        let by = Point::from((dx, dy));
+        if !self.app.state.felt(crate::away::Felt::Motion(by)) {
+            return;
+        }
+        self.time += 10;
+        let time = self.time;
+        self.app
+            .state
+            .pointer_moved_by(by, by, u64::from(time) * 1000, time);
     }
 
     pub fn button(&mut self, button: u32, pressed: bool) {

@@ -113,8 +113,11 @@ fn the_protocols_of_the_base_are_offered() -> anyhow::Result<()> {
     })?;
     let seen = seen.context("the client never listed the globals")?;
     let has = |name: &str| seen.iter().any(|g| g.split(' ').next() == Some(name));
+    // gamescope's nested backend needs, among them, the subcompositor,
+    // relative pointer and pointer constraints, or does not start (#1050).
     for name in [
         "wl_compositor",
+        "wl_subcompositor",
         "wl_shm",
         "wl_seat",
         "wl_output",
@@ -133,6 +136,7 @@ fn the_protocols_of_the_base_are_offered() -> anyhow::Result<()> {
         "zwp_primary_selection_device_manager_v1",
         "zwp_pointer_gestures_v1",
         "zwp_relative_pointer_manager_v1",
+        "zwp_pointer_constraints_v1",
         "zwp_idle_inhibit_manager_v1",
         "ext_idle_notifier_v1",
     ] {

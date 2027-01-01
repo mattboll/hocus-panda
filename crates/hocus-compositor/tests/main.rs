@@ -125,6 +125,7 @@ mod panic_hook;
 mod perf;
 mod phone;
 mod pointer_focus;
+mod pointer_hold;
 mod polkit;
 mod popover;
 mod power;

@@ -64,6 +64,11 @@ use wayland_protocols::{
             zwp_idle_inhibit_manager_v1::ZwpIdleInhibitManagerV1,
             zwp_idle_inhibitor_v1::ZwpIdleInhibitorV1,
         },
+        pointer_constraints::zv1::client::{
+            zwp_confined_pointer_v1::{self, ZwpConfinedPointerV1},
+            zwp_locked_pointer_v1::{self, ZwpLockedPointerV1},
+            zwp_pointer_constraints_v1::{self, ZwpPointerConstraintsV1},
+        },
         text_input::zv3::client::{
             zwp_text_input_manager_v3::ZwpTextInputManagerV3,
             zwp_text_input_v3::{self, ZwpTextInputV3},
@@ -556,6 +561,19 @@ pub enum Command {
     },
     /// Exports its window through xdg-foreign: [`Event::Exported`].
     Export,
+    /// An acted client asks to hold seat `seat`'s pointer over its window
+    /// (pointer-constraints, #1050): locked, or confined; `persistent` or
+    /// oneshot; within `region` (x, y, width, height from its surface's
+    /// corner), or the whole surface; a locked one hinting `hint` as
+    /// where the pointer goes once let go. [`Seated::Held`] says when it
+    /// holds and when it lets go.
+    Hold {
+        seat: &'static str,
+        lock: bool,
+        persistent: bool,
+        region: Option<(i32, i32, i32, i32)>,
+        hint: Option<(f64, f64)>,
+    },
     /// Makes this many surfaces, each asking for a frame callback, and
     /// destroys each at once, as a menu or a bubble gone before its next
     /// frame.
@@ -681,6 +699,9 @@ pub enum Seated {
     Focus(bool),
     /// A key (its evdev code), pressed or released.
     Key(u32, bool),
+    /// Its pointer is held ([`Command::Hold`]: locked or confined), or
+    /// let go.
+    Held(bool),
 }
 
 /// An acted client's objects of a seat: its name, and whether its text
@@ -814,6 +835,7 @@ fn run_client(
         text_input: None,
         cursor_shapes: None,
         pointers: Vec::new(),
+        constraints: None,
         committing: None,
         ctrl: false,
         writing: false,
@@ -890,6 +912,9 @@ fn run_client(
                 .ok();
             client.cursor_shapes = globals
                 .bind::<WpCursorShapeManagerV1, _, _>(&qh, 1..=1, ())
+                .ok();
+            client.constraints = globals
+                .bind::<ZwpPointerConstraintsV1, _, _>(&qh, 1..=1, ())
                 .ok();
         }
         Some(Shows::Pointing { app_id, size }) => {
@@ -1154,6 +1179,25 @@ fn run_client(
                     }
                 }
                 (Command::Popup { anchor, size }, _) => client.open_tip(&qh, anchor, size),
+                (
+                    Command::Hold {
+                        seat,
+                        lock,
+                        persistent,
+                        region,
+                        hint,
+                    },
+                    Some(window),
+                ) => client.hold(
+                    &qh,
+                    window.wl_surface(),
+                    seat,
+                    lock,
+                    persistent,
+                    region,
+                    hint,
+                )?,
+                (Command::Hold { .. }, None) => {}
                 (Command::Close, _) => client.window = None,
                 (Command::Quit, _) => return Ok(()),
                 (Command::Stall(stalled), _) => {
@@ -1393,6 +1437,8 @@ struct Client {
     /// gave it.
     cursor_shapes: Option<WpCursorShapeManagerV1>,
     pointers: Vec<wl_pointer::WlPointer>,
+    /// An acted client's pointer constraints (#1050).
+    constraints: Option<ZwpPointerConstraintsV1>,
     committing: Option<String>,
     ctrl: bool,
     writing: bool,
@@ -2705,6 +2751,108 @@ pub fn last_json(path: &Path, marker: &str) -> Option<serde_json::Value> {
     let line = text.lines().rev().find(|l| l.contains(marker))?;
     let at = line.find(marker)? + marker.len() - 1;
     serde_json::from_str(&line[at..]).ok()
+}
+
+impl Client {
+    /// [`Command::Hold`].
+    #[allow(clippy::too_many_arguments)]
+    fn hold(
+        &self,
+        qh: &QueueHandle<Self>,
+        surface: &wl_surface::WlSurface,
+        seat: &str,
+        lock: bool,
+        persistent: bool,
+        region: Option<(i32, i32, i32, i32)>,
+        hint: Option<(f64, f64)>,
+    ) -> anyhow::Result<()> {
+        let constraints = self
+            .constraints
+            .as_ref()
+            .context("no zwp_pointer_constraints_v1")?;
+        let pointer = self
+            .pointers
+            .iter()
+            .find(|p| p.data::<OfSeat>().is_some_and(|of| of.name == seat))
+            .with_context(|| format!("no pointer of {seat}"))?;
+        let of = pointer.data::<OfSeat>().cloned().context("no seat")?;
+        let region = region
+            .map(|(x, y, w, h)| -> anyhow::Result<_> {
+                let region = smithay_client_toolkit::compositor::Region::new(&self.compositor)?;
+                region.add(x, y, w, h);
+                Ok(region)
+            })
+            .transpose()?;
+        let lifetime = if persistent {
+            zwp_pointer_constraints_v1::Lifetime::Persistent
+        } else {
+            zwp_pointer_constraints_v1::Lifetime::Oneshot
+        };
+        let wl_region = region.as_ref().map(|r| r.wl_region());
+        if lock {
+            let locked = constraints.lock_pointer(surface, pointer, wl_region, lifetime, qh, of);
+            if let Some((x, y)) = hint {
+                locked.set_cursor_position_hint(x, y);
+            }
+        } else {
+            constraints.confine_pointer(surface, pointer, wl_region, lifetime, qh, of);
+        }
+        // The hint is the surface's state, applied at its commit.
+        surface.commit();
+        Ok(())
+    }
+}
+
+impl Dispatch<ZwpPointerConstraintsV1, ()> for Client {
+    fn event(
+        _: &mut Self,
+        _: &ZwpPointerConstraintsV1,
+        _: <ZwpPointerConstraintsV1 as Proxy>::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<ZwpLockedPointerV1, OfSeat> for Client {
+    fn event(
+        client: &mut Self,
+        _: &ZwpLockedPointerV1,
+        event: zwp_locked_pointer_v1::Event,
+        of: &OfSeat,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let held = match event {
+            zwp_locked_pointer_v1::Event::Locked => true,
+            zwp_locked_pointer_v1::Event::Unlocked => false,
+            _ => return,
+        };
+        let _ = client
+            .events
+            .send(Event::OnSeat(of.name.clone(), Seated::Held(held)));
+    }
+}
+
+impl Dispatch<ZwpConfinedPointerV1, OfSeat> for Client {
+    fn event(
+        client: &mut Self,
+        _: &ZwpConfinedPointerV1,
+        event: zwp_confined_pointer_v1::Event,
+        of: &OfSeat,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let held = match event {
+            zwp_confined_pointer_v1::Event::Confined => true,
+            zwp_confined_pointer_v1::Event::Unconfined => false,
+            _ => return,
+        };
+        let _ = client
+            .events
+            .send(Event::OnSeat(of.name.clone(), Seated::Held(held)));
+    }
 }
 
 impl Dispatch<WpCursorShapeManagerV1, ()> for Client {

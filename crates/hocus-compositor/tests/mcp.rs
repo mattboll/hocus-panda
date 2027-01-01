@@ -792,6 +792,39 @@ fn a_click_lands_through_the_agents_seat_and_the_users_focus_stays() -> anyhow::
     Ok(())
 }
 
+/// A window that holds the pointer holds only the user's (#1050,
+/// docs/design/windows.md §4): asked of the agent's seat, its pointer
+/// still goes where the agent points.
+#[test]
+fn an_agents_pointer_is_never_held() -> anyhow::Result<()> {
+    let mut bed = bed_with(false, IN_APPS)?;
+    let (id, handle) = acted(&mut bed.hp, "acted", false)?;
+    handle.commands.send(common::Command::Hold {
+        seat: AGENT_SEAT,
+        lock: true,
+        persistent: true,
+        region: None,
+        hint: None,
+    })?;
+    let mut agent = mcp(&bed.hp, "Claude")?;
+    let mut got = Vec::new();
+    for (x, y) in [(40, 30), (120, 90)] {
+        let result = agent.tool(
+            &mut bed.hp,
+            "click",
+            json!({ "window": id, "x": x, "y": y, "intent": "Clique dans la fenêtre" }),
+        )?;
+        assert_eq!(result["isError"], false, "{result}");
+    }
+    let moved = bed.hp.dispatch_until(WAIT, |_| {
+        seated(&handle, AGENT_SEAT, &mut got);
+        got.contains(&common::Seated::Motion(120.0, 90.0))
+    })?;
+    anyhow::ensure!(moved, "the agent's pointer did not move: {got:?}");
+    assert!(!got.contains(&common::Seated::Held(true)), "{got:?}");
+    Ok(())
+}
+
 /// GTK, 3 and 4, takes only the seats there when it starts: the agent's
 /// seat is made as the compositor starts, before any application, so one
 /// started before the agent connects takes it (#1047).
