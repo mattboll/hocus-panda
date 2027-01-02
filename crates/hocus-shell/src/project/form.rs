@@ -104,7 +104,7 @@ const CHOSEN_RIM: Ink = Ink::Accent(0.6);
 const HOVER: Ink = Ink::Dark(rgba(255, 255, 255, 0.06));
 const CANCEL_FILL: Ink = Ink::Dark(rgba(255, 255, 255, 0.06));
 const CANCEL_RIM: Ink = Ink::Dark(rgba(255, 255, 255, 0.12));
-const ON_ACCENT: Ink = Ink::Fixed(rgb(0x0B1020));
+const ON_ACCENT: Ink = crate::theme::ON_ACCENT;
 
 /// What a widget asks.
 #[derive(Debug, Clone)]
