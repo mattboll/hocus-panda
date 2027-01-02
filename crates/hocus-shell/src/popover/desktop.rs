@@ -462,7 +462,7 @@ fn content<'a>(words: Words, shown: Option<&Source>, ui: &mut Ui) -> El<'a> {
                     content: mono.clone(),
                     position: rect.center(),
                     max_width: f32::INFINITY,
-                    color: iced::Color::from_rgb8(0x0B, 0x10, 0x20),
+                    color: crate::theme::Ink::Token(|t| t.on_accent).get(),
                     size: iced::Pixels(MONO),
                     line_height: iced::widget::text::LineHeight::Relative(1.0),
                     font: MANROPE_EXTRABOLD,

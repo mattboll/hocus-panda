@@ -433,7 +433,7 @@ fn check_box<'a>(
             f.stroke(
                 &path,
                 iced::widget::canvas::Stroke::default()
-                    .with_color(Color::from_rgb8(0x0B, 0x10, 0x20))
+                    .with_color(crate::theme::Ink::Token(|t| t.on_accent).get())
                     .with_width(2.0 * k)
                     .with_line_cap(iced::widget::canvas::LineCap::Round)
                     .with_line_join(iced::widget::canvas::LineJoin::Round),

@@ -328,7 +328,8 @@ fn the_accent_changes_the_bars_accent_colour() -> anyhow::Result<()> {
         "{FILE}\n[appearance]\naccent = \"rose\"\ntheme = \"light\"\n"
     ))?;
     bed.themed("light", "rose")?;
-    bed.until(at, |c| near(c, [0xE0, 0x7A, 0xB5]))?;
+    // On light the accent fills with its deep tone (#1046).
+    bed.until(at, |c| near(c, [0xAE, 0x4D, 0x87]))?;
     Ok(())
 }
 

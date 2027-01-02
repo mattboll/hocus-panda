@@ -4,7 +4,8 @@
 // blur_down.frag): smithay draws a picture into one twice its size, and
 // this program makes each pixel the weighted average of eight samples on
 // a diamond around it, the diagonal ones counting twice. The last pass
-// also saturates the colours, as CSS's saturate() does.
+// also saturates the colours, as CSS's saturate() does, and lightens them
+// to the floor.
 
 //_DEFINES_
 
@@ -34,6 +35,9 @@ uniform vec2 half_source;
 uniform float offset;
 // 1 for none; CSS's saturate() matrix around the luminance otherwise.
 uniform float saturation;
+// The light glass's floor (#1046): each pixel lightened to at least it,
+// channel by channel; black for none.
+uniform vec3 glass_floor;
 
 // The source's edge goes on beyond it (the texture itself may wrap).
 vec4 taken(vec2 at) {
@@ -53,5 +57,7 @@ void main() {
     vec4 c = sum / 12.0;
     float luma = dot(c.rgb, vec3(0.2126, 0.7152, 0.0722));
     c.rgb = clamp(mix(vec3(luma), c.rgb, saturation), 0.0, c.a);
+    // Premultiplied: the floor weighs as the pixel's opacity does.
+    c.rgb = max(c.rgb, glass_floor * c.a);
     gl_FragColor = c * alpha;
 }

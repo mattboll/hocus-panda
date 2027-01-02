@@ -35,7 +35,7 @@ pub(crate) use slider::{
 pub(crate) use text::{elide, elide_start, measure, measure_in, wrap, wrapped, zero_once};
 
 use crate::levels::{
-    draw::{ACCENT, FAINT, LINE, MANROPE, TEXT, VALUE, cell, rgb},
+    draw::{ACCENT, FAINT, LINE, MANROPE, VALUE, cell, rgb},
     model::Words,
 };
 use crate::theme::Ink;
@@ -147,6 +147,7 @@ pub(crate) fn background(f: &mut Frame, size: Size, glass: bool) {
             ..canvas::Stroke::default()
         },
     );
+    crate::theme::highlight(f, size.width, radius);
     crate::theme::corner_marks(
         f,
         Rectangle::new(Point::ORIGIN, size),
@@ -322,7 +323,7 @@ impl Switch {
                 KNOB_SHADOW.scale_alpha(share),
             );
         }
-        f.fill(&Path::circle(centre, KNOB / 2.0), TEXT.get());
+        crate::theme::knob(f, centre, KNOB / 2.0);
     }
 }
 

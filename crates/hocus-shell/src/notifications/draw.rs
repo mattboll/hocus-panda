@@ -540,6 +540,7 @@ fn draw_card(f: &mut Frame, shown: &Shown, lit: bool, glass: bool, now: Instant)
             ..Stroke::default()
         },
     );
+    crate::theme::highlight(f, size.width, RADIUS);
     // Givre's marks; an urgent bubble has its rim instead.
     if !critical {
         crate::theme::corner_marks(

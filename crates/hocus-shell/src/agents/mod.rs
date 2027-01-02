@@ -77,7 +77,8 @@ impl Tool {
 /// herdr's mark.
 pub const HERDR_MARK: (&str, Color) = ("H", rgb(0x8FB3FF));
 /// A mark's letter.
-pub const MARK_INK: Ink = Ink::Dark(rgb(0x0B1020));
+// On the tools' marks, their own colours in both themes (#1046 §5).
+pub const MARK_INK: Ink = Ink::Fixed(rgb(0x0B1020));
 
 /// The tools and the agents as last said.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
