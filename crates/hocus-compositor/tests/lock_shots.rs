@@ -106,7 +106,7 @@ fn screenshots_for_the_pull_request() -> anyhow::Result<()> {
     // Until the shell drew what the line holds on the form's screen.
     let shell_drew = |hp: &mut Headless, what: &str| -> anyhow::Result<()> {
         let came = hp.dispatch_until(WAIT, |_| {
-            String::from_utf8_lossy(&std::fs::read(&log).unwrap_or_default())
+            common::logged(&log)
                 .lines()
                 .rev()
                 .find(|l| l.contains("the lock is drawn") && l.contains("HEADLESS-1"))

@@ -851,8 +851,7 @@ fn the_grip_shows_on_hover_at_the_top_edge_and_a_drag_on_it_moves_the_window() -
 /// The window closed, and its program ended.
 fn closed(bed: &mut Bed, how: &str) -> anyhow::Result<()> {
     let log = bed.log.clone();
-    let ended =
-        |log: &Path| std::fs::read_to_string(log).is_ok_and(|t| t.contains("the Settings closed"));
+    let ended = |log: &Path| common::logged(log).contains("the Settings closed");
     let gone = bed.hp.dispatch_until(WAIT, |hp| {
         ended(&log)
             && !hp
@@ -933,13 +932,13 @@ fn the_window_goes_before_the_program_ends() -> anyhow::Result<()> {
     // The window gone while the program still tears down, in that order,
     // not within a time on the wall clock: a loaded machine takes longer
     // for both.
-    let ending = std::fs::read_to_string(&log)?;
+    let ending = common::logged(&log);
     assert!(
         !ending.contains("the Settings closed"),
         "the window stayed {window:?} after ✕, until the program ended"
     );
     let ended = bed.hp.dispatch_until(WAIT, |_| {
-        std::fs::read_to_string(&log).is_ok_and(|t| t.contains("the Settings closed"))
+        common::logged(&log).contains("the Settings closed")
     })?;
     let program = clicked.elapsed();
     anyhow::ensure!(ended, "the program did not end: {}", bed.plain());

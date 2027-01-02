@@ -120,8 +120,7 @@ impl Bed {
 
     /// What the shutter's programs were asked, a line each.
     fn sounds(&self) -> Vec<String> {
-        std::fs::read_to_string(self.at("sound.log"))
-            .unwrap_or_default()
+        common::logged(&self.at("sound.log"))
             .lines()
             .map(str::to_owned)
             .collect()
@@ -131,12 +130,7 @@ impl Bed {
     /// things.
     fn sounds_until(&mut self, n: usize) -> anyhow::Result<Vec<String>> {
         let log = self.at("sound.log");
-        let count = |log: &Path| {
-            std::fs::read_to_string(log)
-                .unwrap_or_default()
-                .lines()
-                .count()
-        };
+        let count = |log: &Path| common::logged(log).lines().count();
         let done = self.hp.dispatch_until(WAIT, |_| count(&log) >= n)?;
         anyhow::ensure!(done, "the shutter's programs heard {:?}", self.sounds());
         Ok(self.sounds())
