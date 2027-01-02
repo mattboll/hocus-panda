@@ -254,6 +254,12 @@ fn start(colour: [u8; 3], change: impl FnOnce(&mut Config)) -> anyhow::Result<Be
         ..Config::default()
     };
     config.keyboard.layouts = vec!["us".to_owned()];
+    // A picture of one colour has nobody in it: « Je reviens » would
+    // stand in for it after 10 s, which a loaded machine reaches in the
+    // middle of a test of something else, and the camera measures the
+    // light only on the frames it looks for the person in (#1060). Its
+    // own test turns it on.
+    config.camera.away = false;
     change(&mut config);
     let hp = Headless::start_with(
         HeadlessConfig {
@@ -975,7 +981,10 @@ impl Bed {
 /// back takes it away.
 #[test]
 fn je_reviens_shows_on_an_empty_picture_and_goes_as_someone_comes_back() -> anyhow::Result<()> {
-    let mut bed = start([205, 200, 192], |c| c.camera.lighting = false)?;
+    let mut bed = start([205, 200, 192], |c| {
+        c.camera.lighting = false;
+        c.camera.away = true;
+    })?;
     let reader = read(&bed.pipewire.socket)?;
     let room = bed.settled(&reader, 3)?;
     assert!(luma(room) > 150.0, "{room:?}");

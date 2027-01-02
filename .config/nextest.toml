@@ -56,7 +56,6 @@ not (
         | test(=x11_menus::an_x11_menu_is_drawn_over_its_window)
         | test(=unplug_clients::kitty_keeps_running_on_an_unplugged_screen)
         | test(=unplug_clients::foot_keeps_running_on_an_unplugged_screen)
-        | test(=camera::the_screen_light_follows_the_light_on_the_face)
     ))
 )
 """
