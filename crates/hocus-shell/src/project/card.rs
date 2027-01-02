@@ -1584,6 +1584,7 @@ impl<M> canvas::Program<M> for Tint {
                 .with_color(self.rim.get())
                 .with_width(BORDER),
         );
+        crate::theme::highlight(&mut f, size.width, self.radius);
         vec![f.into_geometry()]
     }
 }

@@ -1,4 +1,5 @@
-//! The themed themes, Givre (#740) and Matrix (#431), for the
+//! The themed themes, Givre (#740) and Matrix (#431), and the light one
+//! beside the dark (#1046), for the
 //! maintainer's eyes: the bar with its agents' pandas in their dress, the
 //! calendar open beside it, two bubbles (one with its actions, one
 //! urgent), a window and its rim, the radial menu, and the lock screen,
@@ -332,6 +333,16 @@ fn screenshots_of_matrix() -> anyhow::Result<()> {
         "phosphor",
         "\n[wallpaper]\npicture = \"rain\"\n",
     )
+}
+
+/// The light theme (#1046): its glass with its floor over the dark
+/// default wallpaper, the deep accent; and the dark one beside it, the
+/// reference.
+#[test]
+#[ignore = "screenshots for the maintainer: HOCUS_SHOTS=DIR"]
+fn screenshots_of_light() -> anyhow::Result<()> {
+    shots("light", "light", "green", "")?;
+    shots("dark", "dark", "green", "")
 }
 
 /// The shots of `theme` (with `accent`), named `NAME-…`.

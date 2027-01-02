@@ -30,6 +30,7 @@ use crate::{
 const FOG: Frost = Frost {
     reach: 36.0,
     saturation: 1.0,
+    floor: [0.0; 3],
 };
 /// The board's blurred picture is drawn 20 of its pixels (40 logical)
 /// beyond its edges: what it shows is scaled about its middle.

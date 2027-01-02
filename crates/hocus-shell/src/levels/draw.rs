@@ -137,9 +137,11 @@ pub(crate) const BOOSTED: Color = rgb(0xF5B44A);
 pub(crate) const NOTCH: Ink = Ink::Dark(Color::from_rgba8(255, 255, 255, 0.55));
 pub(crate) const NOTCH_WIDTH: f32 = 2.0;
 pub(crate) const NOTCH_OUT: f32 = 3.0;
-pub(crate) const BOLT: Ink = Ink::Dark(rgb(0x7EE0A0));
-/// The bolt's outline over a battery's fill.
-const BOLT_EDGE: Ink = Ink::Dark(rgb(0x0B1020));
+/// The battery's green, its level's as the gauges' (the same in both
+/// themes, #1046 §5), and the bolt's.
+pub(crate) const BOLT: Ink = Ink::Fixed(rgb(0x7EE0A0));
+/// The bolt's outline over a battery's fill, which stays as drawn.
+const BOLT_EDGE: Ink = Ink::Fixed(rgb(0x0B1020));
 /// The power profile's marks on the battery (#900): the power saver's
 /// leaf, performance's flame.
 const LEAF: Ink = Ink::Dark(rgb(0x7EE0A0));

@@ -190,7 +190,7 @@ impl State {
                         renderer,
                         &self.textures,
                         &shown.ids,
-                        shown.shadow(),
+                        shown.shadow(self.light_surfaces()),
                         geometry.to_f64(),
                         scale,
                         alpha,

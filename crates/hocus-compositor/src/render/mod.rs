@@ -1308,7 +1308,7 @@ impl State {
                 renderer,
                 &self.textures,
                 &shown.ids,
-                shown.shadow(),
+                shown.shadow(self.light_surfaces()),
                 geometry.to_f64(),
                 scale,
                 alpha,
@@ -1638,7 +1638,7 @@ impl State {
             &output.name(),
             region,
             scale,
-            crate::glass::Frost::BAR,
+            crate::glass::Frost::BAR.themed(self.theme_choice().tokens()),
             behind,
         )?;
         let pane: Rectangle<i32, Physical> = bar.to_physical_precise_round(scale);
@@ -1712,7 +1712,7 @@ impl State {
                 },
                 around.to_physical_precise_round(scale),
                 scale,
-                crate::glass::Frost::BAR,
+                crate::glass::Frost::BAR.themed(self.theme_choice().tokens()),
                 behind,
             ) else {
                 continue;

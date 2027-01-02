@@ -71,11 +71,12 @@ pub enum Ink {
     Token(fn(&Tokens) -> Rgba),
     /// Drawn for the dark theme; the light one reads it by rule.
     Dark(Color),
-    /// The accent's base, at this opacity.
+    /// The accent's fill (its base; on light its deep tone), at this
+    /// opacity.
     Accent(f32),
     /// Text in the accent.
     AccentText,
-    /// The accent's base lit, under the pointer.
+    /// The accent's fill lit, under the pointer.
     AccentLit,
 }
 
@@ -93,7 +94,7 @@ impl Ink {
                 _ => color(choice.reads(rgba(c))),
             },
             Self::Accent(alpha) => {
-                let [r, g, b] = choice.accent().base;
+                let [r, g, b] = choice.accent_fill();
                 Color::from_rgba8(r, g, b, alpha)
             }
             Self::AccentText => {
@@ -101,9 +102,8 @@ impl Ink {
                 Color::from_rgb8(r, g, b)
             }
             Self::AccentLit => {
-                let lit = |v: u8| v.saturating_add(((255 - u16::from(v)) / 9) as u8);
-                let [r, g, b] = choice.accent().base;
-                Color::from_rgb8(lit(r), lit(g), lit(b))
+                let [r, g, b] = choice.accent_lit();
+                Color::from_rgb8(r, g, b)
             }
         }
     }
@@ -149,10 +149,15 @@ mod tests {
             accent: Accent::Blue,
             ..Choice::default()
         };
-        assert_eq!(text.in_theme(light), Color::from_rgb8(0x14, 0x19, 0x26));
+        assert_eq!(text.in_theme(light), Color::from_rgb8(0x0E, 0x12, 0x1C));
+        // The accent fills deep on light, white on it (#1046).
         assert_eq!(
             Ink::Accent(1.0).in_theme(light),
-            Color::from_rgb8(0x5B, 0x8D, 0xEF)
+            Color::from_rgb8(0x3D, 0x6C, 0xCB)
+        );
+        assert_eq!(
+            Ink::Token(|t| t.on_accent).in_theme(light),
+            Color::from_rgb8(0xFF, 0xFF, 0xFF)
         );
         assert_eq!(
             Ink::AccentText.in_theme(light),
@@ -175,7 +180,7 @@ mod tests {
         );
         // A white veil reads as the ink, a little stronger.
         let veil = Ink::Dark(Color::from_rgba8(255, 255, 255, 0.08)).in_theme(light);
-        assert_eq!(veil.into_rgba8()[..3], [0x14, 0x19, 0x26]);
-        assert!((veil.a - 0.1).abs() < 0.01, "{veil:?}");
+        assert_eq!(veil.into_rgba8()[..3], [0x0E, 0x12, 0x1C]);
+        assert!((veil.a - 0.108).abs() < 0.01, "{veil:?}");
     }
 }

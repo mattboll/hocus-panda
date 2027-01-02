@@ -35,6 +35,7 @@ uniform vec2 half_source;
 uniform float offset;
 // Unused on the way down: the programs share their uniforms.
 uniform float saturation;
+uniform vec3 glass_floor;
 
 // The source's edge goes on beyond it (the texture itself may wrap).
 vec4 taken(vec2 at) {

@@ -741,7 +741,7 @@ pub fn mood_ink(look: Look) -> Color {
     colours(look).0
 }
 
-/// A row's tint and its word's colour. Under high contrast, no tint: the
+/// A row's word's colour and its tint. Under high contrast, no tint: the
 /// word in the state's colour at 7:1, and a bar on the row's left
 /// ([`CONTRAST_BAR`]).
 fn colours(look: Look) -> (Color, Color) {
@@ -756,6 +756,11 @@ fn colours(look: Look) -> (Color, Color) {
     };
     if crate::theme::contrast() && tint.a > 0.0 {
         return (Ink::Dark(word).get(), Color::TRANSPARENT);
+    }
+    if tint.a > 0.0 {
+        // A state's row, drawn for dark: on light its word darkened to
+        // read, its tint stronger (#1046 §6). The others are inks already.
+        return (Ink::Dark(word).get(), Ink::Dark(tint).get());
     }
     (word, tint)
 }

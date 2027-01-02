@@ -139,13 +139,15 @@ pub enum Accent {
     Phosphor,
 }
 
-/// An accent's three values: `base` fills the switches, the selection and
-/// the check; text in the accent is `on_dark` or `on_light`.
+/// An accent's values: `base` fills the switches, the selection and the
+/// check on dark, `deep` on light (white on it reads at 5:1, #1046); text
+/// in the accent is `on_dark` or `on_light`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct AccentColours {
     pub base: [u8; 3],
     pub on_dark: [u8; 3],
     pub on_light: [u8; 3],
+    pub deep: [u8; 3],
 }
 
 /// The default backdrop's hue lifted to the accents' lightness (Nuit, the
@@ -155,6 +157,7 @@ pub const BACKDROP_ACCENT: AccentColours = AccentColours {
     base: [0x7A, 0x96, 0xE0],
     on_dark: [0xA4, 0xB8, 0xF0],
     on_light: [0x3A, 0x58, 0xB0],
+    deep: DEEP_BACKDROP,
 };
 
 impl Default for AccentColours {
@@ -192,6 +195,7 @@ impl AccentColours {
             base,
             on_dark,
             on_light,
+            deep: deep_of(base),
         }
     }
 
@@ -310,37 +314,44 @@ impl Accent {
                 base: [0x6C, 0xC2, 0x87],
                 on_dark: [0x7E, 0xE0, 0xA0],
                 on_light: [0x2E, 0x7D, 0x4A],
+                deep: [0x24, 0x7F, 0x48],
             },
             Self::Blue => AccentColours {
                 base: [0x5B, 0x8D, 0xEF],
                 on_dark: [0x8F, 0xB3, 0xFF],
                 on_light: [0x2F, 0x5F, 0xC4],
+                deep: [0x3D, 0x6C, 0xCB],
             },
             Self::Violet => AccentColours {
                 base: [0x9B, 0x84, 0xF0],
                 on_dark: [0xC3, 0xB4, 0xFF],
                 on_light: [0x5B, 0x45, 0xB8],
+                deep: [0x77, 0x5E, 0xC6],
             },
             Self::Rose => AccentColours {
                 base: [0xE0, 0x7A, 0xB5],
                 on_dark: [0xF2, 0xA6, 0xD0],
                 on_light: [0xA8, 0x32, 0x6F],
+                deep: [0xAE, 0x4D, 0x87],
             },
             Self::Teal => AccentColours {
                 base: [0x3F, 0xB8, 0xAF],
                 on_dark: [0x7F, 0xD8, 0xD0],
                 on_light: [0x1D, 0x76, 0x6F],
+                deep: [0x05, 0x7D, 0x76],
             },
             Self::Wallpaper => BACKDROP_ACCENT,
             Self::Ice => AccentColours {
                 base: [0x7F, 0xD8, 0xFF],
                 on_dark: [0x7F, 0xD8, 0xFF],
                 on_light: [0x1F, 0x6E, 0x94],
+                deep: DEEP_ICE,
             },
             Self::Phosphor => AccentColours {
                 base: [0x00, 0xF0, 0x60],
                 on_dark: [0x00, 0xF0, 0x60],
                 on_light: [0x0B, 0x70, 0x34],
+                deep: DEEP_PHOSPHOR,
             },
         }
     }
@@ -433,6 +444,29 @@ impl Choice {
         }
     }
 
+    /// The accent's fill (a switch on, a ticked box, the current
+    /// desktop's ring): its base, or on light its deep tone, which carries
+    /// white ([`Tokens::on_accent`], #1046 §3).
+    pub fn accent_fill(self) -> [u8; 3] {
+        let colours = self.accent();
+        if self.scheme == Scheme::Light && !self.contrast {
+            colours.deep
+        } else {
+            colours.base
+        }
+    }
+
+    /// The accent's fill under the pointer: a ninth lighter, or on light
+    /// (its deep tone, under white) a ninth darker.
+    pub fn accent_lit(self) -> [u8; 3] {
+        let fill = self.accent_fill();
+        if self.scheme == Scheme::Light && !self.contrast {
+            fill.map(|v| v - v / 9)
+        } else {
+            fill.map(|v| v.saturating_add(((255 - u16::from(v)) / 9) as u8))
+        }
+    }
+
     /// Text in the accent, on this theme's backgrounds; under high
     /// contrast lifted (dark) or darkened (light) until it reads at 7:1 on
     /// every background of the theme (the keyboard's ring too).
@@ -448,6 +482,24 @@ impl Choice {
             text
         }
     }
+}
+
+/// What a glass surface of `tint` shows over `under`, the blurred
+/// backdrop's colour there (#1046 §4): `under` lightened to at least the
+/// `floor`, channel by channel, then the tint over it (straight alpha, as
+/// the shell and the compositor blend).
+pub fn glass_over(tint: Rgba, floor: Option<Rgba>, under: [u8; 3]) -> [u8; 3] {
+    let floored = match floor {
+        Some(f) => [under[0].max(f.r), under[1].max(f.g), under[2].max(f.b)],
+        None => under,
+    };
+    let a = f64::from(tint.a.clamp(0.0, 1.0));
+    let over = |t: u8, u: u8| (a * f64::from(t) + (1.0 - a) * f64::from(u)).round() as u8;
+    [
+        over(tint.r, floored[0]),
+        over(tint.g, floored[1]),
+        over(tint.b, floored[2]),
+    ]
 }
 
 /// Text's contrast under high contrast, and the borders' and controls'.
@@ -508,6 +560,9 @@ const fn rgba(r: u8, g: u8, b: u8, a: f32) -> Rgba {
     Rgba { r, g, b, a }
 }
 
+/// No colour: a highlight the theme does not draw.
+const CLEAR: Rgba = rgba(255, 255, 255, 0.0);
+
 /// The tokens, each with its value in each theme (bar.md §13).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Tokens {
@@ -560,6 +615,13 @@ pub struct Tokens {
     /// Every agent acting on the desktop (docs/design/mcp.md): its ring,
     /// its mark, its tag, its name.
     pub agent: Rgba,
+    /// The glass's floor (#1046): each pixel of the blurred backdrop
+    /// lightened to at least this grey before the tint, so that a light
+    /// glass reads over a dark wallpaper. `None`: the backdrop as blurred.
+    pub glass_floor: Option<Rgba>,
+    /// The frosted edge: 1 px inside a glass surface, along its top. Clear
+    /// where the rim is that edge already (the dark themes).
+    pub bar_highlight: Rgba,
 }
 
 pub const DARK: Tokens = Tokens {
@@ -594,40 +656,44 @@ pub const DARK: Tokens = Tokens {
     toast: hex(0x262C3C),
     on_accent: hex(0x0B1020),
     agent: hex(0xB69CFF),
+    glass_floor: None,
+    bar_highlight: CLEAR,
 };
 
 pub const LIGHT: Tokens = Tokens {
-    window: hex(0xF5F6F9),
-    sidebar: hex(0xE9ECF2),
-    text: hex(0x141926),
-    text2: hex(0x2A3142),
-    dim: hex(0x4A5466),
-    faint: hex(0x5C6678),
+    window: hex(0xF7F8FB),
+    sidebar: hex(0xEDF0F5),
+    text: hex(0x0E121C),
+    text2: hex(0x262D3C),
+    dim: hex(0x3F4858),
+    faint: hex(0x566072),
     card: hex(0xFFFFFF),
-    card_rim: rgba(20, 25, 38, 0.09),
-    divider: rgba(20, 25, 38, 0.08),
+    card_rim: rgba(14, 18, 28, 0.10),
+    divider: rgba(14, 18, 28, 0.09),
     control: hex(0xFFFFFF),
-    control_rim: rgba(20, 25, 38, 0.16),
+    control_rim: rgba(14, 18, 28, 0.20),
     menu: hex(0xFFFFFF),
-    switch_off: rgba(20, 25, 38, 0.22),
-    segmented: rgba(20, 25, 38, 0.06),
+    switch_off: rgba(14, 18, 28, 0.28),
+    segmented: rgba(14, 18, 28, 0.07),
     segment_chosen: hex(0xFFFFFF),
-    window_rim: rgba(20, 25, 38, 0.18),
-    high_contrast: hex(0x141926),
-    bar_top: rgba(245, 246, 249, 0.62),
-    bar_bottom: rgba(238, 240, 245, 0.70),
-    bar_opaque_top: hex(0xF3F4F8),
-    bar_opaque_bottom: hex(0xEEF0F5),
-    bar_border: rgba(20, 25, 38, 0.12),
-    popover_top: rgba(245, 246, 249, 0.84),
-    popover_bottom: rgba(238, 240, 245, 0.90),
-    popover_opaque_top: hex(0xF5F6F9),
-    popover_opaque_bottom: hex(0xEEF0F5),
-    over: hex(0x141926),
-    shadow: hex(0x0B1020),
+    window_rim: rgba(14, 18, 28, 0.20),
+    high_contrast: hex(0x0E121C),
+    bar_top: rgba(252, 252, 254, 0.62),
+    bar_bottom: rgba(246, 247, 250, 0.70),
+    bar_opaque_top: hex(0xF8F9FB),
+    bar_opaque_bottom: hex(0xF1F3F7),
+    bar_border: rgba(14, 18, 28, 0.12),
+    popover_top: rgba(252, 252, 254, 0.72),
+    popover_bottom: rgba(246, 247, 250, 0.80),
+    popover_opaque_top: hex(0xF8F9FB),
+    popover_opaque_bottom: hex(0xF1F3F7),
+    over: hex(0x0E121C),
+    shadow: hex(0x0E1430),
     toast: hex(0x262C3C),
-    on_accent: hex(0x0B1020),
+    on_accent: hex(0xFFFFFF),
     agent: hex(0x6B4FD6),
+    glass_floor: Some(hex(0xC9CED8)),
+    bar_highlight: rgba(255, 255, 255, 0.75),
 };
 
 /// Givre (#740, bar.md §13): night-blue glass, icy text and hairlines.
@@ -666,6 +732,8 @@ pub const FROST: Tokens = Tokens {
     toast: hex(0x262C3C),
     on_accent: hex(0x04111D),
     agent: hex(0xB69CFF),
+    glass_floor: None,
+    bar_highlight: CLEAR,
 };
 
 /// Givre's viewfinder corner marks: 10 px, 1.5 px thick, `#BFEFFF` at
@@ -715,6 +783,8 @@ pub const MATRIX: Tokens = Tokens {
     toast: hex(0x262C3C),
     on_accent: hex(0x001A0A),
     agent: hex(0xB69CFF),
+    glass_floor: None,
+    bar_highlight: CLEAR,
 };
 
 /// Matrix's green: its hairlines, the clock's colon, the code edge.
@@ -756,6 +826,8 @@ pub const DARK_CONTRAST: Tokens = Tokens {
     toast: hex(0x262C3C),
     on_accent: hex(0x0B1020),
     agent: hex(0xCDBBFF),
+    glass_floor: None,
+    bar_highlight: CLEAR,
 };
 
 /// The light theme under high contrast.
@@ -791,6 +863,8 @@ pub const LIGHT_CONTRAST: Tokens = Tokens {
     toast: hex(0x262C3C),
     on_accent: hex(0x0B1020),
     agent: hex(0x4A2DB5),
+    glass_floor: None,
+    bar_highlight: CLEAR,
 };
 
 /// How a colour drawn for the dark theme reads under high contrast in
@@ -887,16 +961,23 @@ const CONTRAST_PAIRS: &[([u8; 3], [u8; 3], [u8; 3])] = &[
 ];
 
 /// How a colour drawn for the dark theme reads on the light one, for the
-/// many colours the programs draw that are not one of the [`Tokens`]: the
-/// pairs below first (each dark token, and the bar's states as text), then
-/// by rule: a white at some opacity becomes the light theme's ink at a
-/// little more (the light backgrounds need more to show the same edge), a
-/// near-white becomes the text, a dark background a light one at the same
-/// opacity, a shadow lighter. Other colours (the gauges, the pandas, the
-/// states' fills) keep theirs.
+/// many colours the programs draw that are not one of the [`Tokens`]
+/// (#1046 §5): a colour keeps, on light, the reading it had on dark. The
+/// pairs below first (the dark tokens and backgrounds), then by rule:
+///
+/// - a white veil (a hover, a fill, a rim) becomes the ink at 1.35 times
+///   its opacity, the step it made on dark;
+/// - a shadow (black) the shadows' blue-black at 0.6 times;
+/// - a dark background the light window at its opacity;
+/// - a grey, or an opaque colour (a text, a mark, a fill), [`mirrored`];
+/// - a state's tint (a coloured veil under 30 %) its own colour at 1.6
+///   times, its rim (30 % and more) the colour mirrored.
+///
+/// What must stay as drawn (the gauges, the pandas, the badges' inks) is
+/// not read by rule: the programs draw it as it is.
 pub fn on_light(dark: Rgba) -> Rgba {
     let Rgba { r, g, b, a } = dark;
-    if let Some((_, light)) = PAIRS.iter().find(|(d, _)| *d == [r, g, b]) {
+    if let Some(light) = light_pair([r, g, b], a) {
         return Rgba {
             r: light[0],
             g: light[1],
@@ -905,49 +986,201 @@ pub fn on_light(dark: Rgba) -> Rgba {
         };
     }
     let (low, high) = (r.min(g).min(b), r.max(g).max(b));
-    let ink = LIGHT.text;
-    if low >= 0xC8 && high - low <= 0x28 {
-        if a < 1.0 {
-            return Rgba {
-                a: (a * 1.25).min(1.0),
-                ..ink
-            };
-        }
-        return ink;
+    let grey = high - low <= 0x28;
+    let with = |[r, g, b]: [u8; 3], a: f32| Rgba { r, g, b, a };
+    if grey && low >= 0xC8 && a < 1.0 {
+        return Rgba {
+            a: (a * VEIL).min(1.0),
+            ..LIGHT.over
+        };
     }
     if high == 0 {
-        return Rgba { a: a * 0.5, ..dark };
+        return Rgba {
+            a: a * 0.6,
+            ..LIGHT.shadow
+        };
     }
     if high <= 0x40 && high - low <= 0x20 {
         return Rgba { a, ..LIGHT.window };
     }
-    dark
+    if a >= 0.99 || grey {
+        return with(mirrored([r, g, b]), a);
+    }
+    if a < 0.3 {
+        return Rgba {
+            a: (a * 1.6).min(1.0),
+            ..dark
+        };
+    }
+    with(mirrored([r, g, b]), a)
 }
 
-/// Colours with a value of their own on light, by their dark one.
-const PAIRS: &[([u8; 3], [u8; 3])] = &[
-    // text, text.2, dim, faint
-    ([0xEE, 0xF1, 0xF6], [0x14, 0x19, 0x26]),
-    ([0xD5, 0xDB, 0xE5], [0x2A, 0x31, 0x42]),
-    ([0xA9, 0xB2, 0xC2], [0x4A, 0x54, 0x66]),
-    ([0x8C, 0x96, 0xA8], [0x5C, 0x66, 0x78]),
-    // the Settings' window, sidebar and menu
-    ([0x14, 0x19, 0x26], [0xF5, 0xF6, 0xF9]),
-    ([0x0F, 0x13, 0x1C], [0xE9, 0xEC, 0xF2]),
-    ([0x1F, 0x25, 0x34], [0xFF, 0xFF, 0xFF]),
-    // the bar's and popovers' backgrounds
-    ([22, 27, 42], [0xF3, 0xF4, 0xF8]),
-    ([14, 17, 28], [0xEE, 0xF0, 0xF5]),
-    // text and marks on an accent's fill stay dark
-    ([0x0B, 0x10, 0x20], [0x0B, 0x10, 0x20]),
-    // the states and accents as text, darkened to read on light
-    ([0x8F, 0xB3, 0xFF], [0x2F, 0x5F, 0xC4]),
-    ([0x7E, 0xE0, 0xA0], [0x2E, 0x7D, 0x4A]),
-    ([0xF5, 0xB4, 0x4A], [0x8F, 0x5E, 0x0A]),
-    ([0xF2, 0x94, 0x5B], [0xA8, 0x4A, 0x14]),
-    ([0xF7, 0xB9, 0x8A], [0xA0, 0x4C, 0x1C]),
-    ([0xFF, 0xE0, 0x8A], [0x86, 0x62, 0x08]),
-];
+/// How much more a white veil of the dark theme's weighs as the light
+/// one's ink: the same contrast step against its window (#1046 §2.4).
+pub const VEIL: f32 = 1.35;
+
+/// Colours with a value of their own on light, by their dark one and its
+/// opacity.
+fn light_pair(rgb: [u8; 3], a: f32) -> Option<[u8; 3]> {
+    let token = |t: Rgba| [t.r, t.g, t.b];
+    let glass = a < 1.0;
+    Some(match rgb {
+        // text, text.2, dim, faint
+        [0xEE, 0xF1, 0xF6] => token(LIGHT.text),
+        [0xD5, 0xDB, 0xE5] => token(LIGHT.text2),
+        [0xA9, 0xB2, 0xC2] => token(LIGHT.dim),
+        [0x8C, 0x96, 0xA8] => token(LIGHT.faint),
+        // the Settings' window, sidebar and menu
+        [0x14, 0x19, 0x26] => token(LIGHT.window),
+        [0x0F, 0x13, 0x1C] => token(LIGHT.sidebar),
+        [0x1F, 0x25, 0x34] => token(LIGHT.menu),
+        // the glass's tints, top and bottom; opaque, the fallback's
+        [22, 27, 42] if glass => token(LIGHT.bar_top),
+        [14, 17, 28] if glass => token(LIGHT.bar_bottom),
+        [22, 27, 42] => token(LIGHT.bar_opaque_top),
+        [14, 17, 28] => token(LIGHT.bar_opaque_bottom),
+        // text and marks on an accent's fill, which is deep on light
+        [0x0B, 0x10, 0x20] => token(LIGHT.on_accent),
+        _ => return None,
+    })
+}
+
+/// A colour of the dark theme's, as text or a mark, on light: a grey (its
+/// channels within `0x28`) the grey of its hue whose contrast on the light
+/// window is its contrast on the dark one; a colour its hue darkened in
+/// OKLab lightness until it reads at 5.4:1 on the light window, so that it
+/// still reads at 4.5:1 on the light bar over the darkest wallpaper.
+/// Computed once a colour, then kept.
+pub fn mirrored(rgb: [u8; 3]) -> [u8; 3] {
+    use std::{
+        collections::HashMap,
+        sync::{LazyLock, Mutex, PoisonError},
+    };
+    static KEPT: LazyLock<Mutex<HashMap<[u8; 3], [u8; 3]>>> =
+        LazyLock::new(|| Mutex::new(HashMap::new()));
+    if let Some(kept) = KEPT
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(&rgb)
+    {
+        return *kept;
+    }
+    let (low, high) = (rgb.iter().min(), rgb.iter().max());
+    let grey = matches!((low, high), (Some(l), Some(h)) if h - l <= 0x28);
+    let target = if grey {
+        contrast_rgb(rgb, DARK.window).min(17.0)
+    } else {
+        MIRRORED
+    };
+    let out = oklab::at_contrast(rgb, LIGHT.window, target, 0.15, 0.9);
+    KEPT.lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(rgb, out);
+    out
+}
+
+/// A coloured text's contrast on the light window, once mirrored.
+pub const MIRRORED: f64 = 5.4;
+
+/// The accent's deep tone on light: its hue at the OKLab lightness where
+/// white on it reads at 5:1 (#1046 §3).
+pub fn deep_of(base: [u8; 3]) -> [u8; 3] {
+    oklab::at_contrast(base, hex(0xFFFFFF), 5.0, 0.3, 0.8)
+}
+
+const DEEP_ICE: [u8; 3] = [0x0F, 0x78, 0x9C];
+const DEEP_PHOSPHOR: [u8; 3] = [0x0A, 0x81, 0x32];
+const DEEP_BACKDROP: [u8; 3] = [0x53, 0x6D, 0xB3];
+
+/// OKLab (Björn Ottosson's), for hues darkened at a constant hue.
+mod oklab {
+    use super::{Rgba, contrast_rgb};
+
+    fn linear(v: u8) -> f64 {
+        let v = f64::from(v) / 255.0;
+        if v <= 0.040_45 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    }
+
+    fn encoded(c: f64) -> u8 {
+        let c = c.clamp(0.0, 1.0);
+        let v = if c <= 0.003_130_8 {
+            12.92 * c
+        } else {
+            1.055 * c.powf(1.0 / 2.4) - 0.055
+        };
+        (255.0 * v).round() as u8
+    }
+
+    fn of(rgb: [u8; 3]) -> [f64; 3] {
+        let [r, g, b] = rgb.map(linear);
+        let l = (0.412_221_470_8 * r + 0.536_332_536_3 * g + 0.051_445_992_9 * b).cbrt();
+        let m = (0.211_903_498_2 * r + 0.680_699_545_1 * g + 0.107_396_956_6 * b).cbrt();
+        let s = (0.088_302_461_9 * r + 0.281_718_837_6 * g + 0.629_978_700_5 * b).cbrt();
+        [
+            0.210_454_255_3 * l + 0.793_617_785 * m - 0.004_072_046_8 * s,
+            1.977_998_495_1 * l - 2.428_592_205 * m + 0.450_593_709_9 * s,
+            0.025_904_037_1 * l + 0.782_771_766_2 * m - 0.808_675_766 * s,
+        ]
+    }
+
+    /// The colour at OKLab `[l, a, b]`, if sRGB holds it.
+    fn to_rgb([lightness, a, b]: [f64; 3]) -> Option<[u8; 3]> {
+        let l = (lightness + 0.396_337_777_4 * a + 0.215_803_757_3 * b).powi(3);
+        let m = (lightness - 0.105_561_345_8 * a - 0.063_854_172_8 * b).powi(3);
+        let s = (lightness - 0.089_484_177_5 * a - 1.291_485_548 * b).powi(3);
+        let rgb = [
+            4.076_741_662_1 * l - 3.307_711_591_3 * m + 0.230_969_929_2 * s,
+            -1.268_438_004_6 * l + 2.609_757_401_1 * m - 0.341_319_396_5 * s,
+            -0.004_196_086_3 * l - 0.703_418_614_7 * m + 1.707_614_701 * s,
+        ];
+        rgb.iter()
+            .all(|c| (-0.001..=1.001).contains(c))
+            .then(|| rgb.map(encoded))
+    }
+
+    /// `rgb`'s hue at OKLab lightness `lightness`, its chroma kept, reduced
+    /// only as far as sRGB needs.
+    fn with_lightness(rgb: [u8; 3], lightness: f64) -> [u8; 3] {
+        let [_, a, b] = of(rgb);
+        let mut k = 1.0;
+        while k > 0.0 {
+            if let Some(out) = to_rgb([lightness, a * k, b * k]) {
+                return out;
+            }
+            k -= 0.02;
+        }
+        to_rgb([lightness, 0.0, 0.0]).unwrap_or([0, 0, 0])
+    }
+
+    /// `rgb`'s hue, at the lightness between `low` and `high` where it
+    /// reads at `target` against `against` (lighter than every colour of
+    /// that range: the contrast falls as the lightness rises).
+    pub(super) fn at_contrast(
+        rgb: [u8; 3],
+        against: Rgba,
+        target: f64,
+        low: f64,
+        high: f64,
+    ) -> [u8; 3] {
+        let (mut low, mut high) = (low, high);
+        for _ in 0..32 {
+            let mid = (low + high) / 2.0;
+            if contrast_rgb(with_lightness(rgb, mid), against) > target {
+                low = mid;
+            } else {
+                high = mid;
+            }
+        }
+        // The nearer of the two ends to the target.
+        let (a, b) = (with_lightness(rgb, low), with_lightness(rgb, high));
+        let off = |c| (contrast_rgb(c, against) - target).abs();
+        if off(a) <= off(b) { a } else { b }
+    }
+}
 
 /// How a colour drawn for the dark theme reads in Givre, for the colours
 /// the shell draws that are not one of the [`Tokens`]: the pairs below
@@ -1106,14 +1339,186 @@ mod tests {
     #[test]
     fn the_dark_tokens_read_as_the_light_ones() {
         assert_eq!(on_light(DARK.text), LIGHT.text);
+        assert_eq!(on_light(DARK.text2), LIGHT.text2);
         assert_eq!(on_light(DARK.dim), LIGHT.dim);
+        assert_eq!(on_light(DARK.faint), LIGHT.faint);
         assert_eq!(on_light(DARK.window), LIGHT.window);
         assert_eq!(on_light(DARK.menu), LIGHT.menu);
+        assert_eq!(on_light(DARK.bar_opaque_top), LIGHT.bar_opaque_top);
+        assert_eq!(on_light(DARK.on_accent), LIGHT.on_accent);
+        // A glass tint of the dark theme's is the light glass's tint.
+        let tint = on_light(DARK.popover_top);
+        assert_eq!([tint.r, tint.g, tint.b], [0xFC, 0xFC, 0xFE]);
+        assert!((tint.a - DARK.popover_top.a).abs() < 1e-6);
+        // A white veil: the ink at 1.35 times.
         let rim = on_light(DARK.card_rim);
-        assert_eq!([rim.r, rim.g, rim.b], [0x14, 0x19, 0x26]);
-        assert!((rim.a - 0.0875).abs() < 1e-6, "{rim:?}");
-        // A gauge keeps its colour.
-        assert_eq!(on_light(hex(0x5B8DEF)), hex(0x5B8DEF));
+        assert_eq!([rim.r, rim.g, rim.b], [0x0E, 0x12, 0x1C]);
+        assert!((rim.a - 0.07 * VEIL).abs() < 1e-6, "{rim:?}");
+        // A shadow: the blue-black at 0.6 times.
+        let shade = on_light(rgba(0, 0, 0, 0.5));
+        assert_eq!([shade.r, shade.g, shade.b], [0x0E, 0x14, 0x30]);
+        assert!((shade.a - 0.3).abs() < 1e-6);
+        // A state's tint at 1.6 times, its rim the colour mirrored.
+        let amber = rgba(0xF5, 0xC4, 0x6E, 0.12);
+        let tint = on_light(amber);
+        assert_eq!([tint.r, tint.g, tint.b], [0xF5, 0xC4, 0x6E]);
+        assert!((tint.a - 0.192).abs() < 1e-6, "{tint:?}");
+        let rim = on_light(rgba(0xF5, 0xC4, 0x6E, 0.5));
+        assert_eq!([rim.r, rim.g, rim.b], mirrored([0xF5, 0xC4, 0x6E]));
+    }
+
+    /// The bar's and the popovers' backgrounds on light (#1046 §2): the
+    /// glass over the darkest wallpaper, over white, at both ends of its
+    /// gradient, and the opaque fallback.
+    fn light_backgrounds() -> Vec<Rgba> {
+        let mut all = vec![LIGHT.bar_opaque_top, LIGHT.bar_opaque_bottom];
+        for tint in [
+            LIGHT.bar_top,
+            LIGHT.bar_bottom,
+            LIGHT.popover_top,
+            LIGHT.popover_bottom,
+        ] {
+            for under in [[0x09, 0x0C, 0x16], [0xFF, 0xFF, 0xFF]] {
+                let [r, g, b] = glass_over(tint, LIGHT.glass_floor, under);
+                all.push(Rgba { r, g, b, a: 1.0 });
+            }
+        }
+        all
+    }
+
+    #[test]
+    fn light_text_reads_on_the_glass_whatever_the_wallpaper() {
+        for background in light_backgrounds() {
+            for (name, token, least) in [
+                ("text", LIGHT.text, 7.0),
+                ("text.2", LIGHT.text2, 7.0),
+                ("dim", LIGHT.dim, 7.0),
+                ("faint", LIGHT.faint, 4.5),
+            ] {
+                let got = contrast(token, background);
+                assert!(got >= least, "{name} on {background:?}: {got:.2}");
+            }
+        }
+        // The ramp keeps the dark theme's order on the bar over Nuit.
+        let [r, g, b] = glass_over(LIGHT.bar_top, LIGHT.glass_floor, [0x09, 0x0C, 0x16]);
+        let bar = Rgba { r, g, b, a: 1.0 };
+        let ramp = [LIGHT.text, LIGHT.text2, LIGHT.dim, LIGHT.faint].map(|t| contrast(t, bar));
+        assert!(ramp.windows(2).all(|w| w[0] > w[1] + 1.0), "{ramp:?}");
+    }
+
+    #[test]
+    fn the_floor_lightens_a_dark_backdrop_and_leaves_a_light_one() {
+        let floor = LIGHT.glass_floor.expect("the light glass has a floor");
+        let clear = Rgba { a: 0.0, ..floor };
+        // Under a clear tint the floor itself shows: black becomes it.
+        assert_eq!(
+            glass_over(clear, Some(floor), [0, 0, 0]),
+            [0xC9, 0xCE, 0xD8]
+        );
+        // Channel by channel: a glow brighter than it keeps its light.
+        assert_eq!(
+            glass_over(clear, Some(floor), [0x20, 0xE0, 0x40]),
+            [0xC9, 0xE0, 0xD8]
+        );
+        // A light picture passes unchanged.
+        assert_eq!(
+            glass_over(clear, Some(floor), [0xE9, 0xED, 0xF3]),
+            [0xE9, 0xED, 0xF3]
+        );
+        // The dark themes have none.
+        for tokens in [&DARK, &FROST, &MATRIX, &DARK_CONTRAST, &LIGHT_CONTRAST] {
+            assert_eq!(tokens.glass_floor, None);
+            assert_eq!(tokens.bar_highlight.a, 0.0);
+        }
+    }
+
+    #[test]
+    fn a_coloured_text_of_the_dark_theme_reads_on_the_light_bar() {
+        let [r, g, b] = glass_over(LIGHT.bar_top, LIGHT.glass_floor, [0x09, 0x0C, 0x16]);
+        let bar = Rgba { r, g, b, a: 1.0 };
+        for dark in [
+            0xF5C46E, 0xF7A77A, 0xB69CFF, 0xA9C4FF, 0xB9CEFF, 0xF07C7C, 0xF2545B, 0x6E9BF2,
+            0x7EE0A0, 0x8FB3FF, 0xF5B44A, 0xF2945B, 0x6CC287,
+        ] {
+            let light = on_light(hex(dark));
+            let got = contrast(light, bar);
+            assert!(got >= 4.5, "#{dark:06X} -> {light:?}: {got:.2}");
+        }
+        // The spec's values, to a unit a channel.
+        for (dark, spec) in [
+            (0xF5C46E, 0x875F00),
+            (0xF7A77A, 0x9B5326),
+            (0xB69CFF, 0x7156B2),
+            (0xA9C4FF, 0x4E659A),
+            (0xF07C7C, 0xAF4145),
+            (0x6E9BF2, 0x3B64B6),
+            (0x7EE0A0, 0x01763F),
+        ] {
+            let got = on_light(hex(dark));
+            let want = hex(spec);
+            let near = |a: u8, b: u8| a.abs_diff(b) <= 1;
+            assert!(
+                near(got.r, want.r) && near(got.g, want.g) && near(got.b, want.b),
+                "#{dark:06X}: {got:?}, the spec #{spec:06X}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_grey_keeps_its_contrast_on_light() {
+        for grey in [0xC9D0DC, 0x9AA3B4, 0x7C8698, 0x6A7384, 0x5C6576, 0xB0B8C6] {
+            let on_dark = contrast(hex(grey), DARK.window).min(17.0);
+            let light = on_light(hex(grey));
+            let on_light_window = contrast(light, LIGHT.window);
+            assert!(
+                (on_dark - on_light_window).abs() <= 0.2,
+                "#{grey:06X}: {on_dark:.2} on dark, {on_light_window:.2} on light"
+            );
+        }
+        assert_eq!(on_light(hex(0x7C8698)), hex(0x656F80));
+    }
+
+    #[test]
+    fn the_deep_accents_carry_white_on_light() {
+        let white = hex(0xFFFFFF);
+        let mut all: Vec<AccentColours> = Accent::ALL.into_iter().map(Accent::colours).collect();
+        // A few wallpapers' (Nuit's is the wallpaper accent's default).
+        all.extend(
+            [
+                [0xA9, 0xB8, 0xD0],
+                [0xF2, 0x94, 0x5B],
+                [0x3F, 0xA6, 0x6B],
+                [0xFF, 0xE0, 0x10],
+            ]
+            .map(AccentColours::lifted),
+        );
+        for colours in all {
+            let [r, g, b] = colours.deep;
+            let deep = Rgba { r, g, b, a: 1.0 };
+            assert!(contrast(white, deep) >= 4.5, "{colours:?}");
+            assert!(contrast(deep, LIGHT.window) >= 4.5, "{colours:?}");
+            // The constants are the rule's.
+            let rule = deep_of(colours.base);
+            assert!(
+                rule.iter()
+                    .zip(colours.deep)
+                    .all(|(a, b)| a.abs_diff(b) <= 1),
+                "{colours:?}: {rule:?}"
+            );
+        }
+        // Filled deep on light, with white on it; as it was elsewhere.
+        let light = Choice {
+            scheme: Scheme::Light,
+            ..Choice::default()
+        };
+        assert_eq!(light.accent_fill(), [0x24, 0x7F, 0x48]);
+        assert_eq!(light.tokens().on_accent, white);
+        assert_eq!(Choice::default().accent_fill(), [0x6C, 0xC2, 0x87]);
+        let contrast_light = Choice {
+            contrast: true,
+            ..light
+        };
+        assert_eq!(contrast_light.accent_fill(), [0x6C, 0xC2, 0x87]);
     }
 
     #[test]

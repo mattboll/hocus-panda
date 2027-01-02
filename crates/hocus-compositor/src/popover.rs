@@ -56,6 +56,19 @@ pub const SHADOW: ShadowStyle = ShadowStyle {
     radius: hocus_link::RADIUS,
 };
 
+/// On light (#1046 §4): `0 16px 40px` at 0.20, what separates a light
+/// popover from a light desktop without greying it.
+pub const LIGHT_SHADOW: ShadowStyle = ShadowStyle {
+    dx: 0.0,
+    dy: 16.0,
+    blur: 40.0,
+    alpha: 0.20,
+    radius: hocus_link::RADIUS,
+};
+
+/// The other popovers' shadows on light: as much lighter as the popover's.
+const LIGHT_WEIGHT: f32 = LIGHT_SHADOW.alpha / SHADOW.alpha;
+
 /// The emoji picker's: the mockup's `0 18px 50px rgba(0, 0, 0, 0.5)`,
 /// zoomed.
 pub const EMOJI_SHADOW: ShadowStyle = ShadowStyle {
@@ -177,18 +190,30 @@ fn look(opened: Duration, closing: Option<Duration>, now: Duration, motion: bool
 }
 
 impl Shown {
-    /// Its shadow, at the text size.
-    pub fn shadow(&self) -> ShadowStyle {
-        match self.kind {
-            Kind::Popover => SHADOW,
-            Kind::Emoji => EMOJI_SHADOW,
-            Kind::Actions => ACTIONS_SHADOW,
-            Kind::Project => ShadowStyle {
+    /// Its shadow, at the text size, on a light surface or a dark one.
+    pub fn shadow(&self, light: bool) -> ShadowStyle {
+        let style = match (self.kind, light) {
+            (Kind::Popover, false) => SHADOW,
+            (Kind::Popover, true) => LIGHT_SHADOW,
+            (Kind::Emoji, _) => EMOJI_SHADOW,
+            (Kind::Actions, false) => ACTIONS_SHADOW,
+            (Kind::Actions, true) => ShadowStyle {
+                radius: ACTIONS_RADIUS,
+                ..LIGHT_SHADOW
+            },
+            (Kind::Project, _) => ShadowStyle {
                 radius: self.mockup_radius(),
                 ..PROJECT_SHADOW
             },
-        }
-        .zoomed(self.zoom)
+        };
+        let style = match (self.kind, light) {
+            (Kind::Emoji | Kind::Project, true) => ShadowStyle {
+                alpha: style.alpha * LIGHT_WEIGHT,
+                ..style
+            },
+            _ => style,
+        };
+        style.zoomed(self.zoom)
     }
 
     /// Its corners' radius, at the text size.

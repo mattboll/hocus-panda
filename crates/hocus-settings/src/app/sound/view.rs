@@ -26,9 +26,11 @@ use crate::{
     sound as model,
 };
 
-/// The page's colours (bar.md §13's sound gauge, the mockup's).
-const GAUGE_FROM: Ink = Ink::Dark(rgb(0x5B8DEF));
-const AMBER: Ink = Ink::Dark(rgb(0xF5B44A));
+/// The page's colours (bar.md §13's sound gauge, the mockup's). The
+/// gauge's gradient and its peak are the same in both themes (#1046 §5).
+const GAUGE_FROM: Color = rgb(0x5B8DEF);
+const GAUGE_TO: Color = rgb(0x8FB3FF);
+const GAUGE_PEAK: Color = rgb(0xF5B44A);
 /// The microphone's, as the in-use sign's (5.12).
 const MIC: Ink = Ink::Dark(rgb(0xF5A35B));
 const CHECK: Ink = Ink::Accent(1.0);
@@ -462,9 +464,9 @@ impl App {
         for i in 0..SEGMENTS {
             let at = i as f32 / (SEGMENTS - 1) as f32;
             let color = if i >= SEGMENTS * 9 / 10 {
-                AMBER.get()
+                GAUGE_PEAK
             } else {
-                mix(GAUGE_FROM.get(), BLUE.get(), (at / 0.72).min(1.0))
+                mix(GAUGE_FROM, GAUGE_TO, (at / 0.72).min(1.0))
             };
             let fill = if i < lit {
                 color
@@ -557,8 +559,8 @@ impl App {
                     } else {
                         Background::Gradient(Gradient::Linear(
                             gradient::Linear::new(std::f32::consts::FRAC_PI_2)
-                                .add_stop(0.0, GAUGE_FROM.get())
-                                .add_stop(1.0, BLUE.get()),
+                                .add_stop(0.0, GAUGE_FROM)
+                                .add_stop(1.0, GAUGE_TO),
                         ))
                     },
                     Background::Color(crate::theme::ink(rgba(255, 255, 255, 0.12))),
