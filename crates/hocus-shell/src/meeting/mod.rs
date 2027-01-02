@@ -293,6 +293,9 @@ impl State {
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 
+/// Held by [`refresh`] from what it reads to what it keeps.
+static REFRESH: Mutex<()> = Mutex::new(());
+
 fn state<T>(with: impl FnOnce(&mut State) -> T) -> T {
     let mut state = STATE.lock().unwrap_or_else(PoisonError::into_inner);
     with(state.get_or_insert_with(State::default))
@@ -346,6 +349,11 @@ pub fn linked() {
 /// The card as the day and the clock say now: if it changed, its surfaces
 /// come, go or draw again, the groups under it move, the halo is told.
 pub fn refresh() {
+    // One refresh at a time, from reading the day to keeping its card: it
+    // is called on the day's thread and the loop's, and one that read the
+    // day before a change and kept its card after another had kept the new
+    // one put the old back until the next minute (#1052).
+    let one = REFRESH.lock().unwrap_or_else(PoisonError::into_inner);
     let now = crate::notifications::wall();
     // Hidden (`[panel] meeting`, 6.4): no card, as with nothing left.
     let card = card_of(&crate::day::snapshot(), &now).filter(|_| crate::column::groups().meeting);
@@ -372,6 +380,7 @@ pub fn refresh() {
         effects.extend(s.halo());
         true
     });
+    drop(one);
     tell_placed(placed);
     if !changed {
         return;
