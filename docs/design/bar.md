@@ -1065,6 +1065,8 @@ file changes.
 | control, its rim; menu | `rgba(255,255,255,0.06)`, `0.12`; `#1F2534` | `#FFFFFF`, `rgba(14,18,28,0.20)`; `#FFFFFF` |
 | switch off; segmented; chosen segment | `rgba(255,255,255,0.18)`; `0.05`; `0.13` | `rgba(14,18,28,0.28)`; `0.07`; `#FFFFFF` |
 | hovers and fills | white at their opacity | `#0E121C` at 1.35 times it |
+| popovers' shadow | `0 14px 40px` at 0.38 | `0 16px 40px` at 0.20, the emoji picker's and the projects' as much lighter |
+| a switch's or a slider's knob | `text` | `#FFFFFF`, a 1 px ring of the text at 0.16 |
 | the Settings' toast | `#262C3C` | `#262C3C` (dark in both) |
 | on the accent's fill | `#0B1020` | `#FFFFFF` |
 | `accent` | the accent's base (below) | its deep tone (below) |

@@ -370,7 +370,7 @@ impl Bed {
         let log = self.log.clone();
         let done = self
             .hp
-            .dispatch_until(WAIT, |_| plain(&log).contains(text))?;
+            .dispatch_until(WAIT, |_| common::logged(&log).contains(text))?;
         anyhow::ensure!(done, "the shell never logged {text:?}");
         Ok(())
     }
@@ -433,11 +433,6 @@ impl Bed {
         anyhow::ensure!(mini, "{:?}", self.hp.connections_surfaces());
         self.settle()
     }
-}
-
-/// What the shell logged, without its colours.
-fn plain(log: &Path) -> String {
-    common::logged(log)
 }
 
 fn orange((r, g, b): (u8, u8, u8)) -> bool {

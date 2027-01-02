@@ -509,7 +509,7 @@ impl State {
             .out
             .is_some_and(|o| matches!(o.what, What::Agent(out, _) if out == id))
         {
-            self.peek_back_fast(true);
+            self.peek_back_early();
         }
     }
 
@@ -523,7 +523,7 @@ impl State {
         }
         if open && self.peek.out.is_some_and(|o| o.back.is_none()) {
             tracing::debug!("the briefing opens: the panda goes back");
-            self.peek_back_fast(true);
+            self.peek_back_early();
         }
         // The new screens' offer that waited shows now, its 8 s (#931).
         if !open
@@ -547,18 +547,25 @@ impl State {
             && !self.halo.counts(id, concern(kind))
         {
             tracing::debug!(id, "the agent was dealt with: the panda goes back");
-            self.peek_back_fast(true);
+            self.peek_back_early();
         }
     }
 
-    /// The panda goes back in now; not shown yet, it is gone at once.
+    /// The panda goes back in now, its time up; not shown yet, it is gone
+    /// at once.
     fn peek_back(&mut self) {
-        self.peek_back_fast(false);
+        self.send_back(false);
     }
 
-    /// The same, `fast` when it goes before its time: a travelling panda
-    /// is told to go home, the shell moving it.
-    fn peek_back_fast(&mut self, fast: bool) {
+    /// The same before its time (clicked, its agent dealt with, the
+    /// briefing opening): a travelling panda's trip home is the fast one.
+    fn peek_back_early(&mut self) {
+        self.send_back(true);
+    }
+
+    /// The panda goes back, `fast` when early: a travelling panda is told
+    /// to go home, the shell moving it.
+    fn send_back(&mut self, fast: bool) {
         let now = self.now();
         let Some(out) = self.peek.out.filter(|o| o.back.is_none()) else {
             return;

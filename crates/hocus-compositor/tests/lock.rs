@@ -306,7 +306,6 @@ impl Bed {
     /// of `texts`.
     fn logged_after(&mut self, from: usize, texts: &[&str]) -> anyhow::Result<String> {
         let log = self.log.clone();
-        let read = |log: &Path| common::logged(log);
         let found = |all: &str| {
             all.get(from..)
                 .unwrap_or_default()
@@ -316,13 +315,13 @@ impl Bed {
         };
         let done = self
             .hp
-            .dispatch_until(WAIT, |_| found(&read(&log)).is_some())?;
+            .dispatch_until(WAIT, |_| found(&common::logged(&log)).is_some())?;
         anyhow::ensure!(
             done,
             "the shell never logged {texts:?}; it said:\n{}",
-            read(&log).get(from..).unwrap_or_default()
+            common::logged(&log).get(from..).unwrap_or_default()
         );
-        found(&read(&log)).context("gone")
+        found(&common::logged(&log)).context("gone")
     }
 
     /// Locks, and waits until the shell's lock shows on every screen.

@@ -457,16 +457,21 @@ impl Bed {
     }
 
     fn plain(&self) -> String {
-        plain(&self.log)
+        common::logged(&self.log)
     }
 
     /// Waits for the shell to log `text` after `from`: the line.
     fn logged_after(&mut self, from: usize, text: &str) -> anyhow::Result<String> {
         let log = self.log.clone();
         let done = self.hp.dispatch_until(WAIT, |_| {
-            plain(&log).get(from..).is_some_and(|l| l.contains(text))
+            common::logged(&log)
+                .get(from..)
+                .is_some_and(|l| l.contains(text))
         })?;
-        let after = plain(&log).get(from..).unwrap_or_default().to_owned();
+        let after = common::logged(&log)
+            .get(from..)
+            .unwrap_or_default()
+            .to_owned();
         anyhow::ensure!(done, "the shell never logged {text:?}; it logged:\n{after}");
         Ok(after
             .lines()
@@ -820,11 +825,6 @@ fn near(a: [u8; 3], b: [u8; 3]) -> bool {
     a.iter().zip(b).all(|(x, y)| x.abs_diff(y) <= 24)
 }
 
-/// The shell's log, without its colours' escape sequences.
-fn plain(log: &Path) -> String {
-    common::logged(log)
-}
-
 #[test]
 fn an_item_registers_and_its_icon_shows_in_both_forms() -> anyhow::Result<()> {
     let Some(mut bed) = Bed::start(FormChoice::Full)? else {
@@ -1084,7 +1084,9 @@ fn shows_names(bed: &mut Bed, from: usize, bar: &str, names: &[&str]) -> anyhow:
             && names.iter().all(|n| line.contains(&format!("{n}@")))
     };
     let done = bed.hp.dispatch_until(WAIT, |_| {
-        plain(&log).get(from..).is_some_and(|l| l.lines().any(said))
+        common::logged(&log)
+            .get(from..)
+            .is_some_and(|l| l.lines().any(said))
     })?;
     anyhow::ensure!(
         done,

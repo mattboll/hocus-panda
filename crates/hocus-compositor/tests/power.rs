@@ -257,7 +257,7 @@ impl Bed {
         let log = self.log.clone();
         let done = self
             .hp
-            .dispatch_until(WAIT, |_| plain(&log).contains(text))?;
+            .dispatch_until(WAIT, |_| common::logged(&log).contains(text))?;
         anyhow::ensure!(done, "the shell never logged {text:?}");
         Ok(())
     }
@@ -331,7 +331,7 @@ impl Bed {
 fn bar_not_drawn(bed: &Bed, bars: u64) {
     let drawn = bed.hp.bar_commits();
     if drawn != bars {
-        let keys: Vec<String> = plain(&bed.log)
+        let keys: Vec<String> = common::logged(&bed.log)
             .lines()
             .filter(|l| l.contains("hocuspanda_shell::keys"))
             .map(str::to_owned)
@@ -341,11 +341,6 @@ fn bar_not_drawn(bed: &Bed, bars: u64) {
             keys.join("\n")
         );
     }
-}
-
-/// What the shell logged, without its colours.
-fn plain(log: &Path) -> String {
-    common::logged(log)
 }
 
 fn green((r, g, b): (u8, u8, u8)) -> bool {

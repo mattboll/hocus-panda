@@ -477,6 +477,8 @@ pub const FAINT: Ink = Ink::Token(|t| t.faint);
 /// `accent`, and as text.
 pub const ACCENT: Ink = Ink::Accent(1.0);
 pub const ACCENT_TEXT: Ink = Ink::AccentText;
+/// Text and marks on the accent's fill.
+pub const ON_ACCENT: Ink = Ink::Token(|t| t.on_accent);
 /// Text selected: the accent behind it, as the Settings' fields select.
 // The text field's (`crate::field`), which has no user until #771.
 #[allow(dead_code)]
