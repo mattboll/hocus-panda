@@ -359,20 +359,37 @@ impl Bed {
     }
 }
 
-/// The lag of `heard` after `tape`'s start, up to `most`: where their
-/// correlation over a second is largest.
-fn lag(tape: &[f32], heard: &[f32], most: usize) -> usize {
-    let window = &tape[..RATE];
-    let corr = |lag: usize| -> f32 {
-        window
-            .iter()
-            .zip(&heard[lag..])
-            .map(|(a, b)| a * b)
-            .sum::<f32>()
-    };
-    (0..most)
-        .max_by(|&a, &b| corr(a).total_cmp(&corr(b)))
-        .unwrap_or(0)
+/// The lag of `heard` after `tape` from `from` on, if it has one there:
+/// at the first tenth of a second of the tape there on that is what was
+/// heard somewhere within half a second either way (1 - ρ² a tenth or
+/// less; chance places a tenth of a second of speech nowhere that near).
+/// Not where the correlation over the tape's first second is largest: on
+/// a loaded machine the graph loses quanta within it (2,700 samples once,
+/// #1044), so that no lag holds for all of it, and a loud place far off
+/// won (0.7 s).
+fn lag(tape: &[f32], heard: &[f32], from: usize) -> Option<isize> {
+    let energy = |x: &[f32]| x.iter().map(|v| v * v).sum::<f32>();
+    let len = RATE / 10;
+    let rest = tape.get(from..)?;
+    let speaks = 0.1 * energy(rest) * len as f32 / rest.len().max(1) as f32;
+    (from..tape.len().saturating_sub(len))
+        .step_by(len)
+        .filter(|t| energy(&tape[*t..t + len]) > speaks)
+        .find_map(|t| {
+            let window = &tape[t..t + len];
+            let apart = |lag: isize| -> Option<f32> {
+                let h = usize::try_from(t as isize + lag).ok()?;
+                let h = heard.get(h..h + len)?;
+                let c: f32 = window.iter().zip(h).map(|(a, b)| a * b).sum();
+                Some(1.0 - c * c.abs() / (energy(window) * energy(h)).max(1e-12))
+            };
+            let half = RATE as isize / 2;
+            (-half..=half)
+                .filter_map(|l| apart(l).map(|d| (d, l)))
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+                .filter(|(d, _)| *d <= 0.1)
+                .map(|(_, l)| l)
+        })
 }
 
 /// A run of samples that places what was heard in the tape: 64 (1.3 ms).
@@ -426,23 +443,40 @@ fn as_it_was(tape: &[f32], heard: &[f32], at: usize) -> (f32, usize, usize) {
     (worst, same, moved)
 }
 
-/// `heard` along `tape[from..]`, 50 ms at a time, each window at the lag
-/// the one before had; where the voice speaks and what is heard there is
-/// not the tape's (scaled: 1 - ρ² over a tenth), at the lag within a
-/// quarter of a second either way where it is the most, if that is half
-/// as far or less (a voice's period may be near a quantum's). A window
-/// of the silence the voice said for quanta it was not given (a run of
-/// zeros where the tape speaks) is left out, and so are the two around a
-/// move, which the voice made of a reading cut ([`as_it_was`], #880). Where
-/// the windows kept start in the tape, what was heard of them in a row,
-/// and how many times the lag moved.
-fn follow(tape: &[f32], heard: &[f32], lag: usize, from: usize) -> (Vec<usize>, Vec<f32>, usize) {
-    const NEAR: isize = RATE as isize / 4;
+/// What the graph loses or adds at a time, on a machine too busy to run
+/// it in time: a quantum, 256 samples (the streams' `node.latency`).
+const QUANTUM: isize = 256;
+
+/// `heard` along `tape[from..]`, 50 ms at a time: where the windows kept
+/// start in the tape, what was heard of them in a row, and how many times
+/// the lag moved.
+///
+/// Each window is read at the lag the one before had. Where the voice
+/// speaks and what is heard there is not the tape's (scaled: 1 - ρ² over
+/// a tenth), the lag moves by a whole number of quanta either way, 24 at
+/// most (128 ms), to where it is the tape's (a tenth or less) and half as
+/// far or less: a graph that ran the microphone's node and not the
+/// voice's loses that quantum, and one that ran the source's and not the
+/// microphone's says a quantum of silence; nothing else moves it, and a
+/// place that matches a window anywhere else is chance (a voiced window
+/// matches some place in a quarter of a second at 0.2 to 0.4, #1044).
+/// Left out: a window that is the tape's at no lag near (over a half),
+/// the windows not the tape's just before a move (the voice made them of
+/// a reading cut there, #880), and one where the voice said silence for
+/// quanta it was not given (a run of zeros where the tape speaks).
+fn follow(
+    tape: &[f32],
+    heard: &[f32],
+    mut lag: isize,
+    from: usize,
+) -> (Vec<usize>, Vec<f32>, usize) {
+    const MOST_MOVED: isize = 24;
     let energy = |x: &[f32]| x.iter().map(|v| v * v).sum::<f32>();
     let rest = tape.get(from..).unwrap_or_default();
     let speaks = 0.1 * energy(rest) * WINDOW as f32 / rest.len().max(1) as f32;
-    let (mut lag, mut moved) = (lag as isize, 0);
-    let (mut kept_at, mut heard_out) = (Vec::new(), Vec::new());
+    let mut moved = 0;
+    // The windows kept: where, at what lag, and how far from the tape.
+    let mut kept: Vec<(usize, isize, f32)> = Vec::new();
     let mut t = from;
     while t + WINDOW <= tape.len() {
         let window = &tape[t..t + WINDOW];
@@ -456,28 +490,27 @@ fn follow(tape: &[f32], heard: &[f32], lag: usize, from: usize) -> (Vec<usize>, 
                 1.0 - c * c.abs() / (energy(window) * energy(w)).max(1e-12)
             })
         };
-        let Some(kept) = apart(lag) else {
+        let Some(mut d) = apart(lag) else {
             break;
         };
         let speaking = energy(window) > speaks;
-        if speaking && kept > 0.1 {
-            let was = lag;
-            let mut best = 0.5 * kept;
-            for l in was - NEAR..=was + NEAR {
-                if let Some(d) = apart(l)
-                    && d < best
-                {
-                    (best, lag) = (d, l);
-                }
-            }
-            if lag != was {
+        if speaking && d > 0.1 {
+            let best = (-MOST_MOVED..=MOST_MOVED)
+                .filter(|k| *k != 0)
+                .filter_map(|k| apart(lag + k * QUANTUM).map(|d| (d, lag + k * QUANTUM)))
+                .min_by(|a, b| a.0.total_cmp(&b.0));
+            if let Some((best, there)) = best
+                && best <= 0.1
+                && best <= 0.5 * d
+            {
+                (d, lag) = (best, there);
                 moved += 1;
-                // The quanta lost were between this window and the one
-                // before: the voice made both of a reading cut there.
-                if kept_at.last() == Some(&(t - WINDOW)) {
-                    kept_at.pop();
-                    heard_out.truncate(heard_out.len() - WINDOW);
+                // Those not the tape's since the last that was: the voice
+                // made them of the reading cut.
+                while kept.last().is_some_and(|(_, _, d)| *d > 0.1) {
+                    kept.pop();
                 }
+            } else if d > 0.5 {
                 t += WINDOW;
                 continue;
             }
@@ -485,12 +518,18 @@ fn follow(tape: &[f32], heard: &[f32], lag: usize, from: usize) -> (Vec<usize>, 
         let w = at(lag).unwrap_or_default();
         let gap = w.windows(RUN).any(|r| r.iter().all(|v| *v == 0.0));
         if !(speaking && gap) {
-            kept_at.push(t);
-            heard_out.extend_from_slice(w);
+            kept.push((t, lag, if speaking { d } else { 0.0 }));
         }
         t += WINDOW;
     }
-    (kept_at, heard_out, moved)
+    let heard_out = kept
+        .iter()
+        .flat_map(|(t, l, _)| {
+            let h = (*t as isize + l) as usize;
+            heard[h..h + WINDOW].iter().copied()
+        })
+        .collect();
+    (kept.iter().map(|(t, _, _)| *t).collect(), heard_out, moved)
 }
 
 /// The fundamental `x` holds, hertz: the median of [`pitch`] over its
@@ -684,7 +723,8 @@ fn the_call_hears_the_microphone_through_the_voice_and_it_is_read_only_meanwhile
     let hiss = noise(speech.len(), rms(&speech) * 10f32.powf(-5.0 / 20.0));
     let noisy: Vec<f32> = speech.iter().zip(&hiss).map(|(s, n)| s + n).collect();
     let heard = bed.hear(&call, Voice::Quiet, noisy.clone(), 3.0)?;
-    let at = lag(&speech, &heard, RATE);
+    let at = lag(&speech, &heard, RATE)
+        .ok_or_else(|| anyhow::anyhow!("Sans bruit: nothing heard is the tape's"))?;
     let (kept, heard, moved) = follow(&speech, &heard, at, RATE);
     anyhow::ensure!(heard.len() >= RATE, "{} samples followed", heard.len());
     // The same windows of the tape, and of the noisy reading.

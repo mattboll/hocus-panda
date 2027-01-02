@@ -123,3 +123,61 @@ fn the_glass_shows_a_dragged_window_where_it_is() -> anyhow::Result<()> {
     }
     Ok(())
 }
+
+/// The light glass's floor (#1046 §4, §8): under the bar, a dark
+/// background reads at least the floor's grey (`#C9CED8`), each channel;
+/// a white one passes unchanged; the dark theme has no floor. The clear
+/// surface stands for the shell's, so the glass shows alone.
+#[test]
+fn the_light_glass_lightens_a_dark_backdrop_to_its_floor() -> anyhow::Result<()> {
+    use hocus_link::{theme::Scheme, wallpaper::Picture};
+    let floor = [0xC9, 0xCE, 0xD8];
+    // The theme, the background (None: the plain dark one), what the
+    // glass's middle must read.
+    let cases: [(Scheme, Option<[u8; 3]>, &str); 3] = [
+        (Scheme::Light, None, "at least the floor"),
+        (Scheme::Light, Some([255, 255, 255]), "white"),
+        (Scheme::Dark, None, "dark"),
+    ];
+    for (scheme, background, want) in cases {
+        let mut config = Config::default();
+        config.panel.form = FormChoice::Full;
+        config.appearance.theme = scheme;
+        match background {
+            None => config.plain_background = true,
+            Some(colour) => {
+                config.wallpaper.picture = Picture::Plain;
+                config.wallpaper.color = colour;
+            }
+        }
+        let mut hp = Headless::start_with(
+            HeadlessConfig {
+                outputs: vec!["1600x1000@1".parse()?],
+                ..common::gles()
+            },
+            config,
+        )?;
+        if hp.renderer() != "gles" {
+            common::missing("GLES on Mesa's software device (libegl-mesa0, libgles2)");
+        }
+        std::mem::forget(client(hp.socket(), Some(Shows::ClearBar))?);
+        let barred = hp.dispatch_until(WAIT, |hp| {
+            hp.bar_surfaces().first().is_some_and(|(_, r)| r.width > 0)
+        })?;
+        anyhow::ensure!(barred, "no bar surface");
+        wait(&mut hp, Duration::from_millis(300))?;
+        let bar = hp.bar_surfaces()[0].1;
+        let shot = hp.screenshot(0)?;
+        let got = pixel(&shot, bar.x + bar.width / 2, bar.y + bar.height / 2);
+        let ok = match want {
+            "at least the floor" => got.iter().zip(floor).all(|(g, f)| *g >= f - 2),
+            "white" => got.iter().all(|g| *g >= 250),
+            _ => got.iter().all(|g| *g <= 40),
+        };
+        assert!(
+            ok,
+            "{scheme}, {background:?}: the glass reads {got:?}, not {want}"
+        );
+    }
+    Ok(())
+}

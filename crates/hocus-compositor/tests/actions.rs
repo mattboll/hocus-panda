@@ -201,10 +201,7 @@ impl Bed {
     }
 
     fn plain(&self) -> String {
-        String::from_utf8_lossy(&std::fs::read(&self.log).unwrap_or_default())
-            .chars()
-            .filter(|c| *c != '\u{1b}')
-            .collect()
+        common::logged(&self.log)
     }
 
     fn mark(&self) -> usize {
@@ -215,14 +212,8 @@ impl Bed {
     /// that line.
     fn logged_after(&mut self, from: usize, text: &str) -> anyhow::Result<String> {
         let log = self.log.clone();
-        let read = |log: &Path| {
-            String::from_utf8_lossy(&std::fs::read(log).unwrap_or_default())
-                .chars()
-                .filter(|c| *c != '\u{1b}')
-                .collect::<String>()
-        };
         let found = |log: &Path| {
-            read(log)
+            common::logged(log)
                 .get(from..)
                 .and_then(|l| l.lines().rfind(|l| l.contains(text)).map(str::to_owned))
         };
@@ -230,7 +221,7 @@ impl Bed {
         anyhow::ensure!(
             done,
             "the shell never logged {text:?}; it logged:\n{}",
-            read(&log)
+            common::logged(&log)
                 .get(from..)
                 .unwrap_or_default()
                 .lines()
@@ -246,10 +237,7 @@ impl Bed {
     fn shows_after(&mut self, from: usize, text: &str) -> anyhow::Result<String> {
         let log = self.log.clone();
         let last = |log: &Path| {
-            String::from_utf8_lossy(&std::fs::read(log).unwrap_or_default())
-                .chars()
-                .filter(|c| *c != '\u{1b}')
-                .collect::<String>()
+            common::logged(log)
                 .get(from..)
                 .and_then(|l| {
                     l.lines()

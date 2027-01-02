@@ -4,16 +4,21 @@
 # chance on CI's four shared cores does here before it lands
 # (docs/workflow.md, "A test that fails by chance").
 #
-#   scripts/dev/stress.sh [-n RUNS] [-c CPUS] [-l LOOPS] [-j THREADS] FILTER [-- NEXTEST_ARGS...]
+#   scripts/dev/stress.sh [-n RUNS] [-c CPUS] [-l LOOPS] [-j THREADS] [-r] FILTER [-- NEXTEST_ARGS...]
 #
 #   scripts/dev/stress.sh 'test(=actions::an_impossible_action_is_inert_and_nothing_found_searches_the_launcher)'
 #   scripts/dev/stress.sh -n 40 'package(hocus-compositor) & test(/^today::/)'
+#   scripts/dev/stress.sh -r -l 3 'test(=voice::the_call_hears_the_microphone_through_the_voice_and_it_is_read_only_meanwhile)'
 #
 # RUNS (default 20): how many times each test runs, one run after the
 # other. CPUS (default 0-1): the cores the tests run on, with LOOPS
 # (default 2) busy loops pinned on the same cores beside them, so that a
 # test and the programs it starts get a part of them only. THREADS
-# (default 4, as CI): the tests run at a time.
+# (default 4, as CI): the tests run at a time. -r: the tests run without
+# real-time priority (`ulimit -r 0`), as on CI's runners: an account with
+# one (the `audio` group's limits) has the tests' PipeWire run its graph
+# on real-time threads, which the busy loops never delay, and a test of
+# sound that fails on CI by chance passes here every time (#1044).
 #
 # It builds first, unloaded: the tests' binaries and the programs the
 # compositor's tests run (`cargo programs`). The run uses nextest's
@@ -24,7 +29,7 @@
 set -euo pipefail
 
 usage() {
-    sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 fail() {
@@ -36,12 +41,14 @@ runs=20
 cpus=0-1
 loops=2
 threads=4
-while getopts ':n:c:l:j:h' opt; do
+realtime=yes
+while getopts ':n:c:l:j:rh' opt; do
     case $opt in
     n) runs=$OPTARG ;;
     c) cpus=$OPTARG ;;
     l) loops=$OPTARG ;;
     j) threads=$OPTARG ;;
+    r) realtime=no ;;
     h)
         usage
         exit 0
@@ -91,12 +98,15 @@ for _ in $(seq "$loops"); do
     pids+=("$!")
 done
 
-echo "stress.sh: $runs runs on CPUs $cpus beside $loops busy loops, $threads at a time: $filter" >&2
+echo "stress.sh: $runs runs on CPUs $cpus beside $loops busy loops, $threads at a time, real-time priority $realtime: $filter" >&2
 status=0
-taskset -c "$cpus" cargo nextest run --workspace --cargo-quiet \
-    --stress-count "$runs" --test-threads "$threads" \
-    --retries 0 --fail-fast --failure-output final --success-output never \
-    -E "$filter" "$@" || status=$?
+(
+    [ "$realtime" = yes ] || ulimit -r 0
+    exec taskset -c "$cpus" cargo nextest run --workspace --cargo-quiet \
+        --stress-count "$runs" --test-threads "$threads" \
+        --retries 0 --fail-fast --failure-output final --success-output never \
+        -E "$filter" "$@"
+) || status=$?
 if [ "$status" -eq 0 ]; then
     echo "stress.sh: passed $runs times: $filter" >&2
 else

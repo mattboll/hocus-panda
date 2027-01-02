@@ -166,16 +166,21 @@ impl Bed {
     }
 
     pub(crate) fn mark(&self) -> usize {
-        plain(&self.log).len()
+        common::logged(&self.log).len()
     }
 
     /// Waits for the shell to log `text` after `from`: the line.
     pub(crate) fn logged_after(&mut self, from: usize, text: &str) -> anyhow::Result<String> {
         let log = self.log.clone();
         let done = self.hp.dispatch_until(WAIT, |_| {
-            plain(&log).get(from..).is_some_and(|l| l.contains(text))
+            common::logged(&log)
+                .get(from..)
+                .is_some_and(|l| l.contains(text))
         })?;
-        let after = plain(&log).get(from..).unwrap_or_default().to_owned();
+        let after = common::logged(&log)
+            .get(from..)
+            .unwrap_or_default()
+            .to_owned();
         anyhow::ensure!(done, "the shell never logged {text:?}; it logged:\n{after}");
         Ok(after
             .lines()
@@ -189,7 +194,7 @@ impl Bed {
     fn history_after(&mut self, from: usize, text: &str) -> anyhow::Result<String> {
         let log = self.log.clone();
         let shown = |log: &Path| {
-            plain(log)
+            common::logged(log)
                 .get(from..)
                 .and_then(|l| {
                     l.lines()
@@ -212,7 +217,7 @@ impl Bed {
     fn history_with(&mut self, from: usize, text: &str, not: &str) -> anyhow::Result<String> {
         let log = self.log.clone();
         let shown = |log: &Path| {
-            plain(log)
+            common::logged(log)
                 .get(from..)
                 .and_then(|l| {
                     l.lines()
@@ -317,12 +322,35 @@ impl Bed {
     fn copy_with(&mut self, window: &Window, command: Command) -> anyhow::Result<()> {
         self.focus(window)?;
         let mark = self.mark();
+        let (taken, _) = self.hp.copies();
+        // An earlier copy's, not waited for, is not this one's.
+        window.client.events.try_iter().for_each(drop);
         window.client.commands.send(command)?;
         let copied = self.hp.dispatch_until(WAIT, |_| {
             window.client.events.try_iter().any(|e| e == Event::Copied)
         })?;
-        anyhow::ensure!(copied, "the clipboard was never taken");
-        self.logged_after(mark, "a copy for the history")?;
+        anyhow::ensure!(copied, "the client never copied");
+        // Its round trip is over: the compositor took its selection by
+        // now, unless the keyboard was elsewhere (smithay denies it).
+        // Which step a copy stopped at, named, when it never reaches the
+        // history (#1045).
+        let (now, told) = self.hp.copies();
+        anyhow::ensure!(
+            now > taken,
+            "{}'s selection was not taken: the keyboard is on {:?}, windows {:?}",
+            window.app_id,
+            self.hp.keyboard_layer(),
+            self.hp
+                .windows()
+                .iter()
+                .map(|w| (w.app_id.clone(), w.focused, w.keyboard))
+                .collect::<Vec<_>>()
+        );
+        self.logged_after(mark, "a copy for the history")
+            .with_context(|| {
+                let (_, after) = self.hp.copies();
+                format!("copy {now} taken; told to the shell: {told} then, {after} now")
+            })?;
         Ok(())
     }
 
@@ -516,25 +544,6 @@ fn letter(c: char) -> Option<u32> {
         row.find(c)
             .map(|at| first + u32::try_from(at).unwrap_or_default())
     })
-}
-
-/// The shell's log, without its colours' escape sequences.
-fn plain(log: &Path) -> String {
-    let text = String::from_utf8_lossy(&std::fs::read(log).unwrap_or_default()).into_owned();
-    let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars();
-    while let Some(c) = chars.next() {
-        if c == '\u{1b}' {
-            for c in chars.by_ref() {
-                if c == 'm' {
-                    break;
-                }
-            }
-        } else {
-            out.push(c);
-        }
-    }
-    out
 }
 
 /// What a "the clipboard's history shows it" line says the history shows.
@@ -888,7 +897,7 @@ fn the_history_comes_back_after_a_restart_and_is_not_plain_text_on_disk() -> any
         assert_eq!(mode & 0o777, 0o700);
     }
     // The session again: the history is read back.
-    let mark = plain(&dir.path().join("shell.log")).len();
+    let mark = common::logged(&dir.path().join("shell.log")).len();
     let Some(mut bed) = Bed::start(dir.path())? else {
         return Ok(());
     };

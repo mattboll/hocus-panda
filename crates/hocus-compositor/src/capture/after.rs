@@ -74,6 +74,7 @@ const THUMB_SHADOW: ShadowStyle = ShadowStyle {
 const EDITOR_FROST: crate::glass::Frost = crate::glass::Frost {
     reach: 2.0 * 10.0 * LAUNCHER_ZOOM,
     saturation: 1.0,
+    floor: [0.0; 3],
 };
 /// The types a capture is dragged as.
 const URIS: &str = crate::file_drag::URIS;

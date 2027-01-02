@@ -741,7 +741,7 @@ pub fn mood_ink(look: Look) -> Color {
     colours(look).0
 }
 
-/// A row's tint and its word's colour. Under high contrast, no tint: the
+/// A row's word's colour and its tint. Under high contrast, no tint: the
 /// word in the state's colour at 7:1, and a bar on the row's left
 /// ([`CONTRAST_BAR`]).
 fn colours(look: Look) -> (Color, Color) {
@@ -756,6 +756,11 @@ fn colours(look: Look) -> (Color, Color) {
     };
     if crate::theme::contrast() && tint.a > 0.0 {
         return (Ink::Dark(word).get(), Color::TRANSPARENT);
+    }
+    if tint.a > 0.0 {
+        // A state's row, drawn for dark: on light its word darkened to
+        // read, its tint stronger (#1046 §6). The others are inks already.
+        return (Ink::Dark(word).get(), Ink::Dark(tint).get());
     }
     (word, tint)
 }
@@ -1276,6 +1281,7 @@ impl State {
             || !self.leaving.is_empty()
             || self.secretary.is_some()
             || !self.pandas.is_empty()
+            || super::trip::step(now)
     }
 }
 
@@ -1512,6 +1518,12 @@ impl<Message> canvas::Program<Message> for Group {
                 Form::Mini => self.mini(&mut frame, &layout, self.mini_origin(size), state, alpha),
             }
         }
+        // The agent's own panda on its trip (#1038), inside the bar: the
+        // surface cuts it at the bar's edge, the peek's draws the rest.
+        let now = state.now.unwrap_or_else(Instant::now);
+        if let Some((feet, _, _)) = super::trip::on(&self.bar, now) {
+            super::trip::draw(&mut frame, feet, self.edge(size.width), None);
+        }
         let mini = self.alone() == Some(Form::Mini);
         for (item, rect) in items {
             if popover::with(|c| c.focused(&self.bar, item)) {
@@ -1702,6 +1714,44 @@ impl Group {
         items
     }
 
+    /// Where the bar's window-facing edge is on a surface `width` wide,
+    /// which way is out (±1), and the bar's top in its frame: the trip's
+    /// frame (#1038).
+    fn edge(&self, width: f32) -> (f32, f32, f32) {
+        let top = top_of(&self.bar);
+        if crate::side::left() {
+            (self.bar_width - 1.0, 1.0, top)
+        } else {
+            (width + 1.0 - self.bar_width, -1.0, top)
+        }
+    }
+
+    /// Agent `id`'s panda sits in the square `place` (`mood` at rest):
+    /// the trip keeps its seat, and takes its panda once it is on the
+    /// ground, riding its row first while the row moves.
+    fn seat(
+        &self,
+        f: &Frame,
+        id: u64,
+        place: Rectangle,
+        state: &State,
+        mood: pandas::Mood,
+        now: Instant,
+    ) {
+        let (edge, out, top) = self.edge(f.width());
+        let seat = super::trip::Feet::of_square(place, edge, out, top);
+        let rigged = state.pandas.get(&id);
+        super::trip::seat(
+            &self.bar,
+            id,
+            seat,
+            || rigged.map_or_else(|| Actor::still(mood), |r| r.actor.clone()),
+            rigged.is_some_and(|r| r.actor.airborne()),
+            state.moving.get(&id).is_some_and(|m| !m.done(now)),
+            now,
+        );
+    }
+
     /// A point of the surface (`size`) in the bar's frame.
     fn in_bar(&self, at: Point, size: Size) -> Point {
         Point::new(at.x - size.width - 1.0, top_of(&self.bar) + at.y)
@@ -1791,7 +1841,14 @@ impl Group {
                 Point::new(square.x + MINI_PANDA_IN, square.y + MINI_PANDA_IN),
                 Size::new(MINI_PANDA, MINI_PANDA),
             );
-            draw_rigged(f, place, Look::Waiting, state.pandas.get(&id), 1.0, alpha);
+            // Its panda out of the bar (#1038): the square stays, empty.
+            let open_whole = mini.waiting.is_some_and(|(w, _)| w == id) && open >= 1.0;
+            if super::trip::kept() == Some(id) && open_whole {
+                self.seat(f, id, place, state, pandas::Mood::Waiting, now);
+            }
+            if !super::trip::carries(id) {
+                draw_rigged(f, place, Look::Waiting, state.pandas.get(&id), 1.0, alpha);
+            }
         }
         if let Some(badge) = &mini.badge {
             let rect = at(badge.rect);
@@ -2140,6 +2197,16 @@ impl Group {
                     Size::new(side, side),
                 );
                 let rigged = state.pandas.get(&row.id);
+                // Its panda out of the bar (#1038): its seat, empty, with
+                // its floor mark; the trip takes its panda from here.
+                let seat = Rectangle::new(Point::new(left, middle - side / 2.0), place.size());
+                if super::trip::kept() == Some(row.id) && open >= 1.0 {
+                    self.seat(f, row.id, seat, state, pandas::mood(row.look), now);
+                }
+                let carried = super::trip::carries(row.id);
+                if carried {
+                    super::trip::floor(f, seat, shown);
+                }
                 // On its rig, the panda hops itself.
                 let place = match rigged {
                     Some(_) => Rectangle::new(Point::new(place.x, place.y - hop), place.size()),
@@ -2148,7 +2215,7 @@ impl Group {
                 // An agent that left: once its panda fell out, none.
                 let fell =
                     !state.agents.contains(&row.id) && !rigged.is_some_and(|r| r.actor.moves());
-                if !fell {
+                if !fell && !carried {
                     draw_rigged(f, place, row.look, rigged, asleep, shown);
                 }
             } else {

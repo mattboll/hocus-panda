@@ -1226,6 +1226,12 @@ impl Headless {
         self.layer_rects(hocus_link::LAUNCHER_TOAST_NAMESPACE)
     }
 
+    /// The clipboard's selections taken by clients so far, and those of
+    /// them told to the shell's history: where a copy stopped on its way.
+    pub fn copies(&self) -> (u64, u64) {
+        self.app.state.clipboard.copies()
+    }
+
     /// The text the compositor itself put on the clipboard (the shell's
     /// copies), if the clipboard holds it.
     pub fn clipboard(&self) -> Option<String> {

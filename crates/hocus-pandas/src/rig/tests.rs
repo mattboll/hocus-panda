@@ -383,3 +383,49 @@ fn she_radiates_three_rings_and_hops_twice() {
     assert!(moves_for(&mut her) < Duration::from_secs(2));
     assert!(!her.draw(Dress::Plain).svg.contains("id=\"ring1\""));
 }
+
+/// The peek's trip (#1038): the crouch squashes it and dips its neck, the
+/// lean turns it from its hips, a landing squashes it with its ears
+/// following through; each comes back to its still drawing.
+#[test]
+fn the_trips_crouch_lean_and_landing_come_back_to_rest() {
+    let mut actor = Actor::still(Mood::Waiting);
+    actor.crouch(0.14, 1.6);
+    for _ in 0..6 {
+        actor.step(FRAME);
+    }
+    assert!(actor.body.squash.x < -0.02, "{:?}", actor.body.squash);
+    assert!(actor.body.neck.x > 0.2, "{:?}", actor.body.neck);
+    assert!(moves_for(&mut actor) < Duration::from_secs(3));
+
+    actor.lean(-13.0, 0.5, 0.12);
+    for _ in 0..24 {
+        actor.step(FRAME);
+    }
+    assert!(actor.body.lean.x < -6.0, "{:?}", actor.body.lean);
+    let svg = actor.frame(Dress::Plain).expect("a frame").svg;
+    assert!(svg.contains("rotate(-"), "the torso leans");
+    assert!(moves_for(&mut actor) < Duration::from_secs(4));
+
+    actor.land(120.0);
+    actor.step(FRAME);
+    actor.step(FRAME);
+    assert!(actor.body.squash.x < 0.0, "{:?}", actor.body.squash);
+    assert!(actor.body.ear_l.x.abs() > 0.1, "{:?}", actor.body.ear_l);
+    assert!(moves_for(&mut actor) < Duration::from_secs(4));
+    assert!(actor.frame(Dress::Plain).is_none());
+    let still = Actor::still(Mood::Waiting).draw(Dress::Plain).svg;
+    assert_eq!(actor.draw(Dress::Plain).svg, still);
+}
+
+/// A burst played in place neither hops nor leaves it in the air.
+#[test]
+fn a_burst_in_place_does_not_hop() {
+    let mut actor = Actor::still(Mood::Done);
+    actor.burst(0.02);
+    for _ in 0..30 {
+        actor.step(FRAME);
+        assert!(!actor.airborne());
+    }
+    assert!(moves_for(&mut actor) < Duration::from_secs(6));
+}

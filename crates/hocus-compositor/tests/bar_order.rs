@@ -289,25 +289,6 @@ fn column_is(
     Ok(groups)
 }
 
-/// The shell's log, without its colours' escape sequences.
-fn plain(log: &Path) -> String {
-    let text = String::from_utf8_lossy(&std::fs::read(log).unwrap_or_default()).into_owned();
-    let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars();
-    while let Some(c) = chars.next() {
-        if c == '\u{1b}' {
-            for c in chars.by_ref() {
-                if c.is_ascii_alphabetic() {
-                    break;
-                }
-            }
-        } else {
-            out.push(c);
-        }
-    }
-    out
-}
-
 impl Bed {
     /// Waits until the shell logged a line holding all of `holds`: the
     /// last such line.
@@ -321,9 +302,13 @@ impl Bed {
         };
         let done = self
             .hp
-            .dispatch_until(WAIT, |_| find(&plain(&log)).is_some())?;
-        anyhow::ensure!(done, "the shell never logged {holds:?}:\n{}", plain(&log));
-        Ok(find(&plain(&log)).unwrap_or_default())
+            .dispatch_until(WAIT, |_| find(&common::logged(&log)).is_some())?;
+        anyhow::ensure!(
+            done,
+            "the shell never logged {holds:?}:\n{}",
+            common::logged(&log)
+        );
+        Ok(find(&common::logged(&log)).unwrap_or_default())
     }
 
     /// `hocus agent NAME STATE`, through the control socket, once the
@@ -401,7 +386,7 @@ impl Bed {
         anyhow::ensure!(
             done,
             "the column: {now:?}\nplaced and drawn: {placed:?}\n{}",
-            plain(&self.log)
+            common::logged(&self.log)
                 .lines()
                 .filter(|l| l.contains("DEBUG"))
                 .collect::<Vec<_>>()
@@ -423,7 +408,7 @@ impl Bed {
         let item = format!("Agent({id})@");
         let log = self.log.clone();
         let at = || {
-            let text = plain(&log);
+            let text = common::logged(&log);
             let line = text
                 .lines()
                 .rev()

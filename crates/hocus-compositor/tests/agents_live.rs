@@ -121,25 +121,6 @@ fn start(agents: &str) -> anyhow::Result<Option<Bed>> {
     }))
 }
 
-/// The shell's log, without its colours' escape sequences.
-fn plain(log: &Path) -> String {
-    let text = String::from_utf8_lossy(&std::fs::read(log).unwrap_or_default()).into_owned();
-    let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars();
-    while let Some(c) = chars.next() {
-        if c == '\u{1b}' {
-            for c in chars.by_ref() {
-                if c.is_ascii_alphabetic() {
-                    break;
-                }
-            }
-        } else {
-            out.push(c);
-        }
-    }
-    out
-}
-
 impl Bed {
     /// The file becomes `agents`, as the Settings write it, and the
     /// compositor has taken it.
@@ -165,7 +146,7 @@ impl Bed {
     }
 
     fn mark(&self) -> usize {
-        plain(&self.log).len()
+        common::logged(&self.log).len()
     }
 
     /// Waits until the shell logged, past `from`, a line holding all of
@@ -182,9 +163,13 @@ impl Bed {
         };
         let done = self
             .hp
-            .dispatch_until(WAIT, |_| find(&plain(&log)).is_some())?;
-        anyhow::ensure!(done, "the shell never logged {holds:?}:\n{}", plain(&log));
-        Ok(find(&plain(&log)).unwrap_or_default())
+            .dispatch_until(WAIT, |_| find(&common::logged(&log)).is_some())?;
+        anyhow::ensure!(
+            done,
+            "the shell never logged {holds:?}:\n{}",
+            common::logged(&log)
+        );
+        Ok(find(&common::logged(&log)).unwrap_or_default())
     }
 
     /// `hocus agent NAME STATE`, through the control socket, once the
@@ -250,10 +235,10 @@ impl Bed {
         };
         let done = self
             .hp
-            .dispatch_until(WAIT, |_| find(&plain(&log)).is_some())?;
-        anyhow::ensure!(done, "no rows {names:?}:\n{}", plain(&log));
+            .dispatch_until(WAIT, |_| find(&common::logged(&log)).is_some())?;
+        anyhow::ensure!(done, "no rows {names:?}:\n{}", common::logged(&log));
         let right = f64::from(self.hp.outputs()[0].1.width) - 8.0;
-        Ok(find(&plain(&log))
+        Ok(find(&common::logged(&log))
             .unwrap_or_default()
             .into_iter()
             .map(|(x, y)| (right + x, 8.0 + y))

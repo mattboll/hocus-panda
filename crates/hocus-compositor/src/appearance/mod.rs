@@ -20,6 +20,20 @@ use hocus_link::ToShell;
 use crate::{State, config::Appearance};
 
 impl State {
+    /// Whether the shell's surfaces are light now (the light theme,
+    /// without high contrast, which keeps its own tables): their glass has
+    /// a floor and their shadows are lighter (#1046 §4).
+    pub fn light_surfaces(&self) -> bool {
+        let choice = self.theme_choice();
+        choice.scheme == hocus_link::theme::Scheme::Light && !choice.contrast
+    }
+
+    /// The bar's blur in the theme of the moment: the bar, its popovers
+    /// and the capture's pane frost alike ([`crate::glass::Frost::themed`]).
+    pub(crate) fn bar_frost(&self) -> crate::glass::Frost {
+        crate::glass::Frost::BAR.themed(self.theme_choice().tokens())
+    }
+
     /// What the settings portal says of the appearance now.
     pub fn portal_appearance(&self) -> portal::Values {
         portal::Values::of(

@@ -624,7 +624,7 @@ fn the_toolbar_and_the_toast() -> anyhow::Result<()> {
     let thumb = hp.dispatch_until(WAIT, |hp| hp.capture_thumb_surfaces().len() == 1)?;
     assert!(thumb, "no thumbnail");
     assert!(hp.launcher_toast_surfaces().is_empty());
-    let said = String::from_utf8_lossy(&std::fs::read(&log)?).into_owned();
+    let said = common::logged(&log);
     let line = said
         .lines()
         .rfind(|l| l.contains("the capture's thumbnail shows"))

@@ -370,7 +370,7 @@ impl Bed {
         let log = self.log.clone();
         let done = self
             .hp
-            .dispatch_until(WAIT, |_| plain(&log).contains(text))?;
+            .dispatch_until(WAIT, |_| common::logged(&log).contains(text))?;
         anyhow::ensure!(done, "the shell never logged {text:?}");
         Ok(())
     }
@@ -433,25 +433,6 @@ impl Bed {
         anyhow::ensure!(mini, "{:?}", self.hp.connections_surfaces());
         self.settle()
     }
-}
-
-/// What the shell logged, without its colours.
-fn plain(log: &Path) -> String {
-    let text = String::from_utf8_lossy(&std::fs::read(log).unwrap_or_default()).into_owned();
-    let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars();
-    while let Some(c) = chars.next() {
-        if c == '\u{1b}' {
-            for c in chars.by_ref() {
-                if c.is_ascii_alphabetic() {
-                    break;
-                }
-            }
-        } else {
-            out.push(c);
-        }
-    }
-    out
 }
 
 fn orange((r, g, b): (u8, u8, u8)) -> bool {

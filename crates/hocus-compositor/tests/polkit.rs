@@ -379,22 +379,7 @@ impl Bed {
     }
 
     fn log(&self) -> String {
-        let text =
-            String::from_utf8_lossy(&std::fs::read(&self.log).unwrap_or_default()).into_owned();
-        let mut out = String::with_capacity(text.len());
-        let mut chars = text.chars();
-        while let Some(c) = chars.next() {
-            if c == '\u{1b}' {
-                for c in chars.by_ref() {
-                    if c.is_ascii_alphabetic() {
-                        break;
-                    }
-                }
-            } else {
-                out.push(c);
-            }
-        }
-        out
+        common::logged(&self.log)
     }
 
     /// Waits until the shell logged `what` after `from` bytes of its log.
@@ -415,8 +400,7 @@ impl Bed {
 
     /// The lines the fake helper wrote: its login and the cookie it read.
     fn helper_lines(&self) -> Vec<String> {
-        std::fs::read_to_string(&self.helper_log)
-            .unwrap_or_default()
+        common::logged(&self.helper_log)
             .lines()
             .map(str::to_owned)
             .collect()

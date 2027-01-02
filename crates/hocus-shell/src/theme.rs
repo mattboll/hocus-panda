@@ -233,8 +233,9 @@ pub fn corner_marks(f: &mut iced::widget::canvas::Frame, rect: iced::Rectangle, 
     }
 }
 
-/// The bar's column's four corner marks in Givre, over its glass: a
-/// canvas that draws nothing in another theme.
+/// The bar's column's four corner marks in Givre, over its glass, and
+/// the light glass's highlight: a canvas that draws nothing in another
+/// theme.
 #[derive(Debug, Clone, Copy)]
 pub struct BarMarks;
 
@@ -249,11 +250,13 @@ impl<Message> iced::widget::canvas::Program<Message> for BarMarks {
         bounds: iced::Rectangle,
         _cursor: iced::mouse::Cursor,
     ) -> Vec<iced::widget::canvas::Geometry> {
-        if !frost() && !matrix() {
+        let lit = now().tokens().bar_highlight.a > 0.0;
+        if !frost() && !matrix() && !lit {
             return Vec::new();
         }
         let size = bounds.size();
         let mut frame = iced::widget::canvas::Frame::new(renderer, size);
+        highlight(&mut frame, size.width, hocus_link::RADIUS as f32);
         corner_marks(
             &mut frame,
             iced::Rectangle::new(iced::Point::ORIGIN, size),
@@ -298,6 +301,43 @@ pub fn glow(ch: char, mut draw: impl FnMut(iced::Vector, Color)) {
             );
         }
     }
+}
+
+/// The light glass's frosted edge (#1046 §4): 1 px of `bar_highlight`
+/// inside the rim along the top of a surface `width` wide, between its
+/// corners of `radius`. Nothing where the theme has none (the dark ones,
+/// whose white rim is that edge already, and high contrast).
+pub fn highlight(f: &mut iced::widget::canvas::Frame, width: f32, radius: f32) {
+    let lit = now().tokens().bar_highlight;
+    if lit.a <= 0.0 || width <= 2.0 * radius {
+        return;
+    }
+    f.fill_rectangle(
+        iced::Point::new(radius, border()),
+        iced::Size::new(width - 2.0 * radius, 1.0),
+        color(lit),
+    );
+}
+
+/// A switch's or a slider's knob at `centre`, `radius` round: `text` on
+/// dark, white on light with a 1 px ring of the ink at 0.16 (#1046 §6),
+/// and `text` again under high contrast.
+pub fn knob(f: &mut iced::widget::canvas::Frame, centre: iced::Point, radius: f32) {
+    use iced::widget::canvas::{Path, Stroke};
+    let choice = now();
+    if choice.scheme != Scheme::Light || choice.contrast {
+        f.fill(&Path::circle(centre, radius), TEXT.get());
+        return;
+    }
+    f.fill(&Path::circle(centre, radius), Color::WHITE);
+    let ring = Rgba {
+        a: 0.16,
+        ..choice.tokens().over
+    };
+    f.stroke(
+        &Path::circle(centre, radius - 0.5),
+        Stroke::default().with_color(color(ring)).with_width(1.0),
+    );
 }
 
 /// Whether high contrast reinforces the theme (#423): borders 2 px, the
@@ -357,11 +397,12 @@ pub enum Ink {
     /// A surface's rim drawn for the dark theme (a faint white): in Givre
     /// its icy hairline, `bar.border`.
     Rim(Color),
-    /// The accent's base, at this opacity.
+    /// The accent's fill (its base; on light its deep tone), at this
+    /// opacity.
     Accent(f32),
     /// Text in the accent.
     AccentText,
-    /// The accent's base lit, under the pointer.
+    /// The accent's fill lit, under the pointer.
     AccentLit,
     /// The same in both themes: the pandas, a badge's ink, the shade
     /// around a capture.
@@ -385,7 +426,7 @@ impl Ink {
                 _ => Self::Dark(c).in_theme(choice),
             },
             Self::Accent(alpha) => {
-                let [r, g, b] = choice.accent().base;
+                let [r, g, b] = choice.accent_fill();
                 Color::from_rgba8(r, g, b, alpha)
             }
             Self::AccentText => {
@@ -394,9 +435,8 @@ impl Ink {
             }
             Self::Fixed(c) => c,
             Self::AccentLit => {
-                let lit = |v: u8| v.saturating_add(((255 - u16::from(v)) / 9) as u8);
-                let [r, g, b] = choice.accent().base;
-                Color::from_rgb8(lit(r), lit(g), lit(b))
+                let [r, g, b] = choice.accent_lit();
+                Color::from_rgb8(r, g, b)
             }
         }
     }
@@ -437,6 +477,8 @@ pub const FAINT: Ink = Ink::Token(|t| t.faint);
 /// `accent`, and as text.
 pub const ACCENT: Ink = Ink::Accent(1.0);
 pub const ACCENT_TEXT: Ink = Ink::AccentText;
+/// Text and marks on the accent's fill.
+pub const ON_ACCENT: Ink = Ink::Token(|t| t.on_accent);
 /// Text selected: the accent behind it, as the Settings' fields select.
 // The text field's (`crate::field`), which has no user until #771.
 #[allow(dead_code)]
@@ -456,16 +498,17 @@ mod tests {
             accent: Accent::Blue,
             ..Choice::default()
         };
-        assert_eq!(TEXT.in_theme(light), Color::from_rgb8(0x14, 0x19, 0x26));
-        assert_eq!(ACCENT.in_theme(light), Color::from_rgb8(0x5B, 0x8D, 0xEF));
+        assert_eq!(TEXT.in_theme(light), Color::from_rgb8(0x0E, 0x12, 0x1C));
+        // The accent fills deep on light (#1046), its text as it was.
+        assert_eq!(ACCENT.in_theme(light), Color::from_rgb8(0x3D, 0x6C, 0xCB));
         assert_eq!(
             ACCENT_TEXT.in_theme(light),
             Color::from_rgb8(0x2F, 0x5F, 0xC4)
         );
         // A white veil reads as the ink, a little stronger.
         let veil = Ink::Dark(Color::from_rgba8(255, 255, 255, 0.08)).in_theme(light);
-        assert_eq!(veil.into_rgba8()[..3], [0x14, 0x19, 0x26]);
-        assert!((veil.a - 0.1).abs() < 0.01, "{veil:?}");
+        assert_eq!(veil.into_rgba8()[..3], [0x0E, 0x12, 0x1C]);
+        assert!((veil.a - 0.108).abs() < 0.01, "{veil:?}");
         // Givre: icy texts and night-blue backgrounds, the rims its
         // hairline, the accent and the states as they are.
         let frost = Choice {

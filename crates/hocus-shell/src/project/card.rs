@@ -130,7 +130,7 @@ const RIM: Ink = Ink::Rim(rgba(255, 255, 255, 0.10));
 const FAINT: Ink = Ink::Dark(rgb(0x8C96A8));
 const PILL_FILL: Ink = Ink::Accent(0.18);
 const PRIVATE_FILL: Ink = Ink::Dark(rgba(255, 255, 255, 0.035));
-const ON_ACCENT: Ink = Ink::Fixed(rgb(0x0B1020));
+const ON_ACCENT: Ink = crate::theme::ON_ACCENT;
 const SKETCH_TOP: Ink = Ink::Dark(rgb(0x121B32));
 const SKETCH_BOTTOM: Ink = Ink::Dark(rgb(0x090D1A));
 const SKETCH_RIM: Ink = Ink::Dark(rgba(255, 255, 255, 0.10));
@@ -1584,6 +1584,7 @@ impl<M> canvas::Program<M> for Tint {
                 .with_color(self.rim.get())
                 .with_width(BORDER),
         );
+        crate::theme::highlight(&mut f, size.width, self.radius);
         vec![f.into_geometry()]
     }
 }

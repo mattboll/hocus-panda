@@ -16,11 +16,7 @@
 
 use crate::common;
 
-use std::{
-    os::unix::fs::PermissionsExt,
-    path::{Path, PathBuf},
-    time::Duration,
-};
+use std::{os::unix::fs::PermissionsExt, path::PathBuf, time::Duration};
 
 use common::{BTN_LEFT, Clip, Command, Event, KEY_ESC, WAIT, wait};
 use hocus_compositor::{Config, Headless, HeadlessConfig, RendererChoice, model::Rect};
@@ -109,7 +105,7 @@ echo \"$@\" > '{}'
     }
 
     fn plain(&self) -> String {
-        plain(&self.log)
+        common::logged(&self.log)
     }
 
     fn mark(&self) -> usize {
@@ -120,9 +116,14 @@ echo \"$@\" > '{}'
     fn logged_after(&mut self, from: usize, text: &str) -> anyhow::Result<String> {
         let log = self.log.clone();
         let done = self.hp.dispatch_until(WAIT, |_| {
-            plain(&log).get(from..).is_some_and(|l| l.contains(text))
+            common::logged(&log)
+                .get(from..)
+                .is_some_and(|l| l.contains(text))
         })?;
-        let after = plain(&log).get(from..).unwrap_or_default().to_owned();
+        let after = common::logged(&log)
+            .get(from..)
+            .unwrap_or_default()
+            .to_owned();
         anyhow::ensure!(done, "the shell never logged {text:?}; it logged:\n{after}");
         Ok(after
             .lines()
@@ -209,26 +210,6 @@ echo \"$@\" > '{}'
         }
         Ok(lit)
     }
-}
-
-/// The shell's log, without its colours' escape sequences.
-fn plain(log: &Path) -> String {
-    let text = String::from_utf8_lossy(&std::fs::read(log).unwrap_or_default()).into_owned();
-    let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars();
-    while let Some(c) = chars.next() {
-        if c == '\u{1b}' {
-            // `ESC [ … m`
-            for c in chars.by_ref() {
-                if c == 'm' {
-                    break;
-                }
-            }
-        } else {
-            out.push(c);
-        }
-    }
-    out
 }
 
 /// The names a "the footer shows it" line gives, in order.
@@ -450,7 +431,7 @@ fn a_press_as_the_pointer_comes_in_lands_where_it_came_in() -> anyhow::Result<()
     );
     let log = bed.log.clone();
     let opened = bed.hp.dispatch_until(WAIT, |_| {
-        plain(&log)
+        common::logged(&log)
             .get(mark..)
             .is_some_and(|l| l.contains(clipboards) || l.contains(users))
     })?;

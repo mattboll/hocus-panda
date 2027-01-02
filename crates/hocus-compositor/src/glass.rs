@@ -15,6 +15,11 @@
 //! picture a few times and doubles it back up. Nothing is queued per frame;
 //! the form switch only moves where the blur is cut.
 //!
+//! The light theme (#1046 §4) saturates more (1.6) and gives the glass a
+//! floor: in the last pass each pixel is lightened to at least the
+//! theme's `glass_floor`, so that its light tint reads over a dark
+//! wallpaper; a light one passes unchanged ([`Frost::themed`]).
+//!
 //! Pixman has no shaders: the bar is opaque there, as with reduced
 //! transparency or a shell drawing on the CPU.
 
@@ -43,11 +48,17 @@ pub const REACH: f64 = 52.0;
 /// CSS's `saturate(1.35)`.
 const SATURATION: f32 = 1.35;
 
-/// A blur: how far it reaches (logical pixels) and how it saturates.
+/// The light glass's saturation (#1046 §4): once lightened to the floor,
+/// the wallpaper's colour would otherwise fade to grey.
+const LIGHT_SATURATION: f32 = 1.6;
+
+/// A blur: how far it reaches (logical pixels), how it saturates, and the
+/// floor its last pass lightens each pixel to (sRGB, 0 to 1; black: none).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Frost {
     pub reach: f64,
     pub saturation: f32,
+    pub floor: [f32; 3],
 }
 
 impl Frost {
@@ -55,13 +66,32 @@ impl Frost {
     pub const BAR: Self = Self {
         reach: REACH,
         saturation: SATURATION,
+        floor: [0.0; 3],
     };
     /// Behind the launcher (5.1): the mockup's `blur(14px)`, twice its
     /// deviation, without saturation.
     pub const LAUNCHER: Self = Self {
         reach: 28.0,
         saturation: 1.0,
+        floor: [0.0; 3],
     };
+
+    /// This blur under `tokens`: with their floor, if they have one, and
+    /// then the light glass's saturation where this one saturates.
+    pub fn themed(self, tokens: &hocus_link::theme::Tokens) -> Self {
+        let Some(floor) = tokens.glass_floor else {
+            return self;
+        };
+        Self {
+            saturation: if self.saturation > 1.0 {
+                LIGHT_SATURATION
+            } else {
+                self.saturation
+            },
+            floor: [floor.r, floor.g, floor.b].map(|v| f32::from(v) / 255.0),
+            ..self
+        }
+    }
 }
 
 /// How many times the picture is halved, and how far apart the samples
@@ -189,6 +219,7 @@ fn compile(renderer: &mut GlesRenderer) -> Result<(GlesTexProgram, GlesTexProgra
         UniformName::new("half_source", UniformType::_2f),
         UniformName::new("offset", UniformType::_1f),
         UniformName::new("saturation", UniformType::_1f),
+        UniformName::new("glass_floor", UniformType::_3f),
     ];
     let down = renderer
         .compile_custom_texture_shader(include_str!("shaders/blur_down.frag"), &uniforms)
@@ -248,23 +279,28 @@ impl Frosted {
     }
 
     /// Halves and doubles back what is behind into the first level, the
-    /// last pass saturating it.
+    /// last pass saturating it and lightening it to the floor.
     fn blur(
         &mut self,
         renderer: &mut GlesRenderer,
         (down, up): &(GlesTexProgram, GlesTexProgram),
     ) -> Result<(), String> {
         let mut source = self.behind.clone();
+        let none = Frost {
+            saturation: 1.0,
+            floor: [0.0; 3],
+            ..self.frost
+        };
         for level in &mut self.levels {
-            pass(renderer, down, &source, level, self.offset, 1.0)?;
+            pass(renderer, down, &source, level, self.offset, none)?;
             source = level.clone();
         }
         // Back up, each level drawn from the one under it.
         let mut from = self.levels.last().cloned();
         for (i, level) in self.levels.iter_mut().enumerate().rev().skip(1) {
             let Some(under) = from else { break };
-            let saturation = if i == 0 { self.frost.saturation } else { 1.0 };
-            pass(renderer, up, &under, level, self.offset, saturation)?;
+            let last = if i == 0 { self.frost } else { none };
+            pass(renderer, up, &under, level, self.offset, last)?;
             from = Some(level.clone());
         }
         Ok(())
@@ -278,7 +314,7 @@ fn pass(
     from: &GlesTexture,
     to: &mut GlesTexture,
     offset: f32,
-    saturation: f32,
+    frost: Frost,
 ) -> Result<(), String> {
     let size = to.size();
     let source = from.size();
@@ -306,7 +342,11 @@ fn pass(
                 Uniform::new("half_pixel", half(size)),
                 Uniform::new("half_source", half(source)),
                 Uniform::new("offset", offset),
-                Uniform::new("saturation", saturation),
+                Uniform::new("saturation", frost.saturation),
+                Uniform::new(
+                    "glass_floor",
+                    (frost.floor[0], frost.floor[1], frost.floor[2]),
+                ),
             ],
         )
         .map_err(|e| e.to_string())?;

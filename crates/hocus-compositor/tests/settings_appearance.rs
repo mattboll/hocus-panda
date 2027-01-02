@@ -47,11 +47,6 @@ struct Bed {
     script: PathBuf,
 }
 
-/// A log without its colours' escape sequences.
-fn plain(log: &Path) -> String {
-    common::logged(log)
-}
-
 impl Bed {
     /// The compositor, the shell and the Settings' script, the file
     /// holding `text`; `None` when they are not built.
@@ -173,7 +168,11 @@ impl Bed {
                 .iter()
                 .any(|w| w.app_id.as_deref() == Some(APP_ID) && w.keyboard)
         })?;
-        anyhow::ensure!(open, "the window never opened: {}", plain(&self.log));
+        anyhow::ensure!(
+            open,
+            "the window never opened: {}",
+            common::logged(&self.log)
+        );
         self.shows(|s| s["file"] == "saved" && s["page"] == page)
     }
 
@@ -266,8 +265,8 @@ impl Bed {
         };
         let done = self
             .hp
-            .dispatch_until(WAIT, |_| last(&plain(&log)).is_some())?;
-        let text = plain(&self.shell_log);
+            .dispatch_until(WAIT, |_| last(&common::logged(&log)).is_some())?;
+        let text = common::logged(&self.shell_log);
         anyhow::ensure!(
             done,
             "the shell's last {what:?} never held {holds:?}: {:?}",
@@ -282,7 +281,7 @@ impl Bed {
         let log = self.shell_log.clone();
         let read = self
             .hp
-            .dispatch_until(WAIT, |_| plain(&log).contains("the day holds"))?;
+            .dispatch_until(WAIT, |_| common::logged(&log).contains("the day holds"))?;
         anyhow::ensure!(read, "the day was never read");
         let lit = |text: &str, from: usize| {
             text.get(from..).is_some_and(|t| {
@@ -292,12 +291,12 @@ impl Bed {
         };
         let mut hovered = false;
         for _ in 0..50 {
-            let from = plain(&log).len();
+            let from = common::logged(&log).len();
             common::point(&mut self.hp, (DATE.0, 500.0))?;
             wait(&mut self.hp, Duration::from_millis(50))?;
             common::point(&mut self.hp, DATE)?;
             wait(&mut self.hp, Duration::from_millis(100))?;
-            if lit(&plain(&log), from) {
+            if lit(&common::logged(&log), from) {
                 hovered = true;
                 break;
             }

@@ -60,8 +60,10 @@ issue's revised comment (2026-11-17), "The window (all lots)" and
   made by the voice on PipeWire's real-time thread into a queue the
   source's quantum takes from. The two run in the same cycle in either
   order: when the source comes first, it takes the last cycle's, and the
-  queue keeps that one quantum from then on; it never holds more than
-  50 ms.
+  queue keeps that one quantum from then on, never more: a quantum a
+  cycle the source missed (a loaded machine runs the microphone's node
+  and not the source's) left there goes when the next comes, and the
+  delay stays one quantum (#1044).
 - **A change of voice** is made off the real-time thread (Sans bruit's
   models take some hundreds of milliseconds to read), then the voice
   playing fades out over 5 ms and the new one in from its start: no

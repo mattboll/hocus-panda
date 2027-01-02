@@ -317,7 +317,7 @@ impl Bed {
         };
         let done = self
             .hp
-            .dispatch_until(WAIT, |_| plain(&log).contains(text))?;
+            .dispatch_until(WAIT, |_| common::logged(&log).contains(text))?;
         anyhow::ensure!(done, "the shell never logged {text:?}");
         Ok(())
     }
@@ -327,7 +327,7 @@ impl Bed {
         let Some(log) = self.log.clone() else {
             anyhow::bail!("no log kept");
         };
-        let count = |log: &Path| plain(log).matches(text).count();
+        let count = |log: &Path| common::logged(log).matches(text).count();
         let done = self.hp.dispatch_until(WAIT, |_| count(&log) >= times)?;
         anyhow::ensure!(
             done,
@@ -463,26 +463,6 @@ impl Bed {
         self.press(KEY_LEFTBRACE);
         self.press(KEY_E);
     }
-}
-
-/// What the shell logged, without its colours.
-fn plain(log: &Path) -> String {
-    let text = String::from_utf8_lossy(&std::fs::read(log).unwrap_or_default()).into_owned();
-    let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars();
-    while let Some(c) = chars.next() {
-        if c == '\u{1b}' {
-            // `ESC [ … m`
-            for c in chars.by_ref() {
-                if c.is_ascii_alphabetic() {
-                    break;
-                }
-            }
-        } else {
-            out.push(c);
-        }
-    }
-    out
 }
 
 fn orange((r, g, b): (u8, u8, u8)) -> bool {
@@ -751,7 +731,7 @@ fn a_password_typed_on_a_french_keyboard_reaches_networkmanager_exactly() -> any
     // The row folded: the Freebox is the current network now.
     bed.popover_is(Some(popover(height(&[CURRENT], 7, 0.0))))?;
     // Nothing the shell logged, every crate at trace, says it.
-    let log = plain(bed.log.as_ref().expect("a log"));
+    let log = common::logged(bed.log.as_ref().expect("a log"));
     for part in [PASSWORD, "azerty&", "rty&1@"] {
         assert!(!log.contains(part), "the log says {part:?}");
     }
@@ -1237,7 +1217,9 @@ fn without_networkmanager_no_row_and_without_wifi_no_list() -> anyhow::Result<()
     )?;
     let drawn = hp.dispatch_until(Duration::from_secs(20), |hp| hp.connections_commits() > 0)?;
     assert!(drawn);
-    let said = hp.dispatch_until(WAIT, |_| plain(&log).contains("NetworkManager: not there"))?;
+    let said = hp.dispatch_until(WAIT, |_| {
+        common::logged(&log).contains("NetworkManager: not there")
+    })?;
     assert!(said, "the shell never said NetworkManager is away");
     // Its surface placed: a first commit comes before its size, and the
     // point aimed at was then one of the levels' surface, whose popover
@@ -1265,7 +1247,7 @@ fn without_networkmanager_no_row_and_without_wifi_no_list() -> anyhow::Result<()
     // No Wi-Fi's popover. What is under may open its own: until the levels
     // say where their top is, the surface sits over their items, and the
     // click (or the pointer resting there) opens theirs (#835).
-    let opened: Vec<String> = plain(&log)
+    let opened: Vec<String> = common::logged(&log)
         .lines()
         .filter(|l| l.contains("a popover opens"))
         .map(str::to_owned)
@@ -1358,7 +1340,7 @@ fn a_password_pasted_with_ctrl_v_reaches_networkmanager_without_its_line_break()
     assert_eq!(tries, 1, "{:?}", bed.nm.calls());
     // Nothing the shell logged, every crate at trace, says it, though it
     // was shown.
-    let log = plain(bed.log.as_ref().expect("a log"));
+    let log = common::logged(bed.log.as_ref().expect("a log"));
     for part in [PASSWORD, "azerty&", "rty&1@"] {
         assert!(!log.contains(part), "the log says {part:?}");
     }
@@ -1463,7 +1445,7 @@ fn nothing_is_pasted_from_an_empty_clipboard_one_without_text_or_a_client_that_h
         psk: Some(PASSWORD.to_owned()),
     })?;
     bed.logged("did not write it in time")?;
-    let log = plain(bed.log.as_ref().expect("a log"));
+    let log = common::logged(bed.log.as_ref().expect("a log"));
     assert!(
         !log.contains("pasted into the field"),
         "something was pasted"

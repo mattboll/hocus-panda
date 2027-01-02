@@ -304,10 +304,7 @@ impl Bed {
     }
 
     fn plain(&self) -> String {
-        String::from_utf8_lossy(&std::fs::read(&self.log).unwrap_or_default())
-            .chars()
-            .filter(|c| *c != '\u{1b}')
-            .collect()
+        common::logged(&self.log)
     }
 
     fn mark(&self) -> usize {
@@ -317,16 +314,15 @@ impl Bed {
     /// Waits for the shell to log `text` after `from`.
     fn logged_after(&mut self, from: usize, text: &str) -> anyhow::Result<String> {
         let log = self.log.clone();
-        let read = |log: &Path| {
-            String::from_utf8_lossy(&std::fs::read(log).unwrap_or_default())
-                .chars()
-                .filter(|c| *c != '\u{1b}')
-                .collect::<String>()
-        };
         let done = self.hp.dispatch_until(WAIT, |_| {
-            read(&log).get(from..).is_some_and(|l| l.contains(text))
+            common::logged(&log)
+                .get(from..)
+                .is_some_and(|l| l.contains(text))
         })?;
-        let after = read(&log).get(from..).unwrap_or_default().to_owned();
+        let after = common::logged(&log)
+            .get(from..)
+            .unwrap_or_default()
+            .to_owned();
         anyhow::ensure!(
             done,
             "the shell never logged {text:?}; it logged:\n{}",
@@ -401,10 +397,7 @@ impl Bed {
     fn icons_found_after(&mut self, from: usize) -> anyhow::Result<String> {
         let log = self.log.clone();
         let last = |log: &Path| {
-            let text = String::from_utf8_lossy(&std::fs::read(log).unwrap_or_default())
-                .chars()
-                .filter(|c| *c != '\u{1b}')
-                .collect::<String>();
+            let text = common::logged(log);
             text.get(from..)
                 .and_then(|l| l.lines().rfind(|l| l.contains("the launcher shows it")))
                 .unwrap_or_default()

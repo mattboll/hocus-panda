@@ -29,7 +29,8 @@
 //!   source's own quantum takes from. The two run in the same cycle, in
 //!   either order: when the source comes first, it takes what the last
 //!   cycle made, and the queue keeps that one quantum from then on.
-//!   Nothing else waits: the queue never holds more than 50 ms.
+//!   Nothing else waits: a quantum a cycle the source missed left there
+//!   goes when the next comes.
 //! - **A change of voice** is made off the real-time thread (Sans bruit's
 //!   models take some hundreds of milliseconds to read), then handed to
 //!   it, which fades from one to the other.
@@ -74,8 +75,6 @@ pub struct Options {
 const LATENCY: &str = "256/48000";
 /// Both streams' group: one driver for both.
 const GROUP: &str = "hocuspanda-voice";
-/// The queue between the two never holds more than this: 50 ms.
-const MOST_QUEUED: usize = RATE / 20;
 /// A quantum's samples at most, in one go.
 const CHUNK: usize = 1024;
 
@@ -179,14 +178,18 @@ pub struct Engine {
 }
 
 impl Engine {
-    /// Samples from the microphone, made by the voice into the queue.
+    /// Samples from the microphone, made by the voice into the queue. In
+    /// either order, the source has taken the last cycle's by now, unless
+    /// it missed that cycle (a loaded machine ran the microphone's node and
+    /// not the source's): kept, that quantum would delay the rest of the
+    /// reading by as much, a missed cycle more each time (#1044), so it
+    /// goes.
     pub fn heard(&mut self, samples: &[f32]) {
         self.block.clear();
         self.block.extend_from_slice(samples);
         self.voicer.run(&mut self.block);
+        self.queue.clear();
         self.queue.extend(self.block.iter().copied());
-        let extra = self.queue.len().saturating_sub(MOST_QUEUED);
-        self.queue.drain(..extra);
     }
 
     /// The source's quantum: what was made, else silence.
@@ -1307,6 +1310,27 @@ mod tests {
             engine.heard(&quantum);
             engine.said(&mut out);
         }
+        assert!(engine.queue.is_empty());
+    }
+
+    /// A cycle the source missed leaves two quanta waiting: the older goes,
+    /// and the delay is one quantum again, not two for the rest of the
+    /// reading (docs/design/voice.md, "Each quantum").
+    #[test]
+    fn a_cycle_the_source_missed_adds_no_delay() {
+        let mut engine = Engine::default();
+        let mut out = [0f32; 256];
+        let quantum = |n: usize| vec![n as f32; 256];
+        engine.heard(&quantum(0));
+        // The source first each cycle, but it misses cycle 2's.
+        for n in 1..6 {
+            if n != 2 {
+                engine.said(&mut out);
+            }
+            engine.heard(&quantum(n));
+        }
+        engine.said(&mut out);
+        assert_eq!(out.to_vec(), quantum(5));
         assert!(engine.queue.is_empty());
     }
 }

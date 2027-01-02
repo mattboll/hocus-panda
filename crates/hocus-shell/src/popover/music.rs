@@ -77,7 +77,7 @@ const RAIL: Ink = Ink::Dark(Color::from_rgba8(255, 255, 255, 0.12));
 const ROW_FILL: Ink = Ink::Dark(Color::from_rgba8(255, 255, 255, 0.05));
 const ROW_HOVER: Ink = Ink::Dark(Color::from_rgba8(255, 255, 255, 0.09));
 const SEP: Ink = Ink::Dark(Color::from_rgba8(255, 255, 255, 0.07));
-const ON_ACCENT: Ink = Ink::Dark(Color::from_rgb8(0x0B, 0x10, 0x20));
+const ON_ACCENT: Ink = crate::theme::ON_ACCENT;
 
 /// What holds the keyboard's ring.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -417,6 +417,8 @@ enum Key {
     Squash,
     Neck,
     Tilt,
+    /// The body's lean from the hips (degrees; the peek's trip, #1038).
+    Lean,
     LookX,
     LookY,
 }
@@ -772,8 +774,7 @@ impl Actor {
     /// Its burst played in place, without a hop: the empty state's panda
     /// as its surface opens (the wink's wave of its hat).
     pub fn greet(&mut self) {
-        self.start_burst(0.12);
-        self.moving = true;
+        self.burst(0.12);
     }
 
     /// It looks toward `(x, y)` (-1 to 1 each, the screen's way: y down)
@@ -807,6 +808,48 @@ impl Actor {
         self.after(1.65, Act::FallOut);
         self.after(2.4, Act::Gone);
         self.moving = true;
+    }
+
+    /// It crouches for `secs` (squash -0.1, its neck dipping `neck`): the
+    /// anticipation of a hop it does not make itself, the peek's trip
+    /// carrying it (#1038).
+    pub fn crouch(&mut self, secs: f32, neck: f32) {
+        let ramp = (secs * 0.35).min(0.05);
+        self.hold(Key::Squash, -0.1, 0.0, secs, ramp);
+        if neck != 0.0 {
+            self.hold(Key::Neck, neck, 0.0, secs, ramp);
+        }
+        self.moving = true;
+    }
+
+    /// It leans `degrees` from its hips (negative: toward its left) for
+    /// `secs`, eased in and out over `ramp`.
+    pub fn lean(&mut self, degrees: f32, secs: f32, ramp: f32) {
+        self.hold(Key::Lean, degrees, 0.0, secs, ramp);
+        self.moving = true;
+    }
+
+    /// It lands from a jump it did not make itself (the peek's path),
+    /// coming down at `speed` drawing units a second: it squashes, its
+    /// neck dips, its ears and hat follow through.
+    pub fn land(&mut self, speed: f32) {
+        let v = speed.abs().min(400.0);
+        self.body.squash.v -= v * 0.012 + 0.6;
+        self.body.neck.v += v * 0.04 + 2.0;
+        self.kick_ears(-v * 0.6 - 30.0);
+        self.body.hat.v += v * 0.2 + 20.0;
+        self.moving = true;
+    }
+
+    /// Its mood's burst played in place, from `delay` s, without a hop.
+    pub fn burst(&mut self, delay: f32) {
+        self.start_burst(delay);
+        self.moving = true;
+    }
+
+    /// Whether it is in the air (dropping into its place, a hop).
+    pub fn airborne(&self) -> bool {
+        self.moving && self.air
     }
 
     /// How high it is off its place now (drawing units, up negative).
@@ -1108,13 +1151,15 @@ impl Actor {
         for act in due {
             self.act(act);
         }
-        let (mut squash, mut neck, mut tilt, mut look_x, mut look_y) = (0.0, 0.0, 0.0, 0.0, 0.0);
+        let (mut squash, mut neck, mut tilt, mut lean, mut look_x, mut look_y) =
+            (0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
         self.holds.retain(|hold| t <= hold.b + hold.ramp);
         for hold in &self.holds {
             let held = match hold.key {
                 Key::Squash => &mut squash,
                 Key::Neck => &mut neck,
                 Key::Tilt => &mut tilt,
+                Key::Lean => &mut lean,
                 Key::LookX => &mut look_x,
                 Key::LookY => &mut look_y,
             };
@@ -1223,7 +1268,7 @@ impl Actor {
             s.step(h, 0.0);
         }
         b.tilt.step(h, tilt);
-        b.lean.step(h, 0.0);
+        b.lean.step(h, lean);
         b.eyes_x.step(h, look_x);
         b.eyes_y.step(h, look_y);
         b.head_x.step(h, look_x * 0.8);

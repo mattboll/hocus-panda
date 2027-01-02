@@ -11,7 +11,7 @@ use iced::{
 };
 
 use crate::levels::draw::{
-    BOOSTED, MUTED_FILL, NOTCH as MARK_NOTCH, NOTCH_OUT, NOTCH_WIDTH, TEXT, TRACK,
+    BOOSTED, MUTED_FILL, NOTCH as MARK_NOTCH, NOTCH_OUT, NOTCH_WIDTH, TRACK,
 };
 use crate::theme::Ink;
 
@@ -130,7 +130,7 @@ pub(crate) fn slider(
             KNOB_SHADOW.scale_alpha(share),
         );
     }
-    f.fill(&Path::circle(centre, size / 2.0), TEXT.get());
+    crate::theme::knob(f, centre, size / 2.0);
 }
 
 /// The bars' screens' scales, by screen, as iced says them.

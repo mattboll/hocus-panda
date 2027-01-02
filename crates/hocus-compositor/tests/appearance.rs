@@ -53,25 +53,6 @@ struct Bed {
     file: PathBuf,
 }
 
-/// The shell's log, without its colours' escape sequences.
-fn plain(log: &Path) -> String {
-    let text = String::from_utf8_lossy(&std::fs::read(log).unwrap_or_default()).into_owned();
-    let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars();
-    while let Some(c) = chars.next() {
-        if c == '\u{1b}' {
-            for c in chars.by_ref() {
-                if c.is_ascii_alphabetic() {
-                    break;
-                }
-            }
-        } else {
-            out.push(c);
-        }
-    }
-    out
-}
-
 /// One pixel of the screen, as red, green, blue.
 fn pixel(hp: &mut Headless, (x, y): (i32, i32)) -> anyhow::Result<[u8; 3]> {
     let (width, _, bytes) = hp.screenshot(0)?;
@@ -181,7 +162,9 @@ impl Bed {
                         && l.ends_with(&format!("accent={accent}"))
                 })
         };
-        let done = self.hp.dispatch_until(WAIT, |_| said(&plain(&log)))?;
+        let done = self
+            .hp
+            .dispatch_until(WAIT, |_| said(&common::logged(&log)))?;
         anyhow::ensure!(done, "the shell never drew in {theme} {accent}");
         Ok(())
     }
@@ -210,7 +193,7 @@ impl Bed {
         let log = self.log.clone();
         let read = self
             .hp
-            .dispatch_until(WAIT, |_| plain(&log).contains("the day holds"))?;
+            .dispatch_until(WAIT, |_| common::logged(&log).contains("the day holds"))?;
         anyhow::ensure!(read, "the day was never read");
         // The clock's group lit under the pointer, then a click.
         let lit = |text: &str, from: usize| {
@@ -221,12 +204,12 @@ impl Bed {
         };
         let mut hovered = false;
         for _ in 0..50 {
-            let from = plain(&log).len();
+            let from = common::logged(&log).len();
             common::point(&mut self.hp, (date.0, 500.0))?;
             common::wait(&mut self.hp, Duration::from_millis(50))?;
             common::point(&mut self.hp, date)?;
             common::wait(&mut self.hp, Duration::from_millis(100))?;
-            if lit(&plain(&log), from) {
+            if lit(&common::logged(&log), from) {
                 hovered = true;
                 break;
             }
@@ -244,7 +227,7 @@ impl Bed {
             open,
             "no calendar: {:?}\n{}",
             self.hp.popover_surfaces(),
-            plain(&self.log)
+            common::logged(&self.log)
         );
         common::at_rest(&mut self.hp)?;
         Ok(self.hp.popover_surfaces()[0].1)
@@ -266,9 +249,9 @@ impl Bed {
         };
         let done = self
             .hp
-            .dispatch_until(WAIT, |_| found(&plain(&log)).is_some())?;
+            .dispatch_until(WAIT, |_| found(&common::logged(&log)).is_some())?;
         anyhow::ensure!(done, "no {item} on the card");
-        let (x, y) = found(&plain(&log)).unwrap_or_default();
+        let (x, y) = found(&common::logged(&log)).unwrap_or_default();
         let at = (f64::from(SCREEN.0) - 8.0 + x, 8.0 + y);
         let reached = self.hp.dispatch_until(WAIT, |hp| {
             hp.drawn_layers(TASKS_NAMESPACE)
@@ -342,7 +325,8 @@ fn the_accent_changes_the_bars_accent_colour() -> anyhow::Result<()> {
         "{FILE}\n[appearance]\naccent = \"rose\"\ntheme = \"light\"\n"
     ))?;
     bed.themed("light", "rose")?;
-    bed.until(at, |c| near(c, [0xE0, 0x7A, 0xB5]))?;
+    // On light the accent fills with its deep tone (#1046).
+    bed.until(at, |c| near(c, [0xAE, 0x4D, 0x87]))?;
     Ok(())
 }
 
@@ -567,7 +551,10 @@ fn high_contrast_reinforces_the_theme_and_drops_the_glass() -> anyhow::Result<()
             .find(|l| l.contains("the theme theme="))
             .is_some_and(|l| l.contains(" contrast "))
     };
-    assert!(told(&plain(&log)), "the shell was not told high contrast");
+    assert!(
+        told(&common::logged(&log)),
+        "the shell was not told high contrast"
+    );
     assert!(!bed.hp.glass_on());
     bed.until(BAR_BACKGROUND, |c| near(c, [0x05, 0x07, 0x0C]))?;
     // A hover is a 1 px border in `text.dim` (#E2E6EE), not a fill: the
@@ -619,7 +606,7 @@ fn high_contrast_reinforces_the_theme_and_drops_the_glass() -> anyhow::Result<()
     // Off: the light theme's own background.
     bed.write(&format!("{FILE}\n[appearance]\ntheme = \"light\"\n"))?;
     let off = bed.hp.dispatch_until(WAIT, |_| {
-        plain(&log)
+        common::logged(&log)
             .lines()
             .rev()
             .find(|l| l.contains("the theme theme="))
@@ -672,14 +659,14 @@ fn settings(bed: &mut Bed) -> anyhow::Result<Option<PathBuf>> {
             .iter()
             .any(|w| w.app_id.as_deref() == Some(APP_ID) && w.keyboard)
     })?;
-    anyhow::ensure!(open, "the window never opened: {}", plain(&log));
+    anyhow::ensure!(open, "the window never opened: {}", common::logged(&log));
     Ok(Some(log))
 }
 
 /// What the window shows, once `done` holds of it.
 fn shows(bed: &mut Bed, log: &Path, done: impl Fn(&Value) -> bool) -> anyhow::Result<Value> {
     let read = |log: &Path| -> Option<Value> {
-        let text = plain(log);
+        let text = common::logged(log);
         let line = text.lines().rev().find(|l| l.contains(" shows {"))?;
         let at = line.find(" shows {")? + " shows ".len();
         serde_json::from_str(&line[at..]).ok()
@@ -1019,7 +1006,7 @@ fn at_150_on_a_short_screen_the_picker_and_the_lock_fit_it() -> anyhow::Result<(
     })?;
     anyhow::ensure!(shown, "no picker");
     let picker = bed.hp.drawn_layers(hocus_link::EMOJI_NAMESPACE)[0].1;
-    let opened = plain(&bed.log)
+    let opened = common::logged(&bed.log)
         .lines()
         .rfind(|l| l.contains("the emoji picker opens"))
         .and_then(zoom_of)
@@ -1043,7 +1030,7 @@ fn at_150_on_a_short_screen_the_picker_and_the_lock_fit_it() -> anyhow::Result<(
     bed.hp.lock();
     let log = bed.log.clone();
     let fitted = |log: &Path| {
-        plain(log)
+        common::logged(log)
             .lines()
             .rfind(|l| l.contains("a surface fitted to its screen") && l.contains("1440.0, 900.0"))
             .and_then(zoom_of)
@@ -1256,7 +1243,7 @@ fn screenshots_for_the_pull_request() -> anyhow::Result<()> {
     let log = bed.log.clone();
     let drawn = bed
         .hp
-        .dispatch_until(WAIT, |_| plain(&log).contains("the lock is drawn"))?;
+        .dispatch_until(WAIT, |_| common::logged(&log).contains("the lock is drawn"))?;
     anyhow::ensure!(drawn, "no lock");
     save(&mut bed, "lock-light.png", (0, 0, SCREEN.0, SCREEN.1))?;
     Ok(())

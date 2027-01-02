@@ -102,7 +102,7 @@ const AMBER: Ink = Ink::Dark(rgb(0xF5B44A));
 const CANCEL_FILL: Ink = Ink::Dark(rgba(255, 255, 255, 0.06));
 const CANCEL_RIM: Ink = Ink::Dark(rgba(255, 255, 255, 0.12));
 const HOVER: Ink = Ink::Dark(rgba(255, 255, 255, 0.10));
-const ON_ACCENT: Ink = Ink::Fixed(rgb(0x0B1020));
+const ON_ACCENT: Ink = crate::theme::ON_ACCENT;
 
 /// What holds the keyboard.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

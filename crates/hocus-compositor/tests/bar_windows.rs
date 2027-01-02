@@ -218,25 +218,6 @@ fn start(machine: &Machine) -> anyhow::Result<Option<Bed>> {
     }))
 }
 
-/// The shell's log, without its colours' escape sequences.
-fn plain(log: &Path) -> String {
-    let text = String::from_utf8_lossy(&std::fs::read(log).unwrap_or_default()).into_owned();
-    let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars();
-    while let Some(c) = chars.next() {
-        if c == '\u{1b}' {
-            for c in chars.by_ref() {
-                if c.is_ascii_alphabetic() {
-                    break;
-                }
-            }
-        } else {
-            out.push(c);
-        }
-    }
-    out
-}
-
 /// The windows' surface and the tiles' top, if drawn now with the
 /// windows' group `height` tall and 14 px over the desktops' tiles (or
 /// dots) as they are drawn: each is a surface of its own, and the shell's
@@ -301,8 +282,8 @@ impl Bed {
         };
         let done = self
             .hp
-            .dispatch_until(WAIT, |_| last(&plain(&log)).is_some())?;
-        let text = plain(&self.log);
+            .dispatch_until(WAIT, |_| last(&common::logged(&log)).is_some())?;
+        let text = common::logged(&self.log);
         anyhow::ensure!(
             done,
             "the shell's last {what:?} never held {holds:?}: {:?}\n{}",
@@ -341,7 +322,7 @@ impl Bed {
     }
 
     fn windows_log(&self) -> String {
-        plain(&self.log)
+        common::logged(&self.log)
             .lines()
             .filter(|l| l.contains("windows") || l.contains("popover"))
             .collect::<Vec<_>>()
@@ -397,7 +378,7 @@ impl Bed {
         let log = self.log.clone();
         let key = format!("{item}@");
         let placed = |hp: &Headless| -> Option<(f64, f64)> {
-            let text = plain(&log);
+            let text = common::logged(&log);
             let line = text.lines().rev().find(|l| l.contains(AT_REST))?;
             let (x, y) = line
                 .split(&key)
@@ -1152,7 +1133,7 @@ fn each_screens_bar_lists_its_own_screens_windows() -> anyhow::Result<()> {
     xs.sort_unstable();
     assert_eq!(xs, [FULL_X, 1920 + FULL_X]);
     // Each bar shows its own line: the first bar's never Droite.
-    let text = plain(&bed.log);
+    let text = common::logged(&bed.log);
     assert!(
         !text
             .lines()

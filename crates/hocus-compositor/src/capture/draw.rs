@@ -720,7 +720,7 @@ impl State {
             &crate::glass::capture_pane(&output.name()),
             around.to_physical_precise_round(scale),
             scale,
-            crate::glass::Frost::BAR,
+            self.bar_frost(),
             behind,
         )?;
         crate::render::glass_piece(

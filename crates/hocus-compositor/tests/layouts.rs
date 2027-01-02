@@ -273,7 +273,9 @@ impl Bed {
     fn logged_after(&mut self, from: usize, text: &str) -> anyhow::Result<()> {
         let log = self.log.clone();
         let done = self.hp.dispatch_until(WAIT, |_| {
-            plain(&log).get(from..).is_some_and(|l| l.contains(text))
+            common::logged(&log)
+                .get(from..)
+                .is_some_and(|l| l.contains(text))
         })?;
         anyhow::ensure!(done, "the shell never logged {text:?}");
         Ok(())
@@ -285,7 +287,7 @@ impl Bed {
 
     /// How long the log is now.
     fn mark(&self) -> usize {
-        plain(&self.log).len()
+        common::logged(&self.log).len()
     }
 
     /// The pixels of `rect` (global).
@@ -392,25 +394,6 @@ impl Bed {
             after.3 - before.3,
         ))
     }
-}
-
-/// What the shell logged, without its colours.
-fn plain(log: &Path) -> String {
-    let text = String::from_utf8_lossy(&std::fs::read(log).unwrap_or_default()).into_owned();
-    let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars();
-    while let Some(c) = chars.next() {
-        if c == '\u{1b}' {
-            for c in chars.by_ref() {
-                if c.is_ascii_alphabetic() {
-                    break;
-                }
-            }
-        } else {
-            out.push(c);
-        }
-    }
-    out
 }
 
 /// What the row's log line says for a layout.
@@ -542,7 +525,7 @@ fn one_layout_no_row_and_no_click_taken() -> anyhow::Result<()> {
     bed.click((x, y))?;
     wait(&mut bed.hp, Duration::from_millis(500))?;
     assert_eq!(bed.hp.layout(), 0);
-    assert!(!plain(&bed.log).contains("the layout's row shows it layout=Some"));
+    assert!(!common::logged(&bed.log).contains("the layout's row shows it layout=Some"));
     // The mini form: no button, the levels' surface as it was.
     chord(
         &mut bed.hp,

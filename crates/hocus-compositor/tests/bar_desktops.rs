@@ -291,9 +291,11 @@ impl Bed {
     fn logged_after(&mut self, from: usize, text: &str) -> anyhow::Result<()> {
         let log = self.log.clone();
         let done = self.hp.dispatch_until(WAIT, |_| {
-            plain(&log).get(from..).is_some_and(|l| l.contains(text))
+            common::logged(&log)
+                .get(from..)
+                .is_some_and(|l| l.contains(text))
         })?;
-        let lines: Vec<String> = plain(&log)
+        let lines: Vec<String> = common::logged(&log)
             .get(from..)
             .unwrap_or_default()
             .lines()
@@ -313,7 +315,7 @@ impl Bed {
     }
 
     fn mark(&self) -> usize {
-        plain(&self.log).len()
+        common::logged(&self.log).len()
     }
 
     /// The pixel at (`x`, `y`), global: red, green, blue. Read once the
@@ -358,7 +360,7 @@ impl Bed {
             anyhow::ensure!(
                 start.elapsed() < WAIT,
                 "the screen never showed {what}; the tiles last drew: {:?}",
-                plain(&self.log)
+                common::logged(&self.log)
                     .lines()
                     .rev()
                     .find(|l| l.contains("the desktops' tiles show it"))
@@ -432,7 +434,10 @@ impl Bed {
 
     /// What the shell logged past `mark`.
     fn said_since(&self, mark: usize) -> String {
-        plain(&self.log).get(mark..).unwrap_or_default().to_owned()
+        common::logged(&self.log)
+            .get(mark..)
+            .unwrap_or_default()
+            .to_owned()
     }
 
     /// Opens a window and keeps its client. The shell looks its icon up
@@ -510,25 +515,6 @@ impl Bed {
 /// The accent's green: the ring's is its "on dark" text (`#7EE0A0`).
 fn green([r, g, b]: [u8; 3]) -> bool {
     g > 140 && r < 130 && b <= 170 && g > r + 40
-}
-
-/// What the shell logged, without its colours.
-fn plain(log: &Path) -> String {
-    let text = String::from_utf8_lossy(&std::fs::read(log).unwrap_or_default()).into_owned();
-    let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars();
-    while let Some(c) = chars.next() {
-        if c == '\u{1b}' {
-            for c in chars.by_ref() {
-                if c.is_ascii_alphabetic() {
-                    break;
-                }
-            }
-        } else {
-            out.push(c);
-        }
-    }
-    out
 }
 
 /// The light of a pixel: its darkest channel.
@@ -809,9 +795,9 @@ fn a_windows_menu_opens_with_its_top_on_its_line() -> anyhow::Result<()> {
         };
         let found = bed
             .hp
-            .dispatch_until(WAIT, |_| said(&plain(&log)).is_some())?;
+            .dispatch_until(WAIT, |_| said(&common::logged(&log)).is_some())?;
         anyhow::ensure!(found, "no line for window {id}");
-        let at = said(&plain(&log)).unwrap_or_default();
+        let at = said(&common::logged(&log)).unwrap_or_default();
         let (x, y) = at
             .split_once(',')
             .ok_or_else(|| anyhow::anyhow!("no place in {at:?}"))?;

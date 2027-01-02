@@ -881,7 +881,7 @@ impl ShellBed {
     }
 
     fn log(&self) -> String {
-        String::from_utf8_lossy(&std::fs::read(&self.log).unwrap_or_default()).into_owned()
+        common::logged(&self.log)
     }
 
     fn click(&mut self, x: i32, y: i32) -> anyhow::Result<()> {

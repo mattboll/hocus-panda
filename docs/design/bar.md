@@ -636,6 +636,22 @@ moving part is a group of the still drawing that a frame transforms.
     confetti twinkle); back into the bar after **8 s**, in 260 ms (`cubic-bezier(0.5, 0,
     0.75, 0.3)`), fading out over 220 ms (`ease-in`). With reduced motion,
     or a shell on the CPU: it fades in and out in place, without sliding.
+  - **The agent's own panda** (#1038, the approved spec of #946, "The
+    peek"): when the pandas play, the panda that comes out is the row's
+    own, not one from under the bar. Its row takes its new place first
+    and the panda rides it (450 ms), crouches (140 ms), hops to the bar's
+    window-facing edge (300 ms, a 14 px arc, leaning 7°) and stands across
+    it, its seat left empty with a faint floor mark; it leans 13° out over
+    the edge (550 ms), crouches (100 ms) and jumps out beside the bar
+    (500 ms, a 46 px arc) growing to 200 px, lands, plays its burst, and
+    its bubble fades in (260 ms). After 8 s (from then) it comes back the
+    same way, shrinking into its seat wherever its row is (the crouch
+    160 ms, the jump 480 ms; 80 and 360 when it goes early: clicked, its
+    agent dealt with, the briefing opening), and its row takes it over once
+    it is still. A row under "+ N" shows while its panda is out and back.
+    In the mini form only the waiting square's panda goes out (44 →
+    200 px), once it has landed in it; a done agent, or one waiting after
+    another, has no peek there. The winking panda keeps the slide above.
   - **A click** on it (panda or bubble) goes to the agent (§8), the streak
     from the panda, and it goes back at once.
   - Several at once: in turn, the next once the one out is back (#946);
@@ -1040,27 +1056,32 @@ file changes.
 
 | Token | Dark | Light |
 |---|---|---|
-| `bar.bg` | `linear(rgba(22,27,42,0.70) → rgba(14,17,28,0.78))`, blur 26 px, saturation 1.35; opaque `#161B2A → #0E111C` | `linear(rgba(245,246,249,0.62) → rgba(238,240,245,0.70))`; opaque `#F3F4F8 → #EEF0F5` |
-| `bar.border` | `rgba(255,255,255,0.10)` | `rgba(20,25,38,0.12)` |
-| popovers' background | `rgba(22,27,42,0.72) → rgba(14,17,28,0.82)`; opaque `#161B2A → #0E111C` | `rgba(245,246,249,0.84) → rgba(238,240,245,0.90)`; opaque `#F5F6F9 → #EEF0F5` |
-| `text` / `text.2` / `text.dim` / `text.faint` | `#EEF1F6` / `#D5DBE5` / `#A9B2C2` / `#8C96A8` | `#141926` / `#2A3142` / `#4A5466` / `#5C6678` |
-| window / sidebar (the Settings, the dialogs) | `#141926` / `#0F131C` | `#F5F6F9` / `#E9ECF2` |
-| card, its rim, a divider | `rgba(255,255,255,0.035)`, `0.07`, `0.06` | `#FFFFFF`, `rgba(20,25,38,0.09)`, `0.08` |
-| control, its rim; menu | `rgba(255,255,255,0.06)`, `0.12`; `#1F2534` | `#FFFFFF`, `rgba(20,25,38,0.16)`; `#FFFFFF` |
-| switch off; segmented; chosen segment | `rgba(255,255,255,0.18)`; `0.05`; `0.13` | `rgba(20,25,38,0.22)`; `0.06`; `#FFFFFF` |
-| hovers and fills | white at their opacity | `#141926` at 1.25 times it |
+| `bar.bg` | `linear(rgba(22,27,42,0.70) → rgba(14,17,28,0.78))`, blur 26 px, saturation 1.35; opaque `#161B2A → #0E111C` | `linear(rgba(252,252,254,0.62) → rgba(246,247,250,0.70))`, blur 26 px, saturation 1.6, over the floor `#C9CED8`; opaque `#F8F9FB → #F1F3F7` |
+| `bar.border` | `rgba(255,255,255,0.10)` | `rgba(14,18,28,0.12)`, and 1 px `rgba(255,255,255,0.75)` inside along the top |
+| popovers' background | `rgba(22,27,42,0.72) → rgba(14,17,28,0.82)`; opaque `#161B2A → #0E111C` | `rgba(252,252,254,0.72) → rgba(246,247,250,0.80)` over the floor; opaque `#F8F9FB → #F1F3F7` |
+| `text` / `text.2` / `text.dim` / `text.faint` | `#EEF1F6` / `#D5DBE5` / `#A9B2C2` / `#8C96A8` | `#0E121C` / `#262D3C` / `#3F4858` / `#566072` |
+| window / sidebar (the Settings, the dialogs) | `#141926` / `#0F131C` | `#F7F8FB` / `#EDF0F5` |
+| card, its rim, a divider | `rgba(255,255,255,0.035)`, `0.07`, `0.06` | `#FFFFFF`, `rgba(14,18,28,0.10)`, `0.09` |
+| control, its rim; menu | `rgba(255,255,255,0.06)`, `0.12`; `#1F2534` | `#FFFFFF`, `rgba(14,18,28,0.20)`; `#FFFFFF` |
+| switch off; segmented; chosen segment | `rgba(255,255,255,0.18)`; `0.05`; `0.13` | `rgba(14,18,28,0.28)`; `0.07`; `#FFFFFF` |
+| hovers and fills | white at their opacity | `#0E121C` at 1.35 times it |
+| popovers' shadow | `0 14px 40px` at 0.38 | `0 16px 40px` at 0.20, the emoji picker's and the projects' as much lighter |
+| a switch's or a slider's knob | `text` | `#FFFFFF`, a 1 px ring of the text at 0.16 |
 | the Settings' toast | `#262C3C` | `#262C3C` (dark in both) |
-| on the accent's fill | `#0B1020` | `#0B1020` |
-| `accent` | the accent's base (below) | the same |
+| on the accent's fill | `#0B1020` | `#FFFFFF` |
+| `accent` | the accent's base (below) | its deep tone (below) |
 | text in the accent | its "on dark" | its "on light" |
-| `state.wait` / `state.meeting` / `state.stuck` | `#F5B44A` / `#8FB3FF` / `#F2945B` | as fills the same; as text `#8F5E0A` / `#2F5FC4` / `#A84A14` |
+| `state.wait` / `state.meeting` / `state.stuck` | `#F5B44A` / `#8FB3FF` / `#F2945B` | the same as fills; as text by the rule below |
 | `gauge.sound` / `gauge.light` / `gauge.battery` | `#5B8DEF→#8FB3FF` / `#E8B44E→#FFE08A` / `#3FA66B→#7EE0A0` | the same |
 | fonts | Martian Mono (clock), Unbounded (counts), Manrope (text) | the same |
 
 The accents (base; text on dark; text on light): green, the default,
 `#6CC287` / `#7EE0A0` / `#2E7D4A`; blue `#5B8DEF` / `#8FB3FF` / `#2F5FC4`;
 violet `#9B84F0` / `#C3B4FF` / `#5B45B8`; rose `#E07AB5` / `#F2A6D0` /
-`#A8326F`; teal `#3FB8AF` / `#7FD8D0` / `#1D766F`; the wallpaper's, its
+`#A8326F`; teal `#3FB8AF` / `#7FD8D0` / `#1D766F`. On light they fill with
+a deep tone carrying white (5:1): green `#247F48`, blue `#3D6CCB`, violet
+`#775EC6`, rose `#AE4D87`, teal `#057D76`, the others computed the same
+way (#1046). The wallpaper's, its
 dominant hue lifted to their lightness (the primary screen's, 6.3: Nuit
 gives `#7A96E0` / `#A4B8F0` / `#3A58B0`, Brume, Aube and Forêt their main
 glow's, the plain colour its own, a picture its strongest hue). The accent is what is chosen, on or
@@ -1070,11 +1091,16 @@ pandas keep their own colours. Every text pair passes 4.5:1 (a unit test
 of `hocus-link` checks it).
 
 A colour the programs draw that is not one of these tokens is read on
-light by rule (`hocus_link::theme::on_light`): a white at some opacity
-becomes `#141926` at 1.25 times it, a near-white the text, a dark
-background the light window's at the same opacity, a shadow half as
-strong, the states as text their darker values above; the others keep
-theirs. Givre and Matrix (below) are two more themes; a theme by the
+light by rule (`hocus_link::theme::on_light`, #1046): it keeps the reading
+it had on dark. A white veil becomes `#0E121C` at 1.35 times it; a grey
+the grey of its hue at the same contrast on the light window; an opaque
+colour (a text, a mark, a fill) its hue darkened in OKLab lightness to
+5.4:1 on the window; a state's tint its colour at 1.6 times; a dark
+background the light window's; a shadow `#0E1430` at 0.6 times. What must
+stay as drawn (the gauges, the pandas, the badges' inks) is drawn fixed.
+The light glass's floor lightens the blurred backdrop to at least
+`#C9CED8`, so its text reads over any wallpaper; the overview keeps its
+dark drawing. Givre and Matrix (below) are two more themes; a theme by the
 time of day is for later.
 
 ### Givre (#740)

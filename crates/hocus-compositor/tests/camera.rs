@@ -254,6 +254,12 @@ fn start(colour: [u8; 3], change: impl FnOnce(&mut Config)) -> anyhow::Result<Be
         ..Config::default()
     };
     config.keyboard.layouts = vec!["us".to_owned()];
+    // A picture of one colour has nobody in it: « Je reviens » would
+    // stand in for it after 10 s, which a loaded machine reaches in the
+    // middle of a test of something else, and the camera measures the
+    // light only on the frames it looks for the person in (#1060). Its
+    // own test turns it on.
+    config.camera.away = false;
     change(&mut config);
     let hp = Headless::start_with(
         HeadlessConfig {
@@ -661,22 +667,7 @@ impl WindowBed {
 
     /// The shell's log, without its colours.
     fn log(&self) -> String {
-        let text =
-            String::from_utf8_lossy(&std::fs::read(&self.log).unwrap_or_default()).into_owned();
-        let mut out = String::with_capacity(text.len());
-        let mut chars = text.chars();
-        while let Some(c) = chars.next() {
-            if c == '\u{1b}' {
-                for c in chars.by_ref() {
-                    if c.is_ascii_alphabetic() {
-                        break;
-                    }
-                }
-            } else {
-                out.push(c);
-            }
-        }
-        out
+        common::logged(&self.log)
     }
 
     /// Waits until the shell logs `what` on a line holding all of `with`.
@@ -772,7 +763,22 @@ impl WindowBed {
             "the in-use sign is drawn at rest",
             &["kinds=[Microphone, Camera]"],
         )?;
-        let sign = common::drawn(&mut self.hp, hocus_link::IN_USE_NAMESPACE)?[0].1;
+        // The shell logs the frame as it draws it, before the compositor
+        // has its buffer: the sign's surface read then can still be the
+        // camera's alone (the mini form's is a tile shorter), and a click
+        // at its middle lands beside the tiles, on the sign, which opens
+        // the in-use popover instead (#1044, under load). So the sign is
+        // read once it has room for both tiles.
+        let room =
+            |r: &hocus_compositor::model::Rect| r.height >= 2 * 24 + 4 || r.width >= 2 * 30 + 4;
+        let grown = self.hp.dispatch_until(WAIT, |hp| {
+            hp.drawn_layers(hocus_link::IN_USE_NAMESPACE)
+                .first()
+                .is_some_and(|(_, r)| room(r))
+        })?;
+        let drawn = self.hp.drawn_layers(hocus_link::IN_USE_NAMESPACE);
+        anyhow::ensure!(grown, "the sign never had room for two tiles: {drawn:?}");
+        let sign = drawn[0].1;
         // Two tiles of 30 × 24 px, 4 px apart, in the sign's middle: side
         // by side in the full form, one over the other in the mini one.
         let (cx, cy) = (
@@ -975,7 +981,10 @@ impl Bed {
 /// back takes it away.
 #[test]
 fn je_reviens_shows_on_an_empty_picture_and_goes_as_someone_comes_back() -> anyhow::Result<()> {
-    let mut bed = start([205, 200, 192], |c| c.camera.lighting = false)?;
+    let mut bed = start([205, 200, 192], |c| {
+        c.camera.lighting = false;
+        c.camera.away = true;
+    })?;
     let reader = read(&bed.pipewire.socket)?;
     let room = bed.settled(&reader, 3)?;
     assert!(luma(room) > 150.0, "{room:?}");

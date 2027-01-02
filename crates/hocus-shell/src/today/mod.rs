@@ -266,6 +266,9 @@ pub fn mini_height() -> f32 {
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 
+/// Held by [`refresh`] from what it reads to what it keeps.
+static REFRESH: Mutex<()> = Mutex::new(());
+
 fn state<T>(with: impl FnOnce(&mut State) -> T) -> T {
     let mut state = STATE.lock().unwrap_or_else(PoisonError::into_inner);
     with(state.get_or_insert_with(State::default))
@@ -331,6 +334,11 @@ pub fn moved() {
 /// Today's events as the day and the clock say now: if they changed, every
 /// bar's rows again.
 pub fn refresh() {
+    // One refresh at a time, from reading the day to keeping its lines: it
+    // is called on the day's thread, the weather's and the loop's, and one
+    // that read the day before a change and kept its lines after another
+    // had kept the new ones put the old back until the next minute (#1052).
+    let one = REFRESH.lock().unwrap_or_else(PoisonError::into_inner);
     let now = crate::notifications::wall();
     // Hidden (`[panel] today`, 6.4): no lines, as with nothing after the
     // meeting.
@@ -352,6 +360,7 @@ pub fn refresh() {
         s.mini = mini;
         (true, moved)
     });
+    drop(one);
     if mini_moved {
         // The mini column's items under it, the meeting's mark and the
         // sign of what is in use among them.

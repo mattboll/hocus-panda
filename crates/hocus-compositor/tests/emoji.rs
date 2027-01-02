@@ -109,7 +109,7 @@ impl Bed {
     }
 
     fn mark(&self) -> usize {
-        plain(&self.log).len()
+        common::logged(&self.log).len()
     }
 
     /// The last line of the shell's that holds `what` after `from`, once
@@ -117,7 +117,7 @@ impl Bed {
     fn said_after(&mut self, from: usize, what: &str, text: &str) -> anyhow::Result<String> {
         let log = self.log.clone();
         let last = |log: &Path| {
-            plain(log)
+            common::logged(log)
                 .get(from..)
                 .and_then(|l| l.lines().rfind(|l| l.contains(what)).map(str::to_owned))
                 .unwrap_or_default()
@@ -272,25 +272,6 @@ fn letter(c: char) -> Option<u32> {
         row.find(c)
             .map(|at| first + u32::try_from(at).unwrap_or_default())
     })
-}
-
-/// The shell's log, without its colours' escape sequences.
-fn plain(log: &Path) -> String {
-    let text = String::from_utf8_lossy(&std::fs::read(log).unwrap_or_default()).into_owned();
-    let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars();
-    while let Some(c) = chars.next() {
-        if c == '\u{1b}' {
-            for c in chars.by_ref() {
-                if c == 'm' {
-                    break;
-                }
-            }
-        } else {
-            out.push(c);
-        }
-    }
-    out
 }
 
 #[test]
