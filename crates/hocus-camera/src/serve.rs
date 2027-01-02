@@ -80,11 +80,13 @@ pub struct Options {
     pub name: String,
 }
 
-/// The face's light follows this much of each frame: about a second.
-const FACE_FOLLOW: f32 = 1.0 / 30.0;
-/// It is said every this many frames, when it moved more than
-/// [`FACE_STEP`].
-const FACE_EVERY: u64 = 15;
+/// The face's light follows the frames over about a second: on the
+/// clock, not a share of each frame, since a camera in a dim room or a
+/// loaded machine gives far fewer than 30 a second, and the screen light
+/// would follow several times slower (#1060).
+const FACE_FOLLOW: Duration = Duration::from_secs(1);
+/// It is said at most this often, when it moved more than [`FACE_STEP`].
+const FACE_EVERY: Duration = Duration::from_millis(500);
 const FACE_STEP: f32 = 0.004;
 /// The dark frame's colour without a camera, the preview's own.
 const NO_CAMERA: [u8; 3] = [0x1A, 0x1F, 0x2C];
@@ -106,6 +108,41 @@ enum Hidden {
     Away,
     /// The card stands in until the screen unlocks, whoever is there.
     Locked,
+}
+
+/// The light on the face while the camera is read, and what the
+/// compositor was last told of it.
+#[derive(Debug, Clone, Copy)]
+struct Face {
+    light: f32,
+    /// The frame it is as of.
+    at: Instant,
+    told: Option<f32>,
+    /// When it was last told, or first measured.
+    told_at: Instant,
+}
+
+impl Face {
+    /// A frame's light, followed over [`FACE_FOLLOW`] whatever the frames'
+    /// pace.
+    fn follow(&mut self, light: f32, now: Instant) {
+        let gap = now.saturating_duration_since(self.at);
+        let share = 1.0 - (-gap.as_secs_f32() / FACE_FOLLOW.as_secs_f32()).exp();
+        self.light += (light - self.light) * share;
+        self.at = now;
+    }
+
+    /// The light to tell the compositor now, if any: [`FACE_EVERY`] after
+    /// the last time (or the first measure), when it moved.
+    fn tell(&mut self, now: Instant) -> Option<f32> {
+        let due = now.saturating_duration_since(self.told_at) >= FACE_EVERY;
+        let moved = self.told.is_none_or(|t| (t - self.light).abs() > FACE_STEP);
+        (due && moved).then(|| {
+            self.told = Some(self.light);
+            self.told_at = now;
+            self.light
+        })
+    }
 }
 
 /// What a frame asks of the person.
@@ -298,8 +335,7 @@ struct State {
     started: Instant,
     cutout: Box<dyn Fn(Cutout)>,
     correction: Option<Correction>,
-    face: Option<f32>,
-    face_told: Option<f32>,
+    face: Option<Face>,
     frames: u64,
     /// The last frame of the camera's could not be read (said once).
     unread: bool,
@@ -391,7 +427,6 @@ pub fn run(
             cutout,
             correction: None,
             face: None,
-            face_told: None,
             frames: 0,
             unread: false,
             read: false,
@@ -933,7 +968,6 @@ impl State {
         self.maker = None;
         self.correction = None;
         self.face = None;
-        self.face_told = None;
         self.scenes.want(None);
         self.watch.reset();
         self.mask = Mask::default();
@@ -1006,10 +1040,10 @@ impl State {
         }
         self.unread = false;
         self.frames += 1;
-        if decode {
-            self.light();
-        }
         let now = Instant::now();
+        if decode {
+            self.light(now);
+        }
         let cover = job.and_then(|job| self.look_for_the_person(job));
         let away = match &self.look.away {
             Some(_) => self.watch.update(cover, self.look.locked, now),
@@ -1118,20 +1152,20 @@ impl State {
 
     /// The light on the decoded frame: the face's, told the compositor
     /// now and then, and Lumière's correction following it.
-    fn light(&mut self) {
+    fn light(&mut self, now: Instant) {
         let stats = look::stats(&self.rgba, W, H);
         if self.frames == 1 {
             tracing::debug!(?stats, "the camera's first frame");
         }
-        let face = self
-            .face
-            .map_or(stats.face, |f| f + (stats.face - f) * FACE_FOLLOW);
-        self.face = Some(face);
-        if self.frames.is_multiple_of(FACE_EVERY)
-            && self.face_told.is_none_or(|t| (t - face).abs() > FACE_STEP)
-        {
-            self.face_told = Some(face);
-            self.tell(FromCamera::Face(face));
+        let face = self.face.get_or_insert(Face {
+            light: stats.face,
+            at: now,
+            told: None,
+            told_at: now,
+        });
+        face.follow(stats.face, now);
+        if let Some(light) = face.tell(now) {
+            self.tell(FromCamera::Face(light));
         }
         let wanted = Correction::of(&stats);
         self.correction = Some(
@@ -1363,5 +1397,36 @@ mod tests {
             away: false,
         };
         assert_eq!(runs(nothing, Hidden::No, 300), []);
+    }
+
+    /// The face's light after a second of frames at `fps`, from dark to
+    /// bright, and how many times it was told.
+    fn a_second_at(fps: u32) -> (f32, usize) {
+        let start = Instant::now();
+        let mut face = Face {
+            light: 0.1,
+            at: start,
+            told: None,
+            told_at: start,
+        };
+        let mut told = 0;
+        for frame in 1..=fps {
+            let now = start + Duration::from_secs(1) * frame / fps;
+            face.follow(0.8, now);
+            told += usize::from(face.tell(now).is_some());
+        }
+        (face.light, told)
+    }
+
+    /// A camera giving 30 frames a second or 3 (a dim room, a loaded
+    /// machine): the light follows as fast, and is told at most every
+    /// half second, on the first frame after (#1060).
+    #[test]
+    fn the_face_follows_on_the_clock_whatever_the_frames_pace() {
+        let (fast, fast_told) = a_second_at(30);
+        let (slow, slow_told) = a_second_at(3);
+        assert!((fast - slow).abs() < 0.01, "{fast} at 30 fps, {slow} at 3");
+        assert!((0.5..0.6).contains(&fast), "{fast}");
+        assert_eq!((fast_told, slow_told), (2, 1));
     }
 }
