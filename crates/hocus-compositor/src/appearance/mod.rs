@@ -28,6 +28,12 @@ impl State {
         choice.scheme == hocus_link::theme::Scheme::Light && !choice.contrast
     }
 
+    /// The bar's blur in the theme of the moment: the bar, its popovers
+    /// and the capture's pane frost alike ([`crate::glass::Frost::themed`]).
+    pub(crate) fn bar_frost(&self) -> crate::glass::Frost {
+        crate::glass::Frost::BAR.themed(self.theme_choice().tokens())
+    }
+
     /// What the settings portal says of the appearance now.
     pub fn portal_appearance(&self) -> portal::Values {
         portal::Values::of(

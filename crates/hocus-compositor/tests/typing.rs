@@ -180,7 +180,7 @@ impl Bed {
     }
 
     fn mark(&self) -> usize {
-        plain(&self.log).len()
+        common::logged(&self.log).len()
     }
 
     /// Waits for the shell to log a line holding all of `holds` after
@@ -193,10 +193,13 @@ impl Bed {
                 .find(|l| holds.iter().all(|h| l.contains(h)))
                 .map(str::to_owned)
         };
-        let done = self
-            .hp
-            .dispatch_until(WAIT, |_| plain(&log).get(from..).and_then(find).is_some())?;
-        let after = plain(&log).get(from..).unwrap_or_default().to_owned();
+        let done = self.hp.dispatch_until(WAIT, |_| {
+            common::logged(&log).get(from..).and_then(find).is_some()
+        })?;
+        let after = common::logged(&log)
+            .get(from..)
+            .unwrap_or_default()
+            .to_owned();
         anyhow::ensure!(
             done,
             "the shell never logged {holds:?}; it logged:\n{after}"
@@ -368,11 +371,6 @@ fn key_code(ch: char) -> Option<u32> {
     }
 }
 
-/// The shell's log, without its colours' escape sequences.
-fn plain(log: &Path) -> String {
-    common::logged(log)
-}
-
 #[test]
 fn the_launcher_keeps_the_keys_while_a_bubble_the_meeting_card_and_a_reminder_come()
 -> anyhow::Result<()> {
@@ -463,9 +461,9 @@ fn task_add(bed: &mut Bed) -> anyhow::Result<(f64, f64)> {
     };
     let done = bed
         .hp
-        .dispatch_until(WAIT, |_| found(&plain(&log)).is_some())?;
-    anyhow::ensure!(done, "no TaskAdd in the group: {}", plain(&log));
-    let (x, y) = found(&plain(&log)).unwrap_or_default();
+        .dispatch_until(WAIT, |_| found(&common::logged(&log)).is_some())?;
+    anyhow::ensure!(done, "no TaskAdd in the group: {}", common::logged(&log));
+    let (x, y) = found(&common::logged(&log)).unwrap_or_default();
     let right = f64::from(bed.hp.outputs()[0].1.width) - 8.0;
     let at = (right + x, 8.0 + y);
     let inside = |r: &hocus_compositor::model::Rect| {

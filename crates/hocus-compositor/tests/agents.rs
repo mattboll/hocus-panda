@@ -233,10 +233,6 @@ fn start_in(
 /// Claude Code's settings before the test plugs it in.
 const ORIGINAL: &str = "{\n  \"model\": \"opus\"\n}\n";
 
-fn plain(log: &Path) -> String {
-    common::logged(log)
-}
-
 impl Bed {
     fn home(&self) -> PathBuf {
         self.dir.path().join("home")
@@ -269,18 +265,18 @@ impl Bed {
     }
 
     fn mark(&self) -> usize {
-        plain(&self.log).len()
+        common::logged(&self.log).len()
     }
 
     /// Waits until the shell logs a line with all of `texts`, past `from`.
     fn logged_after(&mut self, from: usize, texts: &[&str]) -> anyhow::Result<()> {
         let log = self.log.clone();
         let done = self.hp.dispatch_until(WAIT, |_| {
-            plain(&log)
+            common::logged(&log)
                 .get(from..)
                 .is_some_and(|l| l.lines().any(|line| texts.iter().all(|t| line.contains(t))))
         })?;
-        let lines: Vec<String> = plain(&log)
+        let lines: Vec<String> = common::logged(&log)
             .get(from..)
             .unwrap_or_default()
             .lines()
@@ -319,7 +315,7 @@ impl Bed {
     /// each time.
     fn shows_item(&self, item: &str) -> bool {
         let wanted = format!("{item}@");
-        plain(&self.log)
+        common::logged(&self.log)
             .lines()
             .rev()
             .find(|l| l.contains("the agents group's items"))
@@ -345,9 +341,9 @@ impl Bed {
         };
         let done = self
             .hp
-            .dispatch_until(WAIT, |_| found(&plain(&log)).is_some())?;
+            .dispatch_until(WAIT, |_| found(&common::logged(&log)).is_some())?;
         anyhow::ensure!(done, "no {item} in the group");
-        let (x, y) = found(&plain(&log)).unwrap_or_default();
+        let (x, y) = found(&common::logged(&log)).unwrap_or_default();
         let right = f64::from(self.hp.outputs()[0].1.width) - 8.0;
         let at = (right + x, 8.0 + y);
         // The surface as the compositor has it reaches there: the shell
@@ -1499,7 +1495,7 @@ fn a_working_agents_minutes_go_on_with_the_clock_and_nothing_draws_in_between() 
     let from = bed.mark();
     let log = bed.log.clone();
     let went_on = bed.hp.dispatch_until(Duration::from_secs(25), |_| {
-        plain(&log).get(from..).is_some_and(|l| {
+        common::logged(&log).get(from..).is_some_and(|l| {
             l.lines()
                 .any(|l| l.contains("the agents' minutes go on") && l.contains("build 1\u{a0}min"))
         })
@@ -3634,7 +3630,7 @@ impl Bed {
 
     /// The group's items as last logged.
     fn items_logged(&self) -> String {
-        plain(&self.log)
+        common::logged(&self.log)
             .lines()
             .rev()
             .find(|l| l.contains("the agents group's items"))
@@ -3734,7 +3730,7 @@ fn the_secretary_radiates_once_when_someone_starts_waiting_then_rests() -> anyho
         bed.hocus(&["agent", "build", "waiting"], None)?;
         let commits = bed.commits_for(Duration::from_secs(5))?;
         bed.logged_after(from, &["mood=Waiting"])?;
-        let radiated = plain(&bed.log)
+        let radiated = common::logged(&bed.log)
             .get(from..)
             .unwrap_or_default()
             .matches("the secretary radiates")
@@ -3760,7 +3756,7 @@ fn the_secretary_radiates_once_when_someone_starts_waiting_then_rests() -> anyho
         let commits = bed.commits_for(Duration::from_secs(1))?;
         assert!(commits.is_empty(), "{commits:?}");
         assert!(
-            !plain(&bed.log)
+            !common::logged(&bed.log)
                 .get(from..)
                 .unwrap_or_default()
                 .contains("the secretary radiates")
@@ -3836,7 +3832,7 @@ fn her_briefing_lists_who_waits_and_asks_what_who_is_stuck_and_why_and_who_to_se
         ],
     )?;
     // What the tools said is drawn, never logged.
-    let log = plain(&bed.log);
+    let log = common::logged(&bed.log);
     assert!(!log.contains("npm install"));
     assert!(!log.contains("Rate limit"));
     // No time in her header, right of "Le point" (the clock is just
@@ -3926,7 +3922,7 @@ fn sources_opens_from_her_briefing() -> anyhow::Result<()> {
     bed.logged_after(from, &["Trouvé, pas branché"])?;
     // "Ne rien brancher" stays the card's, under her (4.7b).
     bed.logged_after(from, &[" shows {", "\"agents:Plug(ClaudeCode)\""])?;
-    let items = plain(&bed.log);
+    let items = common::logged(&bed.log);
     let items = items
         .lines()
         .rev()

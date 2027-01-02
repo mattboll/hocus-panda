@@ -54,11 +54,6 @@ impl Drop for Bus {
     }
 }
 
-/// A log without its colours' escape sequences.
-fn plain(log: &Path) -> String {
-    common::logged(log)
-}
-
 fn has(program: &str) -> bool {
     std::process::Command::new("sh")
         .args(["-c", &format!("command -v {program}")])
@@ -211,7 +206,11 @@ impl Bed {
                 .iter()
                 .any(|w| w.app_id.as_deref() == Some(APP_ID) && w.keyboard)
         })?;
-        anyhow::ensure!(open, "the window never opened: {}", plain(&self.log));
+        anyhow::ensure!(
+            open,
+            "the window never opened: {}",
+            common::logged(&self.log)
+        );
         self.shows(|s| s["file"] == "saved" && s["page"] == "wallpaper")
     }
 
@@ -306,8 +305,8 @@ impl Bed {
         };
         let done = self
             .hp
-            .dispatch_until(WAIT, |_| last(&plain(&log)).is_some())?;
-        let text = plain(&self.shell_log);
+            .dispatch_until(WAIT, |_| last(&common::logged(&log)).is_some())?;
+        let text = common::logged(&self.shell_log);
         anyhow::ensure!(
             done,
             "the shell's last {what:?} never held {holds:?}: {:?}",

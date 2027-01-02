@@ -314,11 +314,15 @@ impl Bed {
     /// Waits for the shell to log `text` after `from`.
     fn logged_after(&mut self, from: usize, text: &str) -> anyhow::Result<String> {
         let log = self.log.clone();
-        let read = |log: &Path| common::logged(log);
         let done = self.hp.dispatch_until(WAIT, |_| {
-            read(&log).get(from..).is_some_and(|l| l.contains(text))
+            common::logged(&log)
+                .get(from..)
+                .is_some_and(|l| l.contains(text))
         })?;
-        let after = read(&log).get(from..).unwrap_or_default().to_owned();
+        let after = common::logged(&log)
+            .get(from..)
+            .unwrap_or_default()
+            .to_owned();
         anyhow::ensure!(
             done,
             "the shell never logged {text:?}; it logged:\n{}",

@@ -256,7 +256,7 @@ impl Bed {
     }
 
     fn plain(&self) -> String {
-        plain(&self.log)
+        common::logged(&self.log)
     }
 
     fn mark(&self) -> usize {
@@ -267,9 +267,14 @@ impl Bed {
     fn logged_after(&mut self, from: usize, text: &str) -> anyhow::Result<String> {
         let log = self.log.clone();
         let done = self.hp.dispatch_until(WAIT, |_| {
-            plain(&log).get(from..).is_some_and(|l| l.contains(text))
+            common::logged(&log)
+                .get(from..)
+                .is_some_and(|l| l.contains(text))
         })?;
-        let after = plain(&log).get(from..).unwrap_or_default().to_owned();
+        let after = common::logged(&log)
+            .get(from..)
+            .unwrap_or_default()
+            .to_owned();
         anyhow::ensure!(done, "the shell never logged {text:?}; it logged:\n{after}");
         Ok(after
             .lines()
@@ -374,11 +379,6 @@ impl Bed {
             .ok_or_else(|| anyhow::anyhow!("({x}, {y}) off the screen"))?;
         Ok([p[2], p[1], p[0]])
     }
-}
-
-/// The shell's log, without its colours' escape sequences.
-fn plain(log: &Path) -> String {
-    common::logged(log)
 }
 
 /// The menu's rows' tops in the popover (its layout's): Réglages; a

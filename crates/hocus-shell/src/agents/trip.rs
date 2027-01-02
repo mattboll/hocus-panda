@@ -730,27 +730,23 @@ pub fn draw(
                 svg::Svg::new(svg::Handle::from_memory(svg.into_bytes())).opacity(drawn.alpha),
             );
         }
-        None => match shadow.filter(|_| shadowed) {
-            Some(shadow) => {
-                // The still drawing with its shadow's reach round it, as
-                // the peek draws it.
-                let reach = super::peek::PANDA_REACH * feet.size / super::peek::PANDA;
-                let tall = feet.size * TALL;
-                let drawn = Rectangle::new(
-                    Point::new(place.x - reach, place.y + (feet.size - tall) / 2.0 - reach),
-                    Size::new(feet.size + 2.0 * reach, tall + 2.0 * reach),
-                );
-                f.draw_svg(drawn, svg::Svg::new(shadow(mood)));
-            }
-            None => {
-                let tall = feet.size * TALL;
-                let drawn = Rectangle::new(
-                    Point::new(place.x, place.y + (feet.size - tall) / 2.0),
-                    Size::new(feet.size, tall),
-                );
-                f.draw_svg(drawn, svg::Svg::new(pandas::still(mood)));
-            }
-        },
+        None => {
+            // With its shadow, the still drawing has the shadow's reach
+            // round it, as the peek draws it.
+            let (handle, reach) = match shadow.filter(|_| shadowed) {
+                Some(shadow) => (
+                    shadow(mood),
+                    super::peek::PANDA_REACH * feet.size / super::peek::PANDA,
+                ),
+                None => (pandas::still(mood), 0.0),
+            };
+            let tall = feet.size * TALL;
+            let drawn = Rectangle::new(
+                Point::new(place.x - reach, place.y + (feet.size - tall) / 2.0 - reach),
+                Size::new(feet.size + 2.0 * reach, tall + 2.0 * reach),
+            );
+            f.draw_svg(drawn, svg::Svg::new(handle));
+        }
     }
 }
 

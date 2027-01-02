@@ -154,7 +154,7 @@ impl Bed {
     }
 
     fn plain(&self) -> String {
-        plain(&self.log)
+        common::logged(&self.log)
     }
 
     fn mark(&self) -> usize {
@@ -171,10 +171,13 @@ impl Bed {
                 .find(|l| holds.iter().all(|h| l.contains(h)))
                 .map(str::to_owned)
         };
-        let done = self
-            .hp
-            .dispatch_until(WAIT, |_| plain(&log).get(from..).and_then(find).is_some())?;
-        let after = plain(&log).get(from..).unwrap_or_default().to_owned();
+        let done = self.hp.dispatch_until(WAIT, |_| {
+            common::logged(&log).get(from..).and_then(find).is_some()
+        })?;
+        let after = common::logged(&log)
+            .get(from..)
+            .unwrap_or_default()
+            .to_owned();
         anyhow::ensure!(
             done,
             "the shell never logged {holds:?}; it logged:\n{after}"
@@ -211,9 +214,9 @@ impl Bed {
                 .map(str::to_owned)
         };
         let done = self.hp.dispatch_until(WAIT, |_| {
-            last(&plain(&log)).is_some_and(|l| holds.iter().all(|h| l.contains(h)))
+            last(&common::logged(&log)).is_some_and(|l| holds.iter().all(|h| l.contains(h)))
         })?;
-        let line = last(&plain(&log)).unwrap_or_default();
+        let line = last(&common::logged(&log)).unwrap_or_default();
         anyhow::ensure!(
             done,
             "the popover never showed {holds:?}; it shows:\n{line}"
@@ -234,9 +237,9 @@ impl Bed {
         };
         let done = self
             .hp
-            .dispatch_until(WAIT, |_| found(&plain(&log)).is_some())?;
-        anyhow::ensure!(done, "no {item} on the card: {}", plain(&log));
-        let (x, y) = found(&plain(&log)).unwrap_or_default();
+            .dispatch_until(WAIT, |_| found(&common::logged(&log)).is_some())?;
+        anyhow::ensure!(done, "no {item} on the card: {}", common::logged(&log));
+        let (x, y) = found(&common::logged(&log)).unwrap_or_default();
         let right = f64::from(self.hp.outputs()[0].1.width) - 8.0;
         let at = (right + x, 8.0 + y);
         let reached = self.hp.dispatch_until(WAIT, |hp| {
@@ -292,7 +295,7 @@ impl Bed {
         // are the tree's that shows it (a while at most, as a tree that
         // shows the same places says nothing new).
         let fresh = |log: &Path| {
-            let text = plain(log);
+            let text = common::logged(log);
             let shown = text.rfind("the sources' popover shows it");
             let dumped = text.rfind(" shows {");
             dumped >= shown
@@ -300,7 +303,7 @@ impl Bed {
         self.hp
             .dispatch_until(Duration::from_secs(3), |_| fresh(&log))?;
         let done = self.hp.dispatch_until(WAIT, |_| found(&log).is_some())?;
-        anyhow::ensure!(done, "no {target} in the popover: {}", plain(&log));
+        anyhow::ensure!(done, "no {target} in the popover: {}", common::logged(&log));
         let (x, y) = found(&log).unwrap_or_default();
         let pop = self.popover()?;
         Ok((f64::from(pop.x) + x, f64::from(pop.y) + y))
@@ -422,11 +425,6 @@ fn at_of(line: &str, wanted: &str) -> Option<(f64, f64)> {
     let at = at.split_whitespace().next()?;
     let (x, y) = at.split_once(',')?;
     Some((x.parse().ok()?, y.parse().ok()?))
-}
-
-/// The shell's log, without its colours' escape sequences.
-fn plain(log: &Path) -> String {
-    common::logged(log)
 }
 
 /// A character's key on the US layout, and whether it takes Shift.

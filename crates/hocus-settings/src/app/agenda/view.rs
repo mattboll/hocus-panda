@@ -40,8 +40,6 @@ const GOOGLE: Color = rgb(0x8FB3FF);
 const PLANKA: Color = rgb(0x6CC287);
 /// A box, a star, unticked: their outline.
 const OUTLINE: Color = rgba(255, 255, 255, 0.38);
-// White on the deep accent on light (#1046 §3).
-const ON_ACCENT: crate::theme::Ink = crate::theme::Ink::Token(|t| t.on_accent);
 
 const STAR_PATH: &str =
     "M12 3.2l2.6 5.6 6.1.7-4.5 4.2 1.2 6.1L12 16.8l-5.4 3 1.2-6.1-4.5-4.2 6.1-.7z";
@@ -103,7 +101,7 @@ enum Kind {
 fn action<'a>(said: &str, kind: Kind, press: Option<Message>, id: String) -> El<'a> {
     let (fill, ink) = match kind {
         Kind::Plain => (rgba(255, 255, 255, 0.09), TEXT.get()),
-        Kind::Primary => (ACCENT.get(), ON_ACCENT.get()),
+        Kind::Primary => (ACCENT.get(), DEEP.get()),
         Kind::Quiet => (Color::TRANSPARENT, DIM.get()),
     };
     let alpha = if press.is_some() { 1.0 } else { INERT };
@@ -382,11 +380,7 @@ impl App {
         let on = calendar.shown;
         let tick = button(
             container(if on {
-                El::from(
-                    svg(glyph(false, None, ON_ACCENT.get()))
-                        .width(10)
-                        .height(10),
-                )
+                El::from(svg(glyph(false, None, DEEP.get())).width(10).height(10))
             } else {
                 Space::new().into()
             })

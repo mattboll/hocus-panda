@@ -224,11 +224,6 @@ fn column_is(
     }
 }
 
-/// The shell's log, without its colours' escape sequences.
-fn plain(log: &Path) -> String {
-    common::logged(log)
-}
-
 impl Bed {
     /// The file becomes the day's sources and `panel`, as the Settings
     /// write it: beside itself, then renamed over.
@@ -252,7 +247,7 @@ impl Bed {
             column_is(hp, start, x, namespaces, hidden).is_ok()
         })?;
         let now = column_is(&self.hp, start, x, namespaces, hidden);
-        anyhow::ensure!(done, "the column: {now:?}\n{}", plain(&self.log));
+        anyhow::ensure!(done, "the column: {now:?}\n{}", common::logged(&self.log));
         Ok(())
     }
 
@@ -267,9 +262,13 @@ impl Bed {
         };
         let done = self
             .hp
-            .dispatch_until(WAIT, |_| find(&plain(&log)).is_some())?;
-        anyhow::ensure!(done, "the shell never logged {holds:?}:\n{}", plain(&log));
-        Ok(find(&plain(&log)).unwrap_or_default())
+            .dispatch_until(WAIT, |_| find(&common::logged(&log)).is_some())?;
+        anyhow::ensure!(
+            done,
+            "the shell never logged {holds:?}:\n{}",
+            common::logged(&log)
+        );
+        Ok(find(&common::logged(&log)).unwrap_or_default())
     }
 
     /// `hocus agent NAME STATE`, through the control socket, once the
