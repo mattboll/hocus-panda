@@ -772,7 +772,22 @@ impl WindowBed {
             "the in-use sign is drawn at rest",
             &["kinds=[Microphone, Camera]"],
         )?;
-        let sign = common::drawn(&mut self.hp, hocus_link::IN_USE_NAMESPACE)?[0].1;
+        // The shell logs the frame as it draws it, before the compositor
+        // has its buffer: the sign's surface read then can still be the
+        // camera's alone (the mini form's is a tile shorter), and a click
+        // at its middle lands beside the tiles, on the sign, which opens
+        // the in-use popover instead (#1044, under load). So the sign is
+        // read once it has room for both tiles.
+        let room =
+            |r: &hocus_compositor::model::Rect| r.height >= 2 * 24 + 4 || r.width >= 2 * 30 + 4;
+        let grown = self.hp.dispatch_until(WAIT, |hp| {
+            hp.drawn_layers(hocus_link::IN_USE_NAMESPACE)
+                .first()
+                .is_some_and(|(_, r)| room(r))
+        })?;
+        let drawn = self.hp.drawn_layers(hocus_link::IN_USE_NAMESPACE);
+        anyhow::ensure!(grown, "the sign never had room for two tiles: {drawn:?}");
+        let sign = drawn[0].1;
         // Two tiles of 30 × 24 px, 4 px apart, in the sign's middle: side
         // by side in the full form, one over the other in the mini one.
         let (cx, cy) = (
