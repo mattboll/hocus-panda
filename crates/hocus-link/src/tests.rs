@@ -491,6 +491,7 @@ fn to_shell() -> Vec<ToShell> {
             since: 0,
             name: "api-paiements".into(),
         }),
+        ToShell::PeekBack { fast: true },
         ToShell::NoPeek,
         ToShell::ScreensMoved(ScreensMoved {
             gone: true,

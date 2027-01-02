@@ -20,6 +20,15 @@
 //! timer of the loop each, never a poll; then the shell is told that it is
 //! back (`no-peek`) and removes its surfaces: nothing is drawn at rest.
 //!
+//! When the pandas travel (#1038: neither reduced motion, the power saver,
+//! the CPU, nor dots in the rows), an agent's own panda leaves its row and
+//! jumps out, drawn by the shell on the bar's group and on the peek's
+//! surface in turn: the compositor then neither slides nor fades that
+//! surface, which starts at the bar's edge; its 8 s start once the panda
+//! is out ([`hocus_link::PEEK_TRIP_OUT`]), and going back it tells the
+//! shell (`peek-back`) and waits for the panda's trip home before
+//! `no-peek`. The winking panda keeps its slide.
+//!
 //! When a screen goes or comes back and windows move with it
 //! (docs/design/windows.md §12), the winking panda peeks out the same
 //! way with a blue bubble that says so ([`State::screens_peek`]), for
@@ -106,8 +115,12 @@ struct Out {
     since: Option<Duration>,
     /// When it goes back.
     stays: Option<Duration>,
-    /// Since when it goes back.
+    /// Since when it goes back, and whether fast.
     back: Option<Duration>,
+    fast: bool,
+    /// An agent's own panda travelling from its row (#1038): the shell
+    /// moves it, the surface stays in place and whole.
+    travels: bool,
 }
 
 /// The peek's state, on the loop.
@@ -170,6 +183,9 @@ pub fn look(since: Duration, back: Option<Duration>, now: Duration, motion: bool
 
 impl Out {
     fn moving(&self, now: Duration) -> bool {
+        if self.travels {
+            return false;
+        }
         match (self.since, self.back) {
             (_, Some(back)) => now < back + BACK.max(FADE_OUT),
             (Some(since), None) => now < since + OUT.max(FADE_IN),
@@ -178,8 +194,35 @@ impl Out {
     }
 
     fn look(&self, now: Duration, motion: bool) -> Option<Look> {
+        if self.travels {
+            self.since?;
+            return Some(Look {
+                alpha: 1.0,
+                shift: 0.0,
+            });
+        }
         let look = look(self.since?, self.back, now, motion);
         (look.alpha > 0.0).then_some(look)
+    }
+
+    /// How long it stays from its first frame: a travelling panda's 8 s
+    /// start once it is out.
+    fn stays(&self) -> Duration {
+        let trip = if self.travels {
+            hocus_link::PEEK_TRIP_OUT
+        } else {
+            Duration::ZERO
+        };
+        trip + self.what.stays()
+    }
+
+    /// How long its way back lasts: the shell's trip home, or the slide.
+    fn back_lasts(&self) -> Duration {
+        match (self.travels, self.fast) {
+            (true, false) => hocus_link::PEEK_TRIP_BACK,
+            (true, true) => hocus_link::PEEK_TRIP_BACK_FAST,
+            (false, _) => BACK.max(FADE_OUT),
+        }
     }
 }
 
@@ -230,6 +273,12 @@ impl State {
     /// motion nor a shell on the CPU, as the popovers.
     pub fn peek_motion(&self) -> bool {
         self.popover_motion()
+    }
+
+    /// Whether an agent's own panda travels out of its row (#1038): the
+    /// peek moves, the pandas play, and the rows show pandas.
+    pub fn peek_travels(&self) -> bool {
+        self.peek_motion() && self.pandas_lively() && self.config.agents.pandas
     }
 
     /// What the halo says began, of what `[agents] peek` lets out (6.16):
@@ -313,11 +362,20 @@ impl State {
             .out
             .and_then(|o| o.since.filter(|_| o.back.is_none()));
         tracing::debug!(id, kind = kind.name(), "the panda peeks out");
-        self.peek.out = Some(Out {
+        let out = Out {
             what: What::Agent(id, kind),
             since: showing,
-            stays: showing.map(|_| now + STAYS),
+            stays: None,
             back: None,
+            fast: false,
+            travels: self.peek_travels(),
+        };
+        // Its own panda out (its reminder) stays as it is, 8 s more.
+        let same = self.peek.out.is_some_and(|o| o.what == out.what);
+        let stays = if same { STAYS } else { out.stays() };
+        self.peek.out = Some(Out {
+            stays: showing.map(|_| now + stays),
+            ..out
         });
         self.peek.told += 1;
         self.tell_shell(ToShell::Peek(hocus_link::Peek {
@@ -396,6 +454,8 @@ impl State {
             since: showing,
             stays: showing.map(|_| now + what.stays()),
             back: None,
+            fast: false,
+            travels: false,
         });
         self.peek.told += 1;
         self.tell_shell(told);
@@ -427,7 +487,7 @@ impl State {
             && out.back.is_none()
         {
             out.since = Some(now);
-            out.stays = Some(now + out.what.stays());
+            out.stays = Some(now + out.stays());
             self.arm_peek();
         }
         // Its screen alone draws again, as for any layer surface's commit
@@ -449,7 +509,7 @@ impl State {
             .out
             .is_some_and(|o| matches!(o.what, What::Agent(out, _) if out == id))
         {
-            self.peek_back();
+            self.peek_back_fast(true);
         }
     }
 
@@ -463,7 +523,7 @@ impl State {
         }
         if open && self.peek.out.is_some_and(|o| o.back.is_none()) {
             tracing::debug!("the briefing opens: the panda goes back");
-            self.peek_back();
+            self.peek_back_fast(true);
         }
         // The new screens' offer that waited shows now, its 8 s (#931).
         if !open
@@ -487,20 +547,30 @@ impl State {
             && !self.halo.counts(id, concern(kind))
         {
             tracing::debug!(id, "the agent was dealt with: the panda goes back");
-            self.peek_back();
+            self.peek_back_fast(true);
         }
     }
 
     /// The panda goes back in now; not shown yet, it is gone at once.
     fn peek_back(&mut self) {
+        self.peek_back_fast(false);
+    }
+
+    /// The same, `fast` when it goes before its time: a travelling panda
+    /// is told to go home, the shell moving it.
+    fn peek_back_fast(&mut self, fast: bool) {
         let now = self.now();
         let Some(out) = self.peek.out.filter(|o| o.back.is_none()) else {
             return;
         };
         match out.since {
             Some(since) => {
+                if out.travels {
+                    self.tell_shell(ToShell::PeekBack { fast });
+                }
                 self.peek.out = Some(Out {
                     back: Some(now.max(since)),
+                    fast,
                     ..out
                 });
                 self.arm_peek();
@@ -535,7 +605,7 @@ impl State {
     fn peek_next(&self) -> Option<Duration> {
         let out = self.peek.out?;
         match out.back {
-            Some(back) => Some(back + BACK.max(FADE_OUT)),
+            Some(back) => Some(back + out.back_lasts()),
             None => out.stays,
         }
     }
@@ -574,7 +644,7 @@ impl State {
             Some(out) if out.back.is_none() && out.stays.is_some_and(|at| at <= by) => {
                 self.peek_back();
             }
-            Some(out) if out.back.is_some_and(|b| b + BACK.max(FADE_OUT) <= by) => {
+            Some(out) if out.back.is_some_and(|b| b + out.back_lasts() <= by) => {
                 self.peek_end();
             }
             _ => self.arm_peek(),
@@ -682,6 +752,8 @@ mod tests {
             since: Some(ms(0)),
             stays: Some(STAYS),
             back: None,
+            fast: false,
+            travels: false,
         };
         assert!(out.moving(ms(319)));
         assert!(!out.moving(ms(320)));
@@ -694,6 +766,50 @@ mod tests {
         assert!(!back.moving(STAYS + ms(260)));
         let waiting = Out { since: None, ..out };
         assert!(!waiting.moving(ms(10)));
+        assert_eq!(waiting.look(ms(10), true), None);
+    }
+
+    /// An agent's own panda travelling (#1038): the shell moves it, so
+    /// its surface neither slides nor fades, whole from its first frame
+    /// until it is gone; its 8 s start once it is out, and going back
+    /// lasts its trip home, shorter when it goes early.
+    #[test]
+    fn a_travelling_panda_neither_slides_nor_fades_and_waits_for_its_trip() {
+        let out = Out {
+            what: What::Agent(1, PeekKind::Waiting),
+            since: Some(ms(0)),
+            stays: None,
+            back: None,
+            fast: false,
+            travels: true,
+        };
+        let whole = Some(Look {
+            alpha: 1.0,
+            shift: 0.0,
+        });
+        for t in [0, 16, 160, 320, 5000] {
+            assert_eq!(out.look(ms(t), true), whole);
+            assert!(!out.moving(ms(t)));
+        }
+        assert_eq!(out.stays(), hocus_link::PEEK_TRIP_OUT + STAYS);
+        let back = Out {
+            back: Some(ms(10_000)),
+            ..out
+        };
+        assert_eq!(back.look(ms(10_500), true), whole);
+        assert_eq!(back.back_lasts(), hocus_link::PEEK_TRIP_BACK);
+        let fast = Out { fast: true, ..back };
+        assert_eq!(fast.back_lasts(), hocus_link::PEEK_TRIP_BACK_FAST);
+        assert!(fast.back_lasts() < back.back_lasts());
+        // The winking panda keeps its slide and its 4 s.
+        let wink = Out {
+            what: What::Screens,
+            travels: false,
+            ..out
+        };
+        assert_eq!(wink.stays(), SCREENS_STAY);
+        assert!(wink.moving(ms(100)));
+        let waiting = Out { since: None, ..out };
         assert_eq!(waiting.look(ms(10), true), None);
     }
 }

@@ -956,6 +956,10 @@ impl Shell {
                 agents::peek::peek(peek);
                 Task::none()
             }
+            ToShell::PeekBack { fast } => {
+                agents::peek::go_back(fast);
+                Task::none()
+            }
             ToShell::NoPeek => {
                 agents::peek::back();
                 Task::none()
@@ -2159,6 +2163,10 @@ fn link(socket: &String) -> impl iced::futures::Stream<Item = Message> + use<> {
                         // The panda peeking out: its own surfaces only.
                         ToShell::Peek(peek) => {
                             agents::peek::peek(peek);
+                            continue;
+                        }
+                        ToShell::PeekBack { fast } => {
+                            agents::peek::go_back(fast);
                             continue;
                         }
                         ToShell::NoPeek => {

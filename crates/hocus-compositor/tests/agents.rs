@@ -3142,10 +3142,11 @@ fn peek_bed(reduced_motion: bool) -> anyhow::Result<Option<Bed>> {
 const BAR_LEFT: f64 = 1920.0 - 8.0 - 196.0;
 
 /// An agent starting to wait: its panda (200 px) comes out of the bar's
-/// edge at its row, 18 px from the bar, with its bubble; on a GPU sliding
-/// out from under the bar in some 320 ms with a slight overshoot, fading
-/// in; then still, and back after 8 s on the clock; then its surfaces go
-/// and nothing draws.
+/// edge at its row, 18 px from the bar, with its bubble; on a GPU it is
+/// the agent's own panda travelling out of its row (#1038), the shell
+/// moving it on a surface the compositor keeps whole and in place, its
+/// 8 s counted once it is out; on the CPU fading in in place; then back
+/// after 8 s on the clock; then its surfaces go and nothing draws.
 ///
 /// Its 8 s count from its surface's first frame, on the compositor's
 /// clock: the test holds that clock and steps it, frame by frame, from
@@ -3156,7 +3157,12 @@ fn a_waiting_agents_panda_peeks_out_at_its_row_then_goes_back_after_8_s() -> any
     let Some(mut bed) = peek_bed(false)? else {
         return Ok(());
     };
-    let slides = bed.hp.renderer() == "gles" && !bed.hp.shell_on_cpu();
+    let travels = bed.hp.renderer() == "gles" && !bed.hp.shell_on_cpu();
+    let trip = if travels {
+        hocus_link::PEEK_TRIP_OUT
+    } else {
+        Duration::ZERO
+    };
     bed.agent_is("build", "working")?;
     bed.agent_is("api", "working")?;
     bed.settle()?;
@@ -3182,15 +3188,13 @@ fn a_waiting_agents_panda_peeks_out_at_its_row_then_goes_back_after_8_s() -> any
         .find(|(_, l)| l.alpha == 1.0 && l.shift == 0.0)
         .map(|(at, _)| *at - first)
         .ok_or_else(|| anyhow::anyhow!("never still: {shown:?}"))?;
-    if slides {
-        // From under the bar, quickly out, past its place a little, then
-        // still at some 320 ms.
-        assert!(look.shift > 75.0 && look.alpha < 0.6, "{shown:?}");
-        assert!(shown.iter().any(|(_, l)| l.shift < -1.0), "{shown:?}");
+    if travels {
+        // The shell moves its panda: the surface whole and in place.
         assert!(
-            (Duration::from_millis(250)..Duration::from_millis(450)).contains(&whole),
-            "{whole:?}: {shown:?}"
+            shown.iter().all(|(_, l)| l.shift == 0.0 && l.alpha == 1.0),
+            "{shown:?}"
         );
+        assert_eq!(whole, Duration::ZERO, "{shown:?}");
     } else {
         // On the CPU, it fades in where it stays.
         assert!(shown.iter().all(|(_, l)| l.shift == 0.0), "{shown:?}");
@@ -3224,13 +3228,27 @@ fn a_waiting_agents_panda_peeks_out_at_its_row_then_goes_back_after_8_s() -> any
     } else {
         assert!(drawn[0] > drawn[2] && drawn[0] < 60, "{drawn:?}");
     }
-    // Still out at 7.5 s; back from 8 s on.
-    bed.peek_steps(since, Duration::from_millis(7500))?;
+    // Still out at 7.5 s; back from 8 s on (once out, when it travels).
+    bed.peek_steps(since, trip + Duration::from_millis(7500))?;
     let out = bed.hp.peek_out();
     assert!(
         matches!(out, Some((_, PeekKind::Waiting, false))),
         "{out:?}"
     );
+    if travels {
+        // Going back, its surface whole until the panda's trip home is
+        // over.
+        bed.peek_steps(since, trip + Duration::from_millis(8100))?;
+        let out = bed.hp.peek_out();
+        assert!(matches!(out, Some((_, PeekKind::Waiting, true))), "{out:?}");
+        assert_eq!(bed.hp.peek().map(|l| l.alpha), Some(1.0));
+        bed.hp.release_clock();
+        bed.peek_gone()?;
+        assert!(bed.hp.peek_out().is_none());
+        bed.rests()?;
+        assert_eq!(bed.hp.peeks_told(), 1);
+        return Ok(());
+    }
     let samples = bed.peek_steps(since, Duration::from_millis(9500))?;
     bed.hp.release_clock();
     let back = samples
@@ -3242,14 +3260,6 @@ fn a_waiting_agents_panda_peeks_out_at_its_row_then_goes_back_after_8_s() -> any
         (Duration::from_millis(7900)..Duration::from_millis(8500)).contains(&back),
         "{back:?}"
     );
-    if slides {
-        assert!(
-            samples
-                .iter()
-                .any(|s| s.look.is_some_and(|l| l.shift > 20.0)),
-            "{samples:?}"
-        );
-    }
     bed.peek_gone()?;
     assert!(bed.hp.peek_out().is_none());
     let away = pixel(&mut bed.hp, inside)?;
@@ -3463,7 +3473,7 @@ fn her_briefing_sends_the_peek_back_and_none_comes_out_while_it_is_open() -> any
     let Some(mut bed) = peek_bed(false)? else {
         return Ok(());
     };
-    let slides = bed.hp.renderer() == "gles" && !bed.hp.shell_on_cpu();
+    let travels = bed.hp.renderer() == "gles" && !bed.hp.shell_on_cpu();
     bed.agent_is("build", "working")?;
     bed.agent_is("api", "working")?;
     bed.settle()?;
@@ -3479,24 +3489,20 @@ fn her_briefing_sends_the_peek_back_and_none_comes_out_while_it_is_open() -> any
         .find(|s| s.look.is_none_or(|l| l.alpha < 1.0 || l.shift > 0.0))
         .map(|s| s.at)
         .ok_or_else(|| anyhow::anyhow!("never back: {samples:?}"))?;
-    // At once, far from its 8 s; back under the bar on a GPU, else fading
-    // out in place.
-    assert!(leaving < Duration::from_millis(1000), "{leaving:?}");
-    if slides {
-        assert!(
-            samples
-                .iter()
-                .any(|s| s.look.is_some_and(|l| l.shift > 20.0)),
-            "{samples:?}"
-        );
+    // At once, far from its 8 s; on a GPU its panda travels home fast
+    // (#1038), its surface whole until then; else fading out in place.
+    let by = if travels {
+        hocus_link::PEEK_TRIP_BACK_FAST + Duration::from_millis(400)
     } else {
-        assert!(
-            samples
-                .iter()
-                .all(|s| s.look.is_none_or(|l| l.shift == 0.0)),
-            "{samples:?}"
-        );
-    }
+        Duration::from_millis(1000)
+    };
+    assert!(leaving < by, "{leaving:?}");
+    assert!(
+        samples
+            .iter()
+            .all(|s| s.look.is_none_or(|l| l.shift == 0.0)),
+        "{samples:?}"
+    );
     bed.peek_gone()?;
     assert!(bed.hp.peek_out().is_none());
     let briefing = bed.hp.dispatch_until(WAIT, |hp| {

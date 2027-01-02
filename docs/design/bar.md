@@ -636,6 +636,22 @@ moving part is a group of the still drawing that a frame transforms.
     confetti twinkle); back into the bar after **8 s**, in 260 ms (`cubic-bezier(0.5, 0,
     0.75, 0.3)`), fading out over 220 ms (`ease-in`). With reduced motion,
     or a shell on the CPU: it fades in and out in place, without sliding.
+  - **The agent's own panda** (#1038, the approved spec of #946, "The
+    peek"): when the pandas play, the panda that comes out is the row's
+    own, not one from under the bar. Its row takes its new place first
+    and the panda rides it (450 ms), crouches (140 ms), hops to the bar's
+    window-facing edge (300 ms, a 14 px arc, leaning 7°) and stands across
+    it, its seat left empty with a faint floor mark; it leans 13° out over
+    the edge (550 ms), crouches (100 ms) and jumps out beside the bar
+    (500 ms, a 46 px arc) growing to 200 px, lands, plays its burst, and
+    its bubble fades in (260 ms). After 8 s (from then) it comes back the
+    same way, shrinking into its seat wherever its row is (the crouch
+    160 ms, the jump 480 ms; 80 and 360 when it goes early: clicked, its
+    agent dealt with, the briefing opening), and its row takes it over once
+    it is still. A row under "+ N" shows while its panda is out and back.
+    In the mini form only the waiting square's panda goes out (44 →
+    200 px), once it has landed in it; a done agent, or one waiting after
+    another, has no peek there. The winking panda keeps the slide above.
   - **A click** on it (panda or bubble) goes to the agent (§8), the streak
     from the panda, and it goes back at once.
   - Several at once: in turn, the next once the one out is back (#946);
