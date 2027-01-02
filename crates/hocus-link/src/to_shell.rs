@@ -190,6 +190,12 @@ pub enum ToShell {
     /// finished, or waits still at its reminder. Sent after the
     /// [`ToShell::Agents`](crate::ToShell::Agents) line that says so; one at a time, in turn.
     Peek(Peek),
+    /// The agent's panda out goes back to its row (#1038), `fast` when it
+    /// goes before its 8 s (clicked, its agent dealt with, the briefing
+    /// opening): sent only while the pandas travel (neither reduced motion
+    /// nor the CPU), [`ToShell::NoPeek`](crate::ToShell::NoPeek) following once its trip home is
+    /// over ([`PEEK_TRIP_BACK`], [`PEEK_TRIP_BACK_FAST`]).
+    PeekBack { fast: bool },
     /// The panda is back in the bar: its surfaces go.
     NoPeek,
     /// A screen went, or came back, and windows moved with it (windows.md §12):
@@ -520,6 +526,16 @@ pub enum EmojiAt {
     Window(Rect),
     Screen,
 }
+
+/// The agent's panda's way out of its row to beside the bar (#1038, bar.md
+/// §7 C): it rides its row to its new place, crouches, hops to the bar's
+/// edge, leans out, jumps out; at most this long from the peek's first
+/// frame, when its 8 s start.
+pub const PEEK_TRIP_OUT: std::time::Duration = std::time::Duration::from_millis(2050);
+/// Its way back, from [`ToShell::PeekBack`](crate::ToShell::PeekBack) until it sits in its row again:
+/// the peek's surfaces are needed until then; fast, when it goes early.
+pub const PEEK_TRIP_BACK: std::time::Duration = std::time::Duration::from_millis(1100);
+pub const PEEK_TRIP_BACK_FAST: std::time::Duration = std::time::Duration::from_millis(900);
 
 /// The panda peeking out (4.5): the agent, why, since when (microseconds
 /// of `CLOCK_MONOTONIC`, as [`AgentShown::since`]) and its name.

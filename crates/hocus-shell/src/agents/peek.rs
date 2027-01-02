@@ -21,6 +21,12 @@
 //! « Recopier » (30 px, `#5B8DEF`) that asks the compositor to mirror the
 //! screens; a click elsewhere on it sends it back.
 //!
+//! When the pandas travel (#1038, [`super::trip`]), the panda is the
+//! agent's own, out of its row: the surface, reaching the bar's edge with
+//! room above for its jump, draws it from the moment it crosses the edge,
+//! and its bubble fades in once it has landed; the compositor moves the
+//! surface no more, and says when it goes back (`peek-back`).
+//!
 //! The surface takes the pointer only where it draws: the bubble and the
 //! panda. A click on either goes to the agent (§8, 4.3), the streak from
 //! the panda, and the compositor sends it back at once.
@@ -117,6 +123,9 @@ const PANDA_SHADOW: (f32, f32, f32) = (8.0, 8.0, 0.4);
 /// Room around the bubble and the panda for their shadows (three
 /// deviations, and the offset): left, top, right, bottom.
 const ROOM: (f32, f32, f32, f32) = (45.0, 14.0, 24.0, 30.0);
+/// Above, room for the travelling panda's jump out (#1038): its arc and
+/// its stretch as it grows.
+const TRIP_ROOM: f32 = 80.0;
 /// On the CPU, the card's room right of the panda.
 const CARD_END: f32 = 8.0;
 /// The pandas' drawings' box (their view box, 126 × 120.5 units).
@@ -144,18 +153,27 @@ pub struct Placed {
 /// A peek of a bubble `width` wide and `lines` high beside a bar in
 /// `form`, the panda's middle `middle` under the bar's top (the panda
 /// kept below the bar's top); `card`: on the CPU.
+#[cfg(test)]
 pub fn placed(form: Form, middle: f32, width: f32, lines: usize, card: bool) -> Placed {
-    placed_tall(form, middle, width, bubble_height(lines), card)
+    placed_tall(form, middle, width, bubble_height(lines), card, false)
 }
 
-/// As [`placed`], for a bubble `height` high.
-fn placed_tall(form: Form, middle: f32, width: f32, height: f32, card: bool) -> Placed {
+/// As [`placed`], for a bubble `height` high; `travels`, with room above
+/// for the agent's own panda's jump out (#1038).
+fn placed_tall(
+    form: Form,
+    middle: f32,
+    width: f32,
+    height: f32,
+    card: bool,
+    travels: bool,
+) -> Placed {
     // In whole pixels: the panda's box keeps its place from the bar.
     let width = width.ceil();
-    let (left, top, right, bottom) = if card {
-        (0.0, 0.0, CARD_END, 0.0)
-    } else {
-        ROOM
+    let (left, top, right, bottom) = match (card, travels) {
+        (true, _) => (0.0, 0.0, CARD_END, 0.0),
+        (false, false) => ROOM,
+        (false, true) => (ROOM.0, ROOM.1 + TRIP_ROOM, ROOM.2, ROOM.3),
     };
     let bubble = Rectangle::new(
         Point::new(left, top + (PANDA - height) / 2.0),
@@ -439,6 +457,8 @@ struct Out {
     /// Its bubble, its panda and its button under the pointer: the
     /// bubble lights, or the button.
     lit: [bool; 3],
+    /// The agent's own panda travels out of its row (#1038).
+    travels: bool,
 }
 
 static OUT: Mutex<Option<Out>> = Mutex::new(None);
@@ -449,7 +469,7 @@ pub fn set_software(software: bool) {
     CARD.store(software, Ordering::Relaxed);
 }
 
-fn card() -> bool {
+pub(super) fn card() -> bool {
     CARD.load(Ordering::Relaxed)
 }
 
@@ -463,6 +483,10 @@ fn out<T>(with: impl FnOnce(&mut Option<Out>) -> T) -> T {
 /// agent (screens moved); in the mini form, which has no rows, her head's
 /// in its item (4.7).
 fn middle(bar: &str, id: Option<u64>, form: Form) -> f32 {
+    // Its own panda travelling: its seat's, where the group draws it.
+    if let Some(seat) = id.and_then(|id| super::trip::seat_of(bar, id)) {
+        return seat.y - seat.size * pandas::BOX.1 / pandas::BOX.0 / 2.0;
+    }
     let top = super::draw::top(bar, form);
     if form == Form::Mini {
         return top + super::MINI_PAD_TOP + super::MINI_HEAD / 2.0;
@@ -495,6 +519,9 @@ pub fn peek(peek: Peek) {
     let said = said(words, peek.kind, &peek.name, minutes, |t, font| {
         kit::measure(t, TEXT_SIZE, font)
     });
+    if super::trip::travels() {
+        super::trip::start(peek.id, Instant::now());
+    }
     show(Shown::Agent(peek), said);
 }
 
@@ -529,6 +556,7 @@ pub fn screens_new(new: ScreensNew) {
 /// `shown`, saying `said`, out beside each bar.
 fn show(shown: Shown, said: Said) {
     let bars = popover::with(|c| c.bar_forms());
+    let travels = matches!(shown, Shown::Agent(_)) && super::trip::travels();
     let mut effects = Vec::new();
     out(|out| {
         let mut before = out.take().map(|o| o.surfaces).unwrap_or_default();
@@ -540,6 +568,7 @@ fn show(shown: Shown, said: Said) {
                 said.width,
                 said.height(),
                 card(),
+                travels,
             );
             let id = match before.remove(&bar) {
                 Some((id, _)) => {
@@ -592,6 +621,7 @@ fn show(shown: Shown, said: Said) {
             surfaces,
             burst: None,
             lit: [false; 3],
+            travels,
         });
     });
     // Its controls are built again for what it says.
@@ -610,8 +640,16 @@ fn regions(placed: &Placed) -> Vec<Rectangle> {
     vec![placed.bubble, placed.panda]
 }
 
+/// The compositor says the agent's own panda goes back to its row
+/// (#1038), `fast` when early.
+pub fn go_back(fast: bool) {
+    super::trip::back(fast, Instant::now());
+    popover::send(vec![Effect::Wake(PEEK_NAMESPACE)]);
+}
+
 /// The compositor says the panda is back: its surfaces go.
 pub fn back() {
+    super::trip::gone();
     let gone = out(Option::take);
     if let Some(gone) = gone {
         tracing::debug!(id = ?gone.shown.agent(), "the panda is back");
@@ -644,12 +682,13 @@ pub fn moved() {
 pub fn form(bar: &str, form: Form) {
     let moved = out(|out| {
         let out = out.as_mut()?;
-        let placed = placed(
+        let placed = placed_tall(
             form,
             middle(bar, out.shown.agent(), form),
             out.said.width,
-            out.said.lines,
+            out.said.height(),
             card(),
+            out.travels,
         );
         let (id, was) = out.surfaces.get_mut(bar)?;
         (*was != placed)
@@ -715,7 +754,7 @@ fn panda(mood: Mood) -> svg::Handle {
 }
 
 /// How far the panda's drawing reaches out for its shadow, px at ×1.
-const PANDA_REACH: f32 = 32.0;
+pub(super) const PANDA_REACH: f32 = 32.0;
 
 /// A panda's drawing with the mockup's `drop-shadow`, its view box grown
 /// by [`PANDA_REACH`] on each side to hold it.
@@ -799,7 +838,8 @@ impl Back {
     fn burst(&self, now: Instant) -> Option<Burst> {
         out(|out| {
             let out = out.as_mut()?;
-            if out.burst.is_none() && pandas::lively() && !card() {
+            // Its own panda travelling plays on its rig (#1038).
+            if out.burst.is_none() && pandas::lively() && !card() && !out.travels {
                 let window = match out.shown {
                     Shown::Agent(_) => PLAYS,
                     Shown::Screens | Shown::ScreensNew => WAVES,
@@ -849,10 +889,10 @@ impl<Message> canvas::Program<Message> for Back {
             return None;
         };
         state.now = Some(*now);
-        // Drawn again while its panda plays, never after.
-        self.burst(*now)
-            .filter(|b| b.plays(*now))
-            .map(|_| canvas::Action::request_redraw())
+        // Drawn again while its panda plays or travels, never after.
+        let travels = super::trip::step(*now);
+        (self.burst(*now).is_some_and(|b| b.plays(*now)) || travels)
+            .then(canvas::Action::request_redraw)
     }
 
     fn draw(
@@ -867,6 +907,32 @@ impl<Message> canvas::Program<Message> for Back {
         let Some((shown, said, placed)) = self.shown() else {
             return vec![f.into_geometry()];
         };
+        let now = state.now.unwrap_or_else(Instant::now);
+        // Its own panda travelling (#1038): where it is on its way, and
+        // its bubble once it is out; nothing on a bar whose group has no
+        // seat for it.
+        let trip = match shown {
+            Shown::Agent(_) if super::trip::kept().is_some() => {
+                match super::trip::on(&self.bar, now) {
+                    Some(trip) => Some(trip),
+                    None => return vec![f.into_geometry()],
+                }
+            }
+            _ => None,
+        };
+        let fade = trip.map_or(1.0, |(_, _, bubble)| bubble);
+        let towards = if crate::side::left() { -1.0 } else { 1.0 };
+        let placed = Placed {
+            bubble: Rectangle::new(
+                Point::new(
+                    placed.bubble.x + towards * (1.0 - fade) * super::trip::BUBBLE_SLIDE,
+                    placed.bubble.y,
+                ),
+                placed.bubble.size(),
+            ),
+            ..placed
+        };
+        let faded = |c: Color| Color { a: c.a * fade, ..c };
         let pose = shown.pose();
         let fill = match (pose, lit()) {
             (Pose::Wink, false) => BUBBLE_SCREENS,
@@ -887,13 +953,13 @@ impl<Message> canvas::Program<Message> for Back {
             let fill = over(fill.get(), Color::BLACK);
             f.fill_rectangle(Point::ORIGIN, size, fill);
             stroke(&mut f, card, over(border.get(), fill));
-        } else {
+        } else if fade > 0.0 {
             f.draw_svg(
                 Rectangle::new(Point::ORIGIN, size),
-                svg::Svg::new(bubble_shadow(size, placed.bubble)),
+                svg::Svg::new(bubble_shadow(size, placed.bubble)).opacity(fade),
             );
-            f.fill(&kit::rounded(placed.bubble, RADIUS), fill.get());
-            stroke(&mut f, placed.bubble, border.get());
+            f.fill(&kit::rounded(placed.bubble, RADIUS), faded(fill.get()));
+            stroke(&mut f, placed.bubble, faded(border.get()));
         }
         let line = TEXT_SIZE * LINE;
         let first = match button_rect(&said, placed.bubble) {
@@ -919,17 +985,28 @@ impl<Message> canvas::Program<Message> for Back {
             }
             None => placed.bubble.center_y() - (said.lines.max(1) - 1) as f32 * line / 2.0,
         };
-        for (text, x, colour, font, row) in &said.pieces {
+        for (text, x, colour, font, row) in said.pieces.iter().filter(|_| fade > 0.0) {
             f.fill_text(kit::text_in(
                 *font,
                 kit::text(
                     text.clone(),
                     Point::new(placed.bubble.x + x, first + *row as f32 * line),
                     TEXT_SIZE,
-                    *colour,
+                    faded(*colour),
                     Alignment::Left,
                 ),
             ));
+        }
+        if let Some((feet, _, _)) = trip {
+            // From the bar's edge, in the bar's frame (`Placed::in_bar`).
+            let (edge, out) = if crate::side::left() {
+                (placed.panda.x - FROM_BAR, 1.0)
+            } else {
+                (placed.panda.x + PANDA + FROM_BAR, -1.0)
+            };
+            let top = placed.in_bar.y - placed.panda.y;
+            super::trip::draw(&mut f, feet, (edge, out, top), Some(panda));
+            return vec![f.into_geometry()];
         }
         // The drawing's box, 126 × 120.5, 170 px wide, in the middle of
         // its 170 px square; with its shadow's reach around it.
@@ -947,7 +1024,6 @@ impl<Message> canvas::Program<Message> for Back {
             Pose::Done => Mood::Done,
             Pose::Wink => Mood::Wink,
         };
-        let now = state.now.unwrap_or_else(Instant::now);
         let burst = out(|out| out.as_ref().and_then(|o| o.burst));
         let drawing = match (card(), burst.filter(|b| b.plays(now))) {
             (true, _) => pandas::still(mood),

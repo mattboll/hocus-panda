@@ -22,6 +22,7 @@
 
 pub mod draw;
 pub mod peek;
+pub mod trip;
 
 use hocus_words::shell::agents as txt;
 use std::sync::{
@@ -158,10 +159,11 @@ impl Said {
             (false, _, _) => Shows::Card(to_plug),
             (true, true, true) => Shows::Hidden,
             (true, false, true) => Shows::Idle(followed),
-            (true, _, false) => Shows::Lines(Lines::of_at_most(
+            (true, _, false) => Shows::Lines(Lines::of_at_most_keeping(
                 &all,
                 now,
                 rows_that_fit(&looks(&all), rows_room()),
+                trip::kept(),
             )),
         }
     }
@@ -337,8 +339,28 @@ impl Lines {
 
     /// The same, the first `most` shown.
     pub fn of_at_most(agents: &[AgentShown], now: u64, most: usize) -> Self {
-        let ordered = ordered(agents);
-        let hidden = &ordered[ordered.len().min(most)..];
+        Self::of_at_most_keeping(agents, now, most, None)
+    }
+
+    /// The same, agent `kept`'s row shown even when it would be under
+    /// "+ N": its panda is out of the bar and back (#1038), the last row
+    /// shown going under "+ N" meanwhile.
+    pub fn of_at_most_keeping(
+        agents: &[AgentShown],
+        now: u64,
+        most: usize,
+        kept: Option<u64>,
+    ) -> Self {
+        let mut ordered = ordered(agents);
+        let cut = ordered.len().min(most);
+        if let Some(at) = kept.and_then(|id| ordered.iter().position(|(_, a)| a.id == id))
+            && at >= cut
+            && cut > 0
+        {
+            let row = ordered.remove(at);
+            ordered.insert(cut - 1, row);
+        }
+        let hidden = &ordered[cut..];
         Self {
             total: agents.len(),
             hidden: hidden.len(),
@@ -1957,6 +1979,13 @@ mod tests {
             rows_that_fit(&looks(&agents), head + 2.0 * 46.0 + 20.0),
         );
         assert_eq!((lines.rows.len(), lines.hidden), (2, 1));
+        // A row under "+ N" whose panda is out and back shows meanwhile,
+        // the last row shown under "+ N" for that time (#1038).
+        let kept = Lines::of_at_most_keeping(&agents, 0, 2, Some(3));
+        let ids: Vec<u64> = kept.rows.iter().map(|r| r.id).collect();
+        assert_eq!((ids, kept.hidden), (vec![1, 3], 1));
+        let shown = Lines::of_at_most_keeping(&agents, 0, 2, Some(1));
+        assert_eq!(shown, lines);
     }
 
     #[test]
