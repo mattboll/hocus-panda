@@ -150,6 +150,13 @@ pub(crate) fn wanted(types: &[String]) -> Option<(Vec<&'static str>, &'static st
     Some((hints, main, kind))
 }
 
+impl Clipboard {
+    /// The selections taken so far, and those told to the shell.
+    pub(crate) fn copies(&self) -> (u64, u64) {
+        (self.taken, self.told)
+    }
+}
+
 impl State {
     /// A client took the clipboard, offering `types`: what it holds is
     /// read once the selection is in place (smithay keeps it after telling
