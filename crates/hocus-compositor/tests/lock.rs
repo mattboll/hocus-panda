@@ -295,10 +295,7 @@ impl Bed {
     }
 
     fn plain(&self) -> String {
-        String::from_utf8_lossy(&std::fs::read(&self.log).unwrap_or_default())
-            .chars()
-            .filter(|c| *c != '\u{1b}')
-            .collect()
+        common::logged(&self.log)
     }
 
     fn mark(&self) -> usize {
@@ -309,12 +306,7 @@ impl Bed {
     /// of `texts`.
     fn logged_after(&mut self, from: usize, texts: &[&str]) -> anyhow::Result<String> {
         let log = self.log.clone();
-        let read = |log: &Path| {
-            String::from_utf8_lossy(&std::fs::read(log).unwrap_or_default())
-                .chars()
-                .filter(|c| *c != '\u{1b}')
-                .collect::<String>()
-        };
+        let read = |log: &Path| common::logged(log);
         let found = |all: &str| {
             all.get(from..)
                 .unwrap_or_default()
@@ -1035,7 +1027,7 @@ fn at_rest_while_locked_nothing_wakes_but_the_minute() -> anyhow::Result<()> {
     let came = {
         let log = bed.log.clone();
         bed.hp.dispatch_until(Duration::from_secs(70), |_| {
-            String::from_utf8_lossy(&std::fs::read(&log).unwrap_or_default())
+            common::logged(&log)
                 .get(from..)
                 .is_some_and(|l| l.contains("hm: \"10:01\""))
         })?

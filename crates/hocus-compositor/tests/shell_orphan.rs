@@ -154,7 +154,7 @@ fn killed_takes_along(
         if let Some(pid) = the_shell(started.compositor.id(), &home, comm, thread) {
             break pid;
         }
-        let log = std::fs::read_to_string(&log_path)?;
+        let log = common::logged(&log_path);
         anyhow::ensure!(
             since.elapsed() < WAIT,
             "the compositor started no shell:\n{log}"

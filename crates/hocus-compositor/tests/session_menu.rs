@@ -378,21 +378,7 @@ impl Bed {
 
 /// The shell's log, without its colours' escape sequences.
 fn plain(log: &Path) -> String {
-    let text = String::from_utf8_lossy(&std::fs::read(log).unwrap_or_default()).into_owned();
-    let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars();
-    while let Some(c) = chars.next() {
-        if c == '\u{1b}' {
-            for c in chars.by_ref() {
-                if c == 'm' {
-                    break;
-                }
-            }
-        } else {
-            out.push(c);
-        }
-    }
-    out
+    common::logged(log)
 }
 
 /// The menu's rows' tops in the popover (its layout's): Réglages; a
