@@ -152,11 +152,15 @@ two busy loops pinned on the same cores (`-l`), four at a time as on CI
 (`-j`), without retries, and stops at the first failure, which it prints.
 It builds first, unloaded (the tests and `cargo programs`), and stops its
 busy loops by their PIDs however it ends. Name the test with the others of
-its file beside it to load the machine as the suite does:
+its file beside it to load the machine as the suite does. A test of sound
+runs with `-r`: without real-time priority, as on CI's runners (an account
+in the `audio` group has it, and the tests' PipeWire then runs its graph
+where no busy loop delays it: #1044 failed on CI and never here):
 
 ```sh
 scripts/dev/stress.sh 'test(=today::a_line_opens_its_call_else_the_calendar_on_its_event_and_more_the_calendar)'
 scripts/dev/stress.sh -n 40 'package(hocus-compositor) & test(/^today::/)'
+scripts/dev/stress.sh -r -l 3 'test(/^voice::the_call_hears/)'
 ```
 
 A test the fix of a chance failure touches passes it before and after in
